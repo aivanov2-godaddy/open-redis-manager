@@ -398,6 +398,28 @@ MOCK
     chmod 0755 "$uninstall_runner"
 }
 
+upgrade_state_snapshot() {
+    # Lifecycle lock metadata is expected to change while the retry acquires its lock.
+    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o \
+        -printf '%y|%m|%U|%G|%s|%T@|%C@|%i|%p\n' | LC_ALL=C sort
+    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o -type f -print0 \
+        | LC_ALL=C sort -z | xargs -0 -r sha256sum | LC_ALL=C sort
+}
+
+assert_upgrade_retry_is_noop() {
+    local before after output
+    before="$(upgrade_state_snapshot)"
+    output="$(bash "$test_root/upgrade-test.sh")" || {
+        printf 'a repeated upgrade failed after the current package had been verified.\n' >&2
+        exit 1
+    }
+    [[ "$output" == *'already matches this package; no legacy upgrade was needed.'* ]] \
+        || { printf 'a repeated upgrade did not report the verified no-op result.\n' >&2; exit 1; }
+    after="$(upgrade_state_snapshot)"
+    [[ "$before" == "$after" ]] \
+        || { printf 'a repeated upgrade changed package, registration, service, or data state outside the lifecycle lock.\n' >&2; exit 1; }
+}
+
 run_upgrade_expect_success() {
     if ! bash "$test_root/upgrade-test.sh"; then
         printf 'expected the upgrade to succeed in %s.\n' "$test_root" >&2
@@ -405,6 +427,7 @@ run_upgrade_expect_success() {
     fi
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == enabled && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == active ]] \
         || { printf 'upgrade did not enable the EA Podman metrics timer.\n' >&2; exit 1; }
+    assert_upgrade_retry_is_noop
 }
 
 prepare_empty_instance_roots() {
@@ -800,6 +823,20 @@ fi
 cleanup_test_root
 trap - EXIT
 
+prepare_case current-replay-drift enabled active
+run_upgrade_expect_success
+printf 'tampered current package file\n' >>"$ORM_3RDPARTY/bin/orm-broker.pl"
+before="$(upgrade_state_snapshot)"
+if output="$(bash "$test_root/upgrade-test.sh" 2>&1)"; then
+    printf 'a repeated upgrade accepted a modified current package.\n' >&2
+    exit 1
+fi
+after="$(upgrade_state_snapshot)"
+[[ "$before" == "$after" ]] \
+    || { printf 'a refused repeated upgrade changed the modified installation state outside the lifecycle lock.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
 prepare_case registration-error
 EXPECTED_ENABLED=enabled
 EXPECTED_ACTIVE=active
@@ -898,4 +935,4 @@ for drift in manifest target extra-file empty-directory appconfig appconfig-mode
     trap - EXIT
 done
 
-printf 'Packaging upgrade integrity and rollback tests passed.\n'
+printf 'Packaging upgrade integrity, idempotent retry, and rollback tests passed.\n'
