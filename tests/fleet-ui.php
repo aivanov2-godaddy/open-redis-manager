@@ -82,6 +82,10 @@ $assert(str_contains($whm, 'Usage from snapshot') && str_contains($whm, "\$entry
     && str_contains($whm, 'memory_used_bytes') && str_contains($whm, 'connected_clients')
     && str_contains($whm, 'No valid metrics snapshot is available.'),
     'show per-account memory and client usage with explicit snapshot freshness and unknown values');
+$assert(str_contains($whm, 'Package policy:') && str_contains($whm, "\$packagePolicy['package_name']")
+    && str_contains($whm, "\$packagePolicy['max_memory_mib']")
+    && str_contains($whm, 'the root-owned policy could not be verified'),
+    'show escaped effective package caps and fail closed when policy context is unavailable');
 $assert(str_contains($whm, "'instance.provision','instance.configure','instance.start','instance.stop'")
     && str_contains($whm, 'ORM-managed cPanel provisioning, configuration, start, and stop requests are included')
     && str_contains($whm, 'cPanel EA Podman commands'),

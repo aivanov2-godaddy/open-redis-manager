@@ -22,6 +22,7 @@ sub new {
         expected_owner_uid => defined($args{expected_owner_uid}) ? $args{expected_owner_uid} : 0,
         resolver => $args{resolver},
         instance_manager => $args{instance_manager},
+        provider_policy => $args{provider_policy},
         podman_snapshot_path => $args{podman_snapshot_path} // '/var/lib/orm-podman/summary.json',
         lookup_name => $args{lookup_name} // sub {
             my @entry = getpwnam($_[0]);
@@ -603,6 +604,7 @@ sub page {
                 backups => \@backups,
                 backups_available => $backups_available ? JSON::PP::true : JSON::PP::false,
                 backend => $backend,
+                package_policy => _package_policy_context($self, $candidate->{account}),
                 username => $candidate->{username},
                 state => $state,
                 usage => $usage,
@@ -616,6 +618,40 @@ sub page {
         total => $total,
         version => 1,
     };
+}
+
+sub _package_policy_context {
+    my ($self, $account) = @_;
+    my $policy_store = $self->{provider_policy};
+    return undef if !defined($policy_store) || !eval { $policy_store->can('effective_for') };
+    my $effective = eval { $policy_store->effective_for($account) };
+    return undef if ref($effective) ne 'HASH'
+        || !defined($effective->{package_name}) || ref($effective->{package_name})
+        || $effective->{package_name} !~ /\A[a-zA-Z0-9_.-]{1,64}\z/
+        || !defined($effective->{package_source}) || ref($effective->{package_source})
+        || $effective->{package_source} !~ /\A(?:default|package)\z/
+        || !JSON::PP::is_bool($effective->{enabled})
+        || !_is_integer($effective->{max_memory_mib}) || $effective->{max_memory_mib} < 8
+        || $effective->{max_memory_mib} > 64
+        || !_is_integer($effective->{max_clients}) || $effective->{max_clients} < 10
+        || $effective->{max_clients} > 100
+        || !_is_integer($effective->{max_databases}) || $effective->{max_databases} < 1
+        || $effective->{max_databases} > 16
+        || !_is_integer($effective->{backup_retention}) || $effective->{backup_retention} < 2
+        || $effective->{backup_retention} > 3;
+    return {
+        backup_retention => 0 + $effective->{backup_retention},
+        enabled => $effective->{enabled},
+        max_clients => 0 + $effective->{max_clients},
+        max_databases => 0 + $effective->{max_databases},
+        max_memory_mib => 0 + $effective->{max_memory_mib},
+        package_name => $effective->{package_name},
+        source => $effective->{package_source},
+    };
+}
+
+sub _is_integer {
+    return defined($_[0]) && !ref($_[0]) && $_[0] =~ /\A(?:0|[1-9][0-9]*)\z/;
 }
 
 sub summary {

@@ -66,6 +66,8 @@ sub effective_for {
     my $reseller = $policy->{resellers}->{$owner} // { max_instances => 0, max_memory_mib => 0 };
     return {
         enabled => $limits->{enabled},
+        package_name => $package,
+        package_source => exists($policy->{packages}->{$package}) ? 'package' : 'default',
         max_memory_mib => 0 + $limits->{max_memory_mib},
         backup_retention => 0 + $limits->{backup_retention},
         max_clients => 0 + $limits->{max_clients},

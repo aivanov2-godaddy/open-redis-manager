@@ -432,14 +432,19 @@ $fleetRequests = [];
 $fleetUsage = '"usage":{"connected_clients":3,"client_limit":100,"memory_limit_bytes":67108864,"memory_used_bytes":1048576,"sampled_at":1794760000,"state":"fresh"}';
 $fleet = new BrokerClient(static function (string $request) use (&$fleetRequests, $fleetUsage): string {
     $fleetRequests[] = $request;
-    return "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $fleetUsage . "}],\"offset\":30,\"success\":true,\"total\":31,\"version\":1}\n";
+    return "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\",\"package_policy\":{\"backup_retention\":2,\"enabled\":true,\"max_clients\":40,\"max_databases\":6,\"max_memory_mib\":32,\"package_name\":\"starter\",\"source\":\"package\"}," . $fleetUsage . "}],\"offset\":30,\"success\":true,\"total\":31,\"version\":1}\n";
 });
 $fleetPage = $fleet->requestFleetPage(30);
 $assert($fleetRequests[0] === "{\"offset\":30,\"operation\":\"fleet.list\",\"version\":1}\n",
     'Send only the fixed fleet operation and bounded offset.');
 $assert($fleetPage['total'] === 31 && $fleetPage['entries'][0]['username'] === 'demo'
-    && $fleetPage['entries'][0]['usage']['memory_used_bytes'] === 1048576,
-    'Parse an account-scoped fleet page and validated usage snapshot.');
+    && $fleetPage['entries'][0]['usage']['memory_used_bytes'] === 1048576
+    && $fleetPage['entries'][0]['package_policy']['max_clients'] === 40,
+    'Parse a fleet page with validated usage and package-policy context.');
+$legacyFleet = new BrokerClient(static fn (string $request): string =>
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $fleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+);
+$assert($legacyFleet->requestFleetPage(0) !== null, 'Accept a valid fleet page from an older broker without package context.');
 $assert($fleet->requestFleetPage(-1) === null, 'Reject negative fleet offsets before sending.');
 
 $badFleet = new BrokerClient(static fn (string $request): string =>
@@ -454,6 +459,10 @@ $malformedFleetUsage = new BrokerClient(static fn (string $request): string =>
     "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\",\"usage\":{\"connected_clients\":0,\"client_limit\":100,\"memory_limit_bytes\":67108864,\"memory_used_bytes\":0,\"sampled_at\":null,\"state\":\"unknown\"}}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
 );
 $assert($malformedFleetUsage->requestFleetPage(0) === null, 'Reject unknown usage responses that turn missing measurements into zero.');
+$malformedFleetPolicy = new BrokerClient(static fn (string $request): string =>
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\",\"package_policy\":{\"backup_retention\":2,\"enabled\":true,\"max_clients\":40,\"max_databases\":6,\"max_memory_mib\":32,\"package_name\":\"../root\",\"source\":\"package\"}," . $fleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+);
+$assert($malformedFleetPolicy->requestFleetPage(0) === null, 'Reject unsafe package names in fleet policy context.');
 
 $controlRequests = [];
 $controlClient = new BrokerClient(static function (string $request) use (&$controlRequests): string {

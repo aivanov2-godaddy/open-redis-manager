@@ -48,14 +48,16 @@ sub run {
         config_store => $event_config,
         queue => $event_queue,
     );
+    my $provider_policy = Orm::Broker::ProviderPolicy->new(event_emitter => $event_emitter);
     my $instance_manager = Orm::Broker::InstanceManager->new(
         resolver => $resolver,
-        provider_policy => Orm::Broker::ProviderPolicy->new(event_emitter => $event_emitter),
+        provider_policy => $provider_policy,
         quota_lock_path => "$runtime_dir/reseller-quota.lock",
     );
     my $fleet_inventory = Orm::Broker::FleetInventory->new(
         resolver => $resolver,
         instance_manager => $instance_manager,
+        provider_policy => $provider_policy,
     );
     my $old_umask = umask(0111);
     my $server = IO::Socket::UNIX->new(
