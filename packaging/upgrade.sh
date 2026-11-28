@@ -3,13 +3,17 @@ set -Eeuo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 
 if [[ "${1:-}" == --help ]]; then
-    printf 'Usage: sudo bash packaging/upgrade.sh\nUpgrades only an exact supported ORM v1 install to this repository revision.\n'
+    printf 'Usage: sudo bash packaging/upgrade.sh\nUpgrades only an exact supported ORM v1 install; a verified current install is a no-op.\n'
     exit 0
 fi
 [[ $# -eq 0 ]] || orm_die 'unexpected arguments.'
 orm_require_root_and_platform
-orm_require_provider_event_tls
 orm_acquire_lifecycle_lock "$0" "$@"
+if orm_installation_matches_current_package; then
+    printf 'Open Redis Manager already matches this package; no legacy upgrade was needed.\n'
+    exit 0
+fi
+orm_require_provider_event_tls
 
 legacy_install_kind=identity
 if [[ -e "$ORM_INSTALL_MANIFEST" || -L "$ORM_INSTALL_MANIFEST" ]]; then
