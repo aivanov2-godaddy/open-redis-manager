@@ -399,8 +399,11 @@ MOCK
 }
 
 upgrade_state_snapshot() {
-    find "$TEST_ROOT" -xdev -printf '%y|%m|%U|%G|%s|%T@|%C@|%i|%p\n' | LC_ALL=C sort
-    find "$TEST_ROOT" -xdev -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | LC_ALL=C sort
+    # Lifecycle lock metadata is expected to change while the retry acquires its lock.
+    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o \
+        -printf '%y|%m|%U|%G|%s|%T@|%C@|%i|%p\n' | LC_ALL=C sort
+    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o -type f -print0 \
+        | LC_ALL=C sort -z | xargs -0 -r sha256sum | LC_ALL=C sort
 }
 
 assert_upgrade_retry_is_noop() {
@@ -414,7 +417,7 @@ assert_upgrade_retry_is_noop() {
         || { printf 'a repeated upgrade did not report the verified no-op result.\n' >&2; exit 1; }
     after="$(upgrade_state_snapshot)"
     [[ "$before" == "$after" ]] \
-        || { printf 'a repeated upgrade changed package, registration, service, data, or transaction state.\n' >&2; exit 1; }
+        || { printf 'a repeated upgrade changed package, registration, service, or data state outside the lifecycle lock.\n' >&2; exit 1; }
 }
 
 run_upgrade_expect_success() {
@@ -830,7 +833,7 @@ if output="$(bash "$test_root/upgrade-test.sh" 2>&1)"; then
 fi
 after="$(upgrade_state_snapshot)"
 [[ "$before" == "$after" ]] \
-    || { printf 'a refused repeated upgrade changed the modified installation state.\n' >&2; exit 1; }
+    || { printf 'a refused repeated upgrade changed the modified installation state outside the lifecycle lock.\n' >&2; exit 1; }
 cleanup_test_root
 trap - EXIT
 
