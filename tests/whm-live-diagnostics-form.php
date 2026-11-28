@@ -10,27 +10,37 @@ const ORM_CPanel_ROOT = '/usr/local/cpanel';
 const ORM_INSTALL_ROOT = '/usr/local/cpanel/3rdparty/orm';
 
 if (in_array('--help', $argv, true)) {
-    fwrite(STDOUT, "Usage: php tests/whm-live-diagnostics-form.php --username=ACCOUNT --confirm-live-reads\n"
-        . "Requires root on a disposable cPanel & WHM host and one running ORM-managed Redis instance.\n"
+    fwrite(STDOUT, "Usage: php tests/whm-live-diagnostics-form.php --username=ACCOUNT --forbidden-marker=CANARY --confirm-live-reads\n"
+        . "Requires root on a disposable cPanel & WHM host and one running ORM-managed Redis or Valkey instance.\n"
         . "Submits eight fixed read-only probes at the account rate limit, then rejects an unsupported class.\n"
+        . "Use one or more markers from a temporary key/value that was deleted before the diagnostic run.\n"
         . "Output contains only pass/fail checks; no host, account, response body, or diagnostic values.\n");
     exit(0);
 }
 
 $username = null;
 $confirm = false;
+$forbiddenMarkers = [];
 foreach (array_slice($argv, 1) as $argument) {
     if ($argument === '--confirm-live-reads') {
         $confirm = true;
     } elseif (str_starts_with($argument, '--username=')) {
         $username = substr($argument, strlen('--username='));
+    } elseif (str_starts_with($argument, '--forbidden-marker=')) {
+        $marker = substr($argument, strlen('--forbidden-marker='));
+        if (count($forbiddenMarkers) >= 4 || preg_match('/\A[A-Za-z0-9_.:-]{1,96}\z/D', $marker) !== 1) {
+            fwrite(STDERR, "A redaction marker is invalid. See --help.\n");
+            exit(2);
+        }
+        $forbiddenMarkers[] = $marker;
     } else {
         fwrite(STDERR, "Unsupported argument. See --help.\n");
         exit(2);
     }
 }
-if (!$confirm || !is_string($username) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
-    fwrite(STDERR, "Choose one valid account and explicitly confirm the six live read-only probes. See --help.\n");
+if (!$confirm || !is_string($username) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
+    || $forbiddenMarkers === []) {
+    fwrite(STDERR, "Choose one valid account, provide a redaction canary, and explicitly confirm the eight live read-only probes. See --help.\n");
     exit(2);
 }
 
@@ -167,7 +177,8 @@ $boundedValuePresent = static function (string $body, string $label, string $kin
     $integer = filter_var(str_replace(',', '', $value), FILTER_VALIDATE_INT);
     return is_int($integer) && $integer <= 9_000_000_000_000_000;
 };
-$result = ['sso' => false, 'root_form' => false, 'throttle' => false, 'unsupported_rejected' => false];
+$result = ['sso' => false, 'root_form' => false, 'throttle' => false, 'unsupported_rejected' => false,
+    'commandstats_row' => false, 'redaction' => false];
 foreach (array_keys($classes) as $commandClass) {
     $result[$commandClass] = false;
     $result[$commandClass . '_audit'] = false;
@@ -248,7 +259,33 @@ try {
         if (isset($definition['marker'])) {
             $fieldsPresent = str_contains($body, $definition['marker']);
             if ($commandClass === 'info_commandstats') {
-                $fieldsPresent = $fieldsPresent && str_contains($body, 'Total CPU time (µs)');
+                $fieldsPresent = $fieldsPresent && str_contains($body, '<th scope="col">Calls</th>')
+                    && str_contains($body, 'Total CPU time (µs)');
+                $commandstatsRows = [];
+                if (preg_match_all(
+                    '/<tr><th scope="row"><code>([A-Z][A-Z0-9_|.-]{0,47})<\/code><\/th>\s*'
+                    . '<td>((?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*))<\/td>\s*'
+                    . '<td>((?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*))<\/td><\/tr>/s',
+                    $body,
+                    $commandstatsRows,
+                    PREG_SET_ORDER
+                ) > 0) {
+                    foreach ($commandstatsRows as $row) {
+                        $calls = filter_var(str_replace(',', '', $row[2]), FILTER_VALIDATE_INT);
+                        $cpuUsec = filter_var(str_replace(',', '', $row[3]), FILTER_VALIDATE_INT);
+                        if ($row[1] === 'PING' && is_int($calls) && $calls > 0 && is_int($cpuUsec)) {
+                            $result['commandstats_row'] = true;
+                            break;
+                        }
+                    }
+                }
+                $result['redaction'] = true;
+                foreach ($forbiddenMarkers as $forbiddenMarker) {
+                    if (str_contains($body, $forbiddenMarker)) {
+                        $result['redaction'] = false;
+                    }
+                }
+                $fieldsPresent = $fieldsPresent && $result['commandstats_row'] && $result['redaction'];
             }
         }
         foreach ($definition['fields'] as $field => $kind) {
@@ -306,6 +343,8 @@ try {
 }
 
 $labels = ['sso' => 'SSO', 'root_form' => 'root_form', 'throttle' => 'throttle'];
+$labels['commandstats_row'] = 'commandstats_row';
+$labels['redaction'] = 'redaction';
 foreach ($classes as $commandClass => $definition) {
     $labels[$commandClass] = $definition['label'];
     $labels[$commandClass . '_audit'] = $definition['label'] . '_audit';
@@ -321,4 +360,4 @@ if ($failed !== []) {
     fwrite(STDOUT, 'Checks: ' . implode(' ', array_map(static fn (string $label): string => $label . '=fail', $failed)) . "\n");
     exit($exitCode ?? 1);
 }
-fwrite(STDOUT, "Live WHM diagnostics passed: root form; eight fixed read-only probes rendered with per-class audit events; unsupported class rejected.\n");
+fwrite(STDOUT, "Live WHM diagnostics passed: root form; eight fixed read-only probes rendered with per-class audit events; commandstats row and redaction canaries passed; unsupported class rejected.\n");
