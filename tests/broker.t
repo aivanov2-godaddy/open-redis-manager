@@ -369,6 +369,8 @@ chmod(0600, $provider_policy_path) or die "chmod resource ceiling policy: $!";
 my $resource_effective = $provider_policy->effective_for($policy_account);
 is($resource_effective->{max_clients}, 40, 'resolve package-specific client ceilings from trusted package identity');
 is($resource_effective->{max_databases}, 6, 'resolve package-specific database ceilings from trusted package identity');
+is($resource_effective->{package_name}, 'starter', 'retain the verified package name for WHM context');
+is($resource_effective->{package_source}, 'package', 'mark the selected package-specific rule');
 my $resource_provision = $provider_policy->provision_decision($policy_account, 64,
     sub { return { instances => 0, memory_mib => 0 }; });
 ok($resource_provision->{allowed} && $resource_provision->{provision_max_clients} == 40

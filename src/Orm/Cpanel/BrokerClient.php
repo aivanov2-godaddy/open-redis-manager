@@ -674,12 +674,38 @@ final class BrokerClient
             }
             $entryKeys = array_keys($entry);
             sort($entryKeys);
-            if ($entryKeys !== ['backend', 'backups', 'backups_available', 'state', 'usage', 'username']
+            $legacyEntryKeys = ['backend', 'backups', 'backups_available', 'state', 'usage', 'username'];
+            $entryKeysWithPackagePolicy = [...$legacyEntryKeys, 'package_policy'];
+            sort($entryKeysWithPackagePolicy);
+            if (($entryKeys !== $legacyEntryKeys && $entryKeys !== $entryKeysWithPackagePolicy)
                 || !in_array($entry['backend'] ?? null, ['redis', 'valkey', 'unknown'], true)
                 || !is_bool($entry['backups_available']) || !is_array($entry['backups'])
                 || count($entry['backups']) > 3
                 || (!$entry['backups_available'] && $entry['backups'] !== [])) {
                 return null;
+            }
+            if (array_key_exists('package_policy', $entry) && $entry['package_policy'] !== null) {
+                $packagePolicy = $entry['package_policy'];
+                if (!is_array($packagePolicy)) {
+                    return null;
+                }
+                $packagePolicyKeys = array_keys($packagePolicy);
+                sort($packagePolicyKeys);
+                if ($packagePolicyKeys !== ['backup_retention', 'enabled', 'max_clients', 'max_databases', 'max_memory_mib', 'package_name', 'source']
+                    || !is_string($packagePolicy['package_name'] ?? null)
+                    || preg_match('/\A[a-zA-Z0-9_.-]{1,64}\z/', $packagePolicy['package_name']) !== 1
+                    || !in_array($packagePolicy['source'] ?? null, ['default', 'package'], true)
+                    || !is_bool($packagePolicy['enabled'] ?? null)
+                    || !is_int($packagePolicy['max_memory_mib'] ?? null)
+                    || $packagePolicy['max_memory_mib'] < 8 || $packagePolicy['max_memory_mib'] > 64
+                    || !is_int($packagePolicy['max_clients'] ?? null)
+                    || $packagePolicy['max_clients'] < 10 || $packagePolicy['max_clients'] > 100
+                    || !is_int($packagePolicy['max_databases'] ?? null)
+                    || $packagePolicy['max_databases'] < 1 || $packagePolicy['max_databases'] > 16
+                    || !is_int($packagePolicy['backup_retention'] ?? null)
+                    || $packagePolicy['backup_retention'] < 2 || $packagePolicy['backup_retention'] > 3) {
+                    return null;
+                }
             }
             $usage = $entry['usage'] ?? null;
             if (!is_array($usage)) {

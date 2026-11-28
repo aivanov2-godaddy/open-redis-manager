@@ -3,6 +3,7 @@ use warnings;
 use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
+use JSON::PP ();
 use lib 'src';
 use Orm::Broker::FleetInventory;
 use Orm::Broker::Handler;
@@ -17,12 +18,42 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     sub resolve_account {
         my ($self, $uid) = @_;
         return undef if !defined($uid) || $uid < 10001 || $uid > 10036;
-        return { name => sprintf('acct%02d', $uid - 10000), uid => $uid, gid => 1000 };
+        my $name = sprintf('acct%02d', $uid - 10000);
+        return { name => $name, uid => $uid, gid => 1000, owner => 'root', plan => $name eq 'acct01' ? 'starter' : 'default' };
     }
     sub resolve_name {
         my ($self, $name) = @_;
         return undef if !defined($name) || $name !~ /\Aacct([0-9]{2})\z/ || $1 > 35;
-        return { name => $name, uid => 10000 + $1, gid => 1000 };
+        return { name => $name, uid => 10000 + $1, gid => 1000, owner => 'root', plan => $name eq 'acct01' ? 'starter' : 'default' };
+    }
+
+    package Local::FleetPackagePolicy;
+    sub new { return bless {}, $_[0]; }
+    sub effective_for {
+        my ($self, $account) = @_;
+        my $specific = ($account->{plan} // '') eq 'starter';
+        return {
+            backup_retention => $specific ? 2 : 3,
+            enabled => JSON::PP::true,
+            max_clients => $specific ? 40 : 100,
+            max_databases => $specific ? 6 : 16,
+            max_memory_mib => $specific ? 32 : 64,
+            package_name => $specific ? 'starter' : 'default',
+            package_source => $specific ? 'package' : 'default',
+        };
+    }
+
+    package Local::InvalidFleetPackagePolicy;
+    sub effective_for {
+        return {
+            backup_retention => 2,
+            enabled => JSON::PP::true,
+            max_clients => 40,
+            max_databases => 6,
+            max_memory_mib => 32,
+            package_name => '../root',
+            package_source => 'package',
+        };
     }
 
     package Local::FleetManager;
@@ -233,6 +264,7 @@ my $inventory = Orm::Broker::FleetInventory->new(
     expected_owner_uid => $<,
     resolver => Local::FleetResolver->new(),
     instance_manager => Local::FleetManager->new(),
+    provider_policy => Local::FleetPackagePolicy->new(),
     lookup_name => sub {
         my ($name) = @_;
         return undef if $name !~ /\Aacct([0-9]{2})\z/;
@@ -253,6 +285,15 @@ is(scalar @{$first->{entries}}, 4, 'bound fleet responses to a four-account page
 is($first->{entries}[0]->{username}, 'acct01', 'sort fleet entries by account name');
 is($first->{entries}[0]->{state}, 'running', 'report normalized running state');
 is($first->{entries}[0]->{backend}, 'redis', 'include the validated backend on a root fleet row');
+is_deeply($first->{entries}[0]->{package_policy}, {
+    backup_retention => 2, enabled => JSON::PP::true, max_clients => 40,
+    max_databases => 6, max_memory_mib => 32, package_name => 'starter', source => 'package',
+}, 'include the verified package-specific limits on a root fleet row');
+is($first->{entries}[1]->{package_policy}->{source}, 'default', 'label default-package fallback explicitly');
+is(Orm::Broker::FleetInventory::_package_policy_context(
+    { provider_policy => bless({}, 'Local::InvalidFleetPackagePolicy') },
+    { name => 'acct01', plan => 'starter' },
+), undef, 'leave invalid package policy context unknown');
 ok($first->{entries}[0]->{backups_available} && @{$first->{entries}[0]->{backups}} == 0,
     'report an available empty per-account snapshot list');
 is($first->{entries}[0]->{usage}->{state}, 'fresh', 'include fixed per-account usage state in each fleet row');

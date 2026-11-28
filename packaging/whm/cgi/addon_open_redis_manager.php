@@ -1180,6 +1180,13 @@ WHM::header('Open Redis Manager', 0, 0);
                   <?php if ($entry['usage']['sampled_at'] !== null): ?>
                     <p>Sampled <time datetime="<?= gmdate('c', $entry['usage']['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $entry['usage']['sampled_at']) ?> UTC</time></p>
                   <?php endif; ?>
+                  <?php $packagePolicy = $entry['package_policy'] ?? null; ?>
+                  <?php if (!is_array($packagePolicy)): ?>
+                    <p><strong>Package policy:</strong> Unknown; the root-owned policy could not be verified.</p>
+                  <?php else: ?>
+                    <p><strong>Package policy:</strong> <?= htmlspecialchars($packagePolicy['package_name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> (<?= $packagePolicy['source'] === 'package' ? 'package rule' : 'default rule' ?>)</p>
+                    <p>Caps: <?= (int) $packagePolicy['max_memory_mib'] ?> MiB memory, <?= (int) $packagePolicy['max_clients'] ?> clients, <?= (int) $packagePolicy['max_databases'] ?> databases, <?= (int) $packagePolicy['backup_retention'] ?> snapshots. New provisioning <?= $packagePolicy['enabled'] ? 'allowed' : 'disabled' ?>.</p>
+                  <?php endif; ?>
                 </td>
                 <td>
                   <form method="post" class="orm-fleet-actions">
