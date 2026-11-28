@@ -18,6 +18,14 @@ checks = {
         for name in ("ping", "info_server", "info_memory", "info_clients", "info_stats", "info_commandstats", "slowlog", "dbsize")
     ),
     "waits for the per-account diagnostic throttle window": "usleep(5_100_000)" in script,
+    "requires a sanitized redaction canary": "--forbidden-marker=" in script
+    and "$forbiddenMarkers === []" in script,
+    "checks rendered command names, positive calls, and numeric CPU microseconds": "Total CPU time (µs)" in script
+    and "((?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*))" in script
+    and "$row[1] === 'PING'" in script and "$calls > 0" in script
+    and "is_int($cpuUsec)" in script and "$result['commandstats_row'] = true" in script,
+    "checks every supplied marker is absent from the commandstats result": "str_contains($body, $forbiddenMarker)" in script
+    and "$result['redaction'] = false" in script,
     "checks class-specific successful audit records": "'diagnostics.' . $commandClass" in script
     and "_audit']" in script,
     "checks rapid-repeat throttling and its audit event": "'rate_limited'" in script
