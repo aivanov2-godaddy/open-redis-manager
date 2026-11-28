@@ -4,8 +4,6 @@
 
 An open-source Redis and Valkey control panel for cPanel and WHM. ORM manages direct Redis/Valkey instances and can discover and control the lifecycle of existing cPanel EA Podman Redis/Valkey containers owned by the current account. Its cPanel first-run wizard guides users to the native or EA Podman path and checks verified account/host prerequisites. WHM includes root-only fleet operations, bounded snapshot batches, scan-guided service and safe configuration recovery, audit history, and guarded Redis-to-Valkey migration. The scheduled EA Podman sampler reports anonymous aggregate coverage and continuity-verified report-only counter windows; supported-host validation remains open.
 
-> **Status:** early development. The standalone demo screens use sample data. The authenticated cPanel page and WHM backend selector use a closed broker for ORM-managed direct instances. The cPanel first-run wizard detects standard native binaries and account-scoped cPanel EA Podman package/container state, then guides installation in the required administrator or account context. Root WHM provides on-demand fleet aggregates and create/restore batches capped at two visible accounts. Validate against a disposable cPanel host before production use.
-
 ## What is here
 
 - A responsive cPanel and WHM interface prototype in [`index.php`](index.php).
