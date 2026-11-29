@@ -1291,10 +1291,12 @@ my $eligible_preflight = $migration_manager->migration_preflight($migration_acco
 ok($eligible_preflight->{readiness} eq 'ready' && $eligible_preflight->{reason} eq 'checks_passed'
     && $eligible_preflight->{source_version} eq '7.2.5' && $eligible_preflight->{target_version} eq '7.2.5',
     'report eligible only after fixed source, target, service, and keyspace checks pass');
+my $preflight_client_pause_commands = scalar grep { $_->[1]->[0] eq 'CLIENT' }
+    @migration_cli_calls[$preflight_cli_before .. $#migration_cli_calls];
 ok($migration_unit_state eq 'active' && $migration_manager->backend($migration_account) eq 'redis'
     && !-e "$migration_data/ormmig/backups" && $migration_backup_calls == $preflight_backup_before
     && $migration_rdb_check_calls == $preflight_rdb_before
-    && !grep { $_->[1]->[0] eq 'CLIENT' } @migration_cli_calls[$preflight_cli_before .. $#migration_cli_calls],
+    && $preflight_client_pause_commands == 0,
     'keep Redis, service, and snapshot state untouched when the preflight reports eligibility');
 $migration_target_version = 'Valkey server v=7.1.9';
 is($migration_manager->migration_preflight($migration_account)->{reason}, 'target_version_unsupported',
