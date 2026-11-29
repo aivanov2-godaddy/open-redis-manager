@@ -12,6 +12,7 @@ final class ReleasePreview
     private const STAGED_ROOT = '/var/cpanel/orm/updates/staged';
     private const TRUSTED_KEY_ROOT = '/etc/orm/release-keys';
     private const OUTPUT_LIMIT = 1048576;
+    private const VERIFIER_FAILURE_MESSAGE = 'The installed WHM updater could not produce a verified preview. The release may be invalid or may use package paths this older updater does not allow. Do not apply from WHM; follow the reviewed root-only CLI bootstrap guidance. Continue only after the CLI preview verifies the signature and reports zero conflicts.';
 
     /**
      * @param array<string, mixed> $server
@@ -74,7 +75,7 @@ final class ReleasePreview
             return ['ok' => false, 'message' => 'The signed-update verifier returned an invalid or oversized response.'];
         }
         if ($result['exit_code'] !== 0) {
-            return ['ok' => false, 'message' => 'No verified preview is available. Check that a valid signed release is staged and its public key is trusted.'];
+            return ['ok' => false, 'message' => self::VERIFIER_FAILURE_MESSAGE];
         }
 
         return self::validate($result['stdout'], $version, $allowedTargets);
