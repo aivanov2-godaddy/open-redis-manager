@@ -2145,6 +2145,16 @@ my $setup_status_bucket = Orm::Broker::Server::_rate_bucket_for(
     { operation => 'instance.status', username => 'ormsetup' }, 1);
 is($setup_status_bucket, 'instance.status:ormsetup',
     'keep account status reads in a dedicated per-account rate bucket');
+my @account_page_operations = qw(instance.auth.status instance.metrics metrics.history backup.list);
+my @account_page_buckets = map {
+    Orm::Broker::Server::_rate_bucket_for({ operation => $_, username => 'ormsetup' }, 1)
+} @account_page_operations;
+my %account_page_buckets;
+ok(!(grep { $account_page_buckets{$_}++ } @account_page_buckets),
+    'keep cPanel AUTH, metrics, history, and backup inventory reads in independent rate buckets');
+is(Orm::Broker::Server::_rate_bucket_for(
+    { operation => 'backup.create', username => 'ormsetup' }, 60), 'backup.lifecycle:ormsetup',
+    'share the backup create and restore cooldown within the account lifecycle bucket');
 my %setup_page_rates;
 ok(Orm::Broker::Server::_rate_allowed(\%setup_page_rates, 43210, 10, 4, 0, 1, $setup_status_bucket),
     'allow the initial setup page status read');

@@ -276,8 +276,12 @@ sub _rate_bucket_for {
     return 'provider.exposure' if $operation eq 'provider.exposure';
     return 'provider.branding' if $operation eq 'provider.branding';
     return 'instance.status:' . $username if $operation eq 'instance.status';
-    return 'instance.auth.change'
+    return 'instance.auth.change:' . $username
         if $operation eq 'instance.auth.rotate' || $operation eq 'instance.auth.disable';
+    return 'backup.lifecycle:' . $username
+        if $operation eq 'backup.create' || $operation eq 'backup.restore';
+    return 'account.operation:' . $operation . ':' . $username
+        if $username ne '' && $operation =~ /\A(?:instance\.|backup\.|metrics\.history\z)/;
     return 'fleet.diagnostics:' . $username if $operation eq 'fleet.diagnostics';
     return 'fleet.migration.preflight:' . $username if $operation eq 'fleet.migration.preflight';
     return 'fleet.recovery.scan:' . $username if $operation eq 'fleet.recovery.scan';

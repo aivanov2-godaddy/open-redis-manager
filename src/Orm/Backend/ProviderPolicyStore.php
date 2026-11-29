@@ -85,7 +85,12 @@ final class ProviderPolicyStore
             if (!is_resource($handle)) {
                 return false;
             }
-            $content = json_encode($normalized, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+            // Empty associative maps must stay JSON objects so the Perl broker
+            // can distinguish them from malformed array values.
+            $persisted = $normalized;
+            $persisted['packages'] = (object) $normalized['packages'];
+            $persisted['resellers'] = (object) $normalized['resellers'];
+            $content = json_encode($persisted, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
             $written = fwrite($handle, $content);
             $flushed = fflush($handle);
             $synced = function_exists('fsync') ? fsync($handle) : true;

@@ -127,6 +127,13 @@ if (!is_int($owner)) {
 $store = new ProviderPolicyStore($path, $owner);
 $assert($store->load() === ProviderPolicyStore::defaults(), 'Use report-only defaults when no provider policy exists.');
 
+$emptyMaps = ProviderPolicyStore::defaults();
+$assert($store->save($emptyMaps), 'Save a provider policy with empty package and reseller maps.');
+$savedJson = json_decode((string) file_get_contents($path));
+$assert(is_object($savedJson) && is_object($savedJson->packages) && is_object($savedJson->resellers),
+    'Serialize empty package and reseller maps as JSON objects for the Perl broker.');
+$assert($store->load() === $emptyMaps, 'Read back default provider policy after preserving empty map types.');
+
 $policy = ProviderPolicyStore::defaults();
 $policy['mode'] = 'warn';
 $policy['exposure'] = 'advanced';
