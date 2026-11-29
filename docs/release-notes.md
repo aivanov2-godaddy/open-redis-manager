@@ -13,7 +13,9 @@
 
 **Updated:** 2026-11-29
 
-**Release candidate:** `0.1.0-rc.17` fixes newline-delimited updater audit appends. A signed preview and guarded RC16→RC17 update passed on one owner-designated cPanel test system; the installed updater, broker readiness, and WHM registration were verified afterward. The same visit found and refreshed a stale Jupiter icon sprite cache key. Authenticated browser rendering and the cPanel restore form remain unverified. No public artifact is published. See the [sanitized RC17 update record](validation/records/2026-11-29-rc17-signed-update-live.md).
+**Release candidate:** `0.1.0-rc.18` packages the merged source through PR #303 for source-matched disposable-host validation. It includes backend attribution for Redis/Valkey security findings and expanded cPanel/WHM session-token verification. This candidate is not a public release; the 0.1.0 host-support, valid-token action, and compatibility gates remain open.
+
+**Previous candidate:** `0.1.0-rc.17` fixes newline-delimited updater audit appends. A signed preview and guarded RC16→RC17 update passed on one owner-designated cPanel test system; the installed updater, broker readiness, and WHM registration were verified afterward. The same visit found and refreshed a stale Jupiter icon sprite cache key. Authenticated browser rendering and the cPanel restore form remain unverified. No public artifact is published. See the [sanitized RC17 update record](validation/records/2026-11-29-rc17-signed-update-live.md).
 
 **Updated:** 2026-11-22
 **Release:** `0.1.0-rc.14` is a source-matched validation candidate. The signed updater preview and guarded maintenance apply passed on one disposable cPanel host; eight fixed WHM diagnostics, including `SLOWLOG` and `INFO commandstats`, passed with per-class audit events. No public release is published and milestone 0.1.0 release gates remain open. See the [sanitized live validation record](validation/records/2026-11-22-whm-diagnostics-slowlog-live.md).
