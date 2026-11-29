@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +59,49 @@ check(SMOKE.provision_action_accepted("Current state: running"),
       "accept a completed running provision response")
 check(not SMOKE.provision_action_accepted("The requested action was not accepted; Current state: running"),
       "reject a provision response that includes a denial")
+
+jailed_account = SimpleNamespace(
+    pw_uid=12345,
+    pw_dir="/home/fixtureuser",
+    pw_shell="/usr/local/cpanel/bin/jailshell",
+)
+with patch.object(
+    SMOKE.HELPERS,
+    "pwd",
+    SimpleNamespace(getpwnam=lambda username: jailed_account),
+), patch.object(SMOKE.HELPERS.shutil, "which", return_value="/usr/sbin/runuser"), patch.object(
+    SMOKE.HELPERS.Path, "exists", return_value=False
+), patch.object(SMOKE.HELPERS.Path, "is_symlink", return_value=False), patch.object(
+    SMOKE.HELPERS.Path, "is_file", return_value=True
+), patch.object(
+    SMOKE.HELPERS.subprocess,
+    "run",
+    return_value=subprocess.CompletedProcess([], 0, "{}\n", ""),
+) as podman_list:
+    check(SMOKE.HELPERS.verify_fresh_account("fixtureuser") is jailed_account,
+          "accept an empty EA Podman inventory for a fresh default jailed account")
+    check(podman_list.call_args.args[0][-1] == "list",
+          "use the EA Podman inventory command permitted in jailshell/CageFS")
+
+with patch.object(
+    SMOKE.HELPERS,
+    "pwd",
+    SimpleNamespace(getpwnam=lambda username: jailed_account),
+), patch.object(SMOKE.HELPERS.shutil, "which", return_value="/usr/sbin/runuser"), patch.object(
+    SMOKE.HELPERS.Path, "exists", return_value=False
+), patch.object(SMOKE.HELPERS.Path, "is_symlink", return_value=False), patch.object(
+    SMOKE.HELPERS.Path, "is_file", return_value=True
+), patch.object(
+    SMOKE.HELPERS.subprocess,
+    "run",
+    return_value=subprocess.CompletedProcess([], 0, '{"ea-redis62.fixtureuser.01":{}}', ""),
+):
+    try:
+        SMOKE.HELPERS.verify_fresh_account("fixtureuser")
+        check(False, "reject a non-empty EA Podman inventory before provisioning")
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "account-has-podman-cache",
+              "reject existing EA Podman containers from the supported list output")
 
 
 def page_markup(state: str, form: str = "") -> str:

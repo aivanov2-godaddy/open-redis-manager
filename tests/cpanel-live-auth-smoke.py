@@ -236,7 +236,9 @@ def verify_fresh_account(username: str) -> Any:
     if runuser is None:
         raise LiveCheckError("podman-inventory-unavailable")
     podman_result = subprocess.run(
-        [runuser, "-u", username, "--", PODMAN, "containers"],
+        # `containers` is unavailable under cPanel's default jailshell/CageFS;
+        # `list` is the account-scoped read-only inventory command available there.
+        [runuser, "-u", username, "--", PODMAN, "list"],
         capture_output=True,
         text=True,
         timeout=TIMEOUT_SECONDS,
