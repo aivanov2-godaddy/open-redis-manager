@@ -176,6 +176,9 @@ defined($install_map_contents)
 my (%inventory_by_path, %install_keys, %install_sources, %install_targets);
 my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/base/frontend/jupiter/orm/index.live.php
+    /usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-group-v4.svg
+    /usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.svg
+    /usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.png
     /usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php
     /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
