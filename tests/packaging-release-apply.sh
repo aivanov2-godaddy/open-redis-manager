@@ -333,25 +333,21 @@ adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }'
 perl -pe 's/\r?\n/\r\n/g' "$adopt_file" >"$adopt_file.next"
 mv -- "$adopt_file.next" "$adopt_file"
 chmod 644 "$adopt_file"
-crash_bin="$test_root/crash-bin"
-mkdir -m 0700 "$crash_bin"
 real_mv="$(command -v mv)"
-cat >"$crash_bin/mv" <<'SH'
-#!/usr/bin/env bash
-set -e
-source_path="${@: -2:1}"
-"$TEST_REAL_MV" "$@"
-case "$source_path" in
-    */.orm-update.*)
-        if [[ ! -e "$TEST_CRASH_MARKER" ]]; then
-            printf '%s\n' "$$" >"$TEST_CRASH_WRAPPER_PID"
-            : >"$TEST_CRASH_MARKER"
-            while :; do sleep 1; done
-        fi
-        ;;
-esac
-SH
-chmod 0755 "$crash_bin/mv"
+mv() {
+    local source_path="${@: -2:1}"
+    "$TEST_REAL_MV" "$@"
+    case "$source_path" in
+        */.orm-update.*)
+            if [[ ! -e "$TEST_CRASH_MARKER" ]]; then
+                printf '%s\n' "$$" >"$TEST_CRASH_WRAPPER_PID"
+                : >"$TEST_CRASH_MARKER"
+                while :; do sleep 1; done
+            fi
+            ;;
+    esac
+}
+export -f mv
 marker="$test_root/crash-marker"
 wrapper_pid_file="$test_root/crash-wrapper-pid"
 manifest_before_interrupt="$(sha256sum "$manifest" | awk '{print $1}')"
@@ -360,7 +356,7 @@ adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
 checkpoint='waiting for interrupted updater'
 TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" \
-    PATH="$crash_bin:$PATH" setsid bash "$repo_root/packaging/apply-release.sh" \
+    setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &
 apply_pid=$!
@@ -382,6 +378,7 @@ crash_pgid="$(ps -o pgid= -p "$(cat "$wrapper_pid_file")" | tr -d '[:space:]')"
     exit 1
 }
 kill -KILL -- "-$crash_pgid"
+unset -f mv
 set +e
 wait "$apply_pid"
 interruption_status=$?
