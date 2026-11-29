@@ -125,6 +125,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: cpanel-live-backup-restore-ui-smoke
+        name: cPanel authenticated backup/restore UI smoke assertions
+        entry: python scripts/live-cpanel-backup-restore-ui-smoke.py --self-test
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: whm-live-diagnostics-smoke-checks
         name: WHM live diagnostics smoke assertions
         entry: python tests/whm-live-diagnostics-form-checks.py
