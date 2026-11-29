@@ -267,11 +267,11 @@ orm_safe_target_parent_chain() {
 orm_package_file_map() {
     printf '%s|%s|%s|%s\n' \
         cpanel_entry "$ORM_PACKAGE_ROOT/cpanel/files/orm/index.live.php" "$ORM_CPanel_LIVE/index.live.php" 644 \
+        whm_cgi "$ORM_PACKAGE_ROOT/whm/cgi/addon_open_redis_manager.php" "$ORM_WHM_CGI/addon_open_redis_manager.php" 644 \
+        whm_icon "$ORM_PACKAGE_ROOT/whm/icons/orm-whm.png" "$ORM_WHM_ICONS/orm-whm.png" 644 \
         cpanel_group_icon "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-group-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-group-v4.svg" 644 \
         cpanel_feature_icon_svg "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.svg" 644 \
         cpanel_feature_icon_png "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.png" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.png" 644 \
-        whm_cgi "$ORM_PACKAGE_ROOT/whm/cgi/addon_open_redis_manager.php" "$ORM_WHM_CGI/addon_open_redis_manager.php" 644 \
-        whm_icon "$ORM_PACKAGE_ROOT/whm/icons/orm-whm.png" "$ORM_WHM_ICONS/orm-whm.png" 644 \
         backend_discovery "$ORM_REPO_ROOT/src/Orm/Backend/BackendDiscovery.php" "$ORM_3RDPARTY/src/Orm/Backend/BackendDiscovery.php" 644 \
         whm_acl "$ORM_REPO_ROOT/src/Orm/Security/WhmAcl.php" "$ORM_3RDPARTY/src/Orm/Security/WhmAcl.php" 644 \
         session_request_guard "$ORM_REPO_ROOT/src/Orm/Security/SessionRequestGuard.php" "$ORM_3RDPARTY/src/Orm/Security/SessionRequestGuard.php" 644 \
