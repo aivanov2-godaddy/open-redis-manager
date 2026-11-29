@@ -508,6 +508,7 @@ my $manager = Orm::Broker::InstanceManager->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
     expected_owner_uid => $<,
+    restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
     binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },
     metrics_probe => sub {
@@ -2065,12 +2066,16 @@ ok($auth_status->{success} && JSON::PP::is_bool($auth_status->{auth_configured})
     && !$auth_status->{auth_configured}, 'report passwordless AUTH state as a boolean only');
 my $auth_config_path = "$etc_instances/ormtest/redis.conf";
 $fail_auth_probe_once = 1;
-is($manager->dispatch('instance.auth.rotate', $account)->{error}, 'auth_rotation_failed',
-    'restore the previous passwordless configuration when the new AUTH probe fails');
-is_deeply($auth_audit[-1], [$account->{uid}, 'ormtest', 'auth.rotate', 'auth_rotation_failed', 'running'],
-    'audit a verified AUTH rollback using fixed metadata only');
+my $delayed_auth_rotation = $manager->dispatch('instance.auth.rotate', $account);
+ok($delayed_auth_rotation->{success} && $delayed_auth_rotation->{secret} =~ /\A[A-Za-z0-9_-]{43}\z/,
+    'retry a transient AUTH probe while the restarted service creates its socket');
+is_deeply($auth_audit[-1], [$account->{uid}, 'ormtest', 'auth.rotate', 'success', 'running'],
+    'audit successful AUTH verification after a transient startup delay');
+my $delayed_auth_disable = $manager->dispatch('instance.auth.disable', $account);
+ok($delayed_auth_disable->{success} && !$delayed_auth_disable->{auth_configured},
+    'disable AUTH after recovering from a transient startup delay');
 is($manager->dispatch('instance.auth.status', $account)->{auth_configured}, JSON::PP::false,
-    'retain the previous disabled AUTH state after a verified rollback');
+    'confirm the previous disabled AUTH state after the retry check');
 $fail_config_commit_once = 1;
 is($manager->dispatch('instance.auth.rotate', $account)->{error}, 'configuration_storage_unavailable',
     'do not restart the service when the atomic AUTH config commit fails');
@@ -2114,12 +2119,13 @@ unlike(JSON::PP->new->canonical(1)->encode(\@auth_probe_calls), qr/\Q$rotated_se
 unlike(JSON::PP->new->canonical(1)->encode(\@auth_audit), qr/\Q$rotated_secret\E/,
     'keep credentials out of AUTH audit metadata');
 $fail_auth_probe_once = 1;
-is($manager->dispatch('instance.auth.disable', $account)->{error}, 'auth_disable_failed',
-    'restore the authenticated configuration when disabling AUTH fails its PING check');
-is_deeply($auth_audit[-1], [$account->{uid}, 'ormtest', 'auth.disable', 'auth_disable_failed', 'running'],
-    'audit a verified AUTH-disable rollback using fixed metadata only');
-is($manager->dispatch('instance.auth.status', $account)->{auth_configured}, JSON::PP::true,
-    'retain AUTH after a verified disable rollback');
+my $delayed_auth_disable = $manager->dispatch('instance.auth.disable', $account);
+ok($delayed_auth_disable->{success} && !$delayed_auth_disable->{auth_configured},
+    'retry a transient passwordless AUTH probe while the restarted service creates its socket');
+is_deeply($auth_audit[-1], [$account->{uid}, 'ormtest', 'auth.disable', 'success', 'running'],
+    'audit successful AUTH disable verification after a transient startup delay');
+is($manager->dispatch('instance.auth.status', $account)->{auth_configured}, JSON::PP::false,
+    'confirm AUTH remains disabled after the retry check');
 my $auth_disabled = $manager->dispatch('instance.auth.disable', $account);
 ok($auth_disabled->{success} && JSON::PP::is_bool($auth_disabled->{auth_configured})
     && !$auth_disabled->{auth_configured}, 'disable AUTH only after passwordless PING verification');

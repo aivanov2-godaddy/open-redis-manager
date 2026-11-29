@@ -113,6 +113,18 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: cpanel-live-auth-smoke
+        name: cPanel live AUTH smoke checks
+        entry: python tests/cpanel-live-auth-smoke.py --help
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: cpanel-live-auth-smoke-checks
+        name: cPanel live AUTH smoke assertions
+        entry: python tests/cpanel-live-auth-smoke-checks.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: cpanel-live-podman-lifecycle-smoke-checks
         name: cPanel live Podman lifecycle smoke assertions
         entry: python tests/cpanel-live-podman-lifecycle-smoke-checks.py
