@@ -399,10 +399,14 @@ MOCK
 }
 
 upgrade_state_snapshot() {
-    # Lifecycle lock metadata is expected to change while the retry acquires its lock.
-    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o \
-        -printf '%y|%m|%U|%G|%s|%T@|%C@|%i|%p\n' | LC_ALL=C sort
-    find "$TEST_ROOT" -xdev -path "$TEST_ROOT/run/lock" -prune -o -type f -print0 \
+    # The lock file and its parent timestamps may change while the retry acquires its lock.
+    local lock_dir
+    lock_dir="$(dirname -- "$ORM_LIFECYCLE_LOCK")"
+    find "$TEST_ROOT" -xdev -path "$ORM_LIFECYCLE_LOCK" -prune -o \
+        -printf '%y|%m|%U|%G|%s|%T@|%C@|%i|%p\n' \
+        | awk -F'|' -v lock_dir="$lock_dir" '{ if ($NF == lock_dir) printf "%s|%s|%s|%s|%s|||%s|%s\n", $1, $2, $3, $4, $5, $8, $9; else print }' \
+        | LC_ALL=C sort
+    find "$TEST_ROOT" -xdev -path "$ORM_LIFECYCLE_LOCK" -prune -o -type f -print0 \
         | LC_ALL=C sort -z | xargs -0 -r sha256sum | LC_ALL=C sort
 }
 
@@ -836,6 +840,27 @@ after="$(upgrade_state_snapshot)"
     || { printf 'a refused repeated upgrade changed the modified installation state outside the lifecycle lock.\n' >&2; exit 1; }
 cleanup_test_root
 trap - EXIT
+
+for drift in extra-thirdparty-file extra-thirdparty-directory extra-cpanel-file unsafe-thirdparty-parent; do
+    prepare_case "current-replay-$drift" enabled active
+    run_upgrade_expect_success
+    case "$drift" in
+        extra-thirdparty-file) printf 'unmanaged\n' >"$ORM_3RDPARTY/unexpected-file" ;;
+        extra-thirdparty-directory) mkdir -p -- "$ORM_3RDPARTY/unexpected/empty" ;;
+        extra-cpanel-file) printf 'unmanaged\n' >"$ORM_CPanel_LIVE/unexpected.php" ;;
+        unsafe-thirdparty-parent) chmod 0777 -- "$ORM_3RDPARTY/bin" ;;
+    esac
+    before="$(upgrade_state_snapshot)"
+    if output="$(bash "$test_root/upgrade-test.sh" 2>&1)"; then
+        printf 'a repeated upgrade accepted current-install directory drift (%s).\n' "$drift" >&2
+        exit 1
+    fi
+    after="$(upgrade_state_snapshot)"
+    [[ "$before" == "$after" ]] \
+        || { printf 'a refused repeated upgrade changed the drifted installation state (%s).\n' "$drift" >&2; exit 1; }
+    cleanup_test_root
+    trap - EXIT
+done
 
 prepare_case registration-error
 EXPECTED_ENABLED=enabled
