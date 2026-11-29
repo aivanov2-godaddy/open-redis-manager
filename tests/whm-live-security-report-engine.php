@@ -82,21 +82,27 @@ $requireValkeyEvidence = getenv('ORM_LIVE_REQUIRE_VALKEY_EVIDENCE') === '1';
 if ($requireValkeyEvidence) {
     $metrics = is_array($fleet['metrics'] ?? null) ? $fleet['metrics'] : [];
     $backendCounts = is_array($fleet['backend_counts'] ?? null) ? $fleet['backend_counts'] : [];
+    $backendMetrics = is_array($fleet['backend_metrics'] ?? null) ? $fleet['backend_metrics'] : [];
+    $valkeyMetrics = is_array($backendMetrics['valkey'] ?? null) ? $backendMetrics['valkey'] : [];
     $findings = is_array($report['findings'] ?? null) ? array_column($report['findings'], null, 'category') : [];
     $valkeyEvidenceVerified = ($fleet['managed_count'] ?? null) === 1
         && ($backendCounts['valkey'] ?? null) === 1
+        && ($valkeyMetrics['rate_accounts'] ?? null) === 1
+        && ($valkeyMetrics['rate_missing_accounts'] ?? null) === 0
+        && (($valkeyMetrics['auth_rate_accounts'] ?? 0) + ($valkeyMetrics['auth_rate_missing_accounts'] ?? 0)) === 1
         && ($metrics['rate_accounts'] ?? null) === 1
         && ($metrics['rate_missing_accounts'] ?? null) === 0
-        && ($findings['operation_rate']['count'] ?? null) === 1
-        && in_array($findings['operation_rate']['severity'] ?? null, ['info', 'warning'], true)
-        && array_key_exists('eviction_rate', $findings)
-        && array_key_exists('client_authentication_failures', $findings);
+        && ($findings['valkey_operation_rate']['count'] ?? null) === 1
+        && in_array($findings['valkey_operation_rate']['severity'] ?? null, ['info', 'warning'], true)
+        && array_key_exists('valkey_eviction_rate', $findings)
+        && in_array($findings['valkey_client_authentication_failures']['severity'] ?? null,
+            ['info', 'warning', 'unknown'], true);
     if (!$valkeyEvidenceVerified) {
         fwrite(STDERR, "Valkey live evidence check failed; details were withheld.\n");
         exit(1);
     }
     printf(
-        "Valkey live report evidence passed: one managed Valkey instance contributed a bounded rate sample; "
+        "Valkey live report evidence passed: one managed Valkey instance contributed a separately attributed bounded rate sample; "
         . "operation, eviction, and optional authentication findings were generated in report-only mode; "
         . "partial=%s; audit source read succeeded.\n",
         ($report['partial'] ?? true) ? 'yes' : 'no'

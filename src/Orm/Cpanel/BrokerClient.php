@@ -756,7 +756,7 @@ final class BrokerClient
         return $decoded;
     }
 
-    /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
+    /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
     public function requestFleetSummary(): ?array
     {
         $request = "{\"operation\":\"fleet.summary\",\"version\":1}\n";
@@ -782,6 +782,11 @@ final class BrokerClient
         $hasBackendCounts = array_key_exists('backend_counts', $decoded);
         if ($hasBackendCounts) {
             $expectedKeys[] = 'backend_counts';
+            sort($expectedKeys);
+        }
+        $hasBackendMetrics = array_key_exists('backend_metrics', $decoded);
+        if ($hasBackendMetrics) {
+            $expectedKeys[] = 'backend_metrics';
             sort($expectedKeys);
         }
         $hasPodmanMetrics = array_key_exists('podman_metrics', $decoded);
@@ -940,8 +945,123 @@ final class BrokerClient
             && !self::validPodmanMetrics($decoded['podman_metrics'])) {
             return null;
         }
+        if ($hasBackendMetrics && (!$hasBackendCounts || !self::validBackendMetrics(
+            $decoded['backend_metrics'], $decoded['backend_counts'], $decoded['metrics'], $decoded['managed_count']
+        ))) {
+            return null;
+        }
         $decoded['backend_counts'] ??= null;
+        $decoded['backend_metrics'] ??= null;
         return $decoded;
+    }
+
+    /** @param mixed $backendMetrics @param mixed $backendCounts @param mixed $metrics */
+    private static function validBackendMetrics(mixed $backendMetrics, mixed $backendCounts, mixed $metrics,
+        int $managedCount): bool
+    {
+        if (!is_array($backendMetrics) || !is_array($backendCounts) || !is_array($metrics)) {
+            return false;
+        }
+        $backends = array_keys($backendMetrics);
+        sort($backends);
+        if ($backends !== ['redis', 'valkey']) {
+            return false;
+        }
+        $fields = [
+            'auth_failure_accounts', 'auth_rate_accounts', 'auth_rate_missing_accounts',
+            'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
+            'auth_rate_window_max_seconds', 'auth_rate_window_min_seconds',
+            'eviction_activity_accounts', 'max_auth_failures_per_window',
+            'max_evictions_per_window', 'max_operations_per_second', 'rate_accounts',
+            'rate_missing_accounts', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
+            'rate_window_max_seconds', 'rate_window_min_seconds',
+        ];
+        sort($fields);
+        $boundedFields = [
+            'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
+            'rate_window_earliest_start_at', 'rate_window_latest_end_at',
+        ];
+        $windowFields = [
+            'auth_rate_window_max_seconds', 'auth_rate_window_min_seconds',
+            'rate_window_max_seconds', 'rate_window_min_seconds',
+        ];
+        foreach (['redis', 'valkey'] as $backend) {
+            $bucket = $backendMetrics[$backend] ?? null;
+            if (!is_array($bucket)) {
+                return false;
+            }
+            $keys = array_keys($bucket);
+            sort($keys);
+            if ($keys !== $fields) {
+                return false;
+            }
+            $backendCount = $backendCounts[$backend] ?? null;
+            if (!is_int($backendCount) || $backendCount < 0 || $backendCount > $managedCount) {
+                return false;
+            }
+            foreach ($fields as $field) {
+                $maximum = in_array($field, ['max_evictions_per_window', 'max_operations_per_second',
+                    'max_auth_failures_per_window'], true) ? self::MAX_DIAGNOSTIC_INTEGER
+                    : (in_array($field, $boundedFields, true) ? 9_999_999_999
+                        : (in_array($field, $windowFields, true) ? 26 * 60 * 60 : 10000));
+                if (!is_int($bucket[$field]) || $bucket[$field] < 0 || $bucket[$field] > $maximum) {
+                    return false;
+                }
+            }
+            if ($bucket['rate_accounts'] + $bucket['rate_missing_accounts'] !== $backendCount
+                || $bucket['eviction_activity_accounts'] > $bucket['rate_accounts']
+                || $bucket['auth_rate_accounts'] + $bucket['auth_rate_missing_accounts'] !== $backendCount
+                || $bucket['auth_failure_accounts'] > $bucket['auth_rate_accounts']) {
+                return false;
+            }
+            foreach ([
+                ['rate_accounts', 'rate_window_min_seconds', 'rate_window_max_seconds',
+                    'rate_window_earliest_start_at', 'rate_window_latest_end_at',
+                    ['max_evictions_per_window', 'max_operations_per_second', 'eviction_activity_accounts']],
+                ['auth_rate_accounts', 'auth_rate_window_min_seconds', 'auth_rate_window_max_seconds',
+                    'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
+                    ['max_auth_failures_per_window', 'auth_failure_accounts']],
+            ] as [$accountField, $minField, $maxField, $startField, $endField, $zeroFields]) {
+                if ($bucket[$accountField] === 0) {
+                    foreach ([$minField, $maxField, $startField, $endField, ...$zeroFields] as $field) {
+                        if ($bucket[$field] !== 0) {
+                            return false;
+                        }
+                    }
+                } elseif ($bucket[$minField] < 1 || $bucket[$maxField] < $bucket[$minField]
+                    || $bucket[$startField] > $bucket[$endField]) {
+                    return false;
+                }
+            }
+        }
+        foreach ([
+            'rate_accounts', 'rate_missing_accounts', 'eviction_activity_accounts',
+            'auth_rate_accounts', 'auth_rate_missing_accounts', 'auth_failure_accounts',
+        ] as $field) {
+            if (!is_int($metrics[$field] ?? null)
+                || $backendMetrics['redis'][$field] + $backendMetrics['valkey'][$field] !== $metrics[$field]) {
+                return false;
+            }
+        }
+        foreach ([
+            [['max_evictions_per_window', 'max_operations_per_second',
+                'rate_window_min_seconds', 'rate_window_max_seconds',
+                'rate_window_earliest_start_at', 'rate_window_latest_end_at'], 'rate_accounts'],
+            [['max_auth_failures_per_window', 'auth_rate_window_min_seconds', 'auth_rate_window_max_seconds',
+                'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at'], 'auth_rate_accounts'],
+        ] as [$maxOrWindowFields, $accountField]) {
+            $measured = array_values(array_filter(['redis', 'valkey'], static fn (string $backend): bool =>
+                $backendMetrics[$backend][$accountField] > 0));
+            foreach ($maxOrWindowFields as $field) {
+                $values = array_map(static fn (string $backend): int => $backendMetrics[$backend][$field], $measured);
+                $expected = $values === [] ? 0 : (str_contains($field, 'min_seconds')
+                    || str_contains($field, 'earliest_start_at') ? min($values) : max($values));
+                if (!is_int($metrics[$field] ?? null) || $metrics[$field] !== $expected) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** @param mixed $metrics */

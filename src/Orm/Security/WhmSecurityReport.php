@@ -89,6 +89,9 @@ final class WhmSecurityReport
         $metrics = is_array($fleet['metrics'] ?? null) ? $fleet['metrics'] : null;
         $podmanMetrics = is_array($fleet['podman_metrics'] ?? null) ? $fleet['podman_metrics'] : null;
         $podmanMetricsValid = self::validPodmanMetrics($podmanMetrics, $generatedAt);
+        $backendMetrics = is_array($fleet['backend_metrics'] ?? null) ? $fleet['backend_metrics'] : null;
+        $backendMetricsValid = self::validBackendMetrics($backendMetrics, $fleet['backend_counts'] ?? null,
+            $metrics, $fleet['managed_count'] ?? null, $generatedAt);
         $fleetValid = ($fleet['success'] ?? null) === true && is_array($metrics)
             && is_int($metrics['fresh_accounts'] ?? null) && $metrics['fresh_accounts'] >= 0
             && is_int($metrics['high_memory_accounts'] ?? null) && $metrics['high_memory_accounts'] >= 0
@@ -160,7 +163,8 @@ final class WhmSecurityReport
         }
         $auditValid = ($audit['success'] ?? null) === true && is_array($audit['records'] ?? null)
             && is_bool($audit['partial'] ?? null) && is_array($audit['sources'] ?? null);
-        $partial = !$fleetValid || !$ratesValid || !$authRatesValid || !$auditValid || ($fleet['partial'] ?? true) !== false
+        $partial = !$fleetValid || !$ratesValid || !$authRatesValid || !$backendMetricsValid
+            || !$auditValid || ($fleet['partial'] ?? true) !== false
             || ($audit['partial'] ?? true) !== false || ($ratesValid && $metrics['rate_missing_accounts'] > 0);
         $partial = $partial || ($authRatesValid && $metrics['auth_rate_missing_accounts'] > 0) || !$policyValid
             || !$podmanMetricsValid || ($podmanMetricsValid && $podmanMetrics['partial']);
@@ -170,6 +174,26 @@ final class WhmSecurityReport
             $findings[] = self::finding('report_policy_unavailable', 'unknown', null,
                 'The root-owned security report policy could not be verified; optional abuse thresholds were not evaluated.',
                 'Repair or restore the root-owned report policy before relying on threshold-based findings.');
+        }
+
+        if (!$backendMetricsValid) {
+            $findings[] = self::finding('managed_backend_attribution_unknown', 'unknown', null,
+                'Redis-versus-Valkey counter coverage is unavailable, invalid, or inconsistent with the managed fleet summary. Backend-specific thresholds were not evaluated.',
+                'Use a broker that provides a verified anonymous Redis/Valkey breakdown, then generate a fresh report. Fleet-wide findings remain available where their aggregate evidence is valid.');
+        } else {
+            $redisCount = $fleet['backend_counts']['redis'];
+            $valkeyCount = $fleet['backend_counts']['valkey'];
+            $findings[] = self::finding('managed_backend_coverage', 'info', $fleet['managed_count'],
+                'ORM-managed instances: ' . $redisCount . ' Redis and ' . $valkeyCount . ' Valkey. Counter windows are reported as fixed backend aggregates; account names and endpoints are omitted.',
+                'Treat any missing backend counter samples as unknown; this report does not identify accounts or take automatic action.');
+            foreach (['redis', 'valkey'] as $backend) {
+                $backendCount = $fleet['backend_counts'][$backend];
+                if ($backendCount === 0) {
+                    continue;
+                }
+                self::appendBackendCounterFindings($findings, $backend, $backendCount,
+                    $backendMetrics[$backend], $thresholds, $generatedAt);
+            }
         }
 
         if (!$podmanMetricsValid) {
@@ -397,6 +421,197 @@ final class WhmSecurityReport
                 'auth_failures_per_window' => 0,
             ],
         ];
+    }
+
+    /** @param array<string,mixed>|null $backendMetrics @param mixed $backendCounts
+     *  @param array<string,mixed>|null $metrics @param mixed $managedCount
+     */
+    private static function validBackendMetrics(?array $backendMetrics, mixed $backendCounts,
+        ?array $metrics, mixed $managedCount, int $generatedAt): bool
+    {
+        if ($backendMetrics === null || !is_array($backendCounts) || $metrics === null
+            || !is_int($managedCount) || $managedCount < 0 || $managedCount > 10000) {
+            return false;
+        }
+        $backendKeys = array_keys($backendCounts);
+        sort($backendKeys);
+        $metricBackendKeys = array_keys($backendMetrics);
+        sort($metricBackendKeys);
+        if ($backendKeys !== ['redis', 'valkey'] || $metricBackendKeys !== ['redis', 'valkey']) {
+            return false;
+        }
+        $expectedFields = [
+            'auth_failure_accounts', 'auth_rate_accounts', 'auth_rate_missing_accounts',
+            'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
+            'auth_rate_window_max_seconds', 'auth_rate_window_min_seconds',
+            'eviction_activity_accounts', 'max_auth_failures_per_window',
+            'max_evictions_per_window', 'max_operations_per_second', 'rate_accounts',
+            'rate_missing_accounts', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
+            'rate_window_max_seconds', 'rate_window_min_seconds',
+        ];
+        sort($expectedFields);
+        $sumFields = [
+            'rate_accounts', 'rate_missing_accounts', 'eviction_activity_accounts',
+            'auth_rate_accounts', 'auth_rate_missing_accounts', 'auth_failure_accounts',
+        ];
+        $sums = array_fill_keys($sumFields, 0);
+        foreach (['redis', 'valkey'] as $backend) {
+            $count = $backendCounts[$backend] ?? null;
+            $bucket = $backendMetrics[$backend] ?? null;
+            if (!is_int($count) || $count < 0 || $count > $managedCount || !is_array($bucket)) {
+                return false;
+            }
+            $keys = array_keys($bucket);
+            sort($keys);
+            if ($keys !== $expectedFields) {
+                return false;
+            }
+            foreach ($expectedFields as $field) {
+                $maximum = in_array($field, ['max_evictions_per_window', 'max_operations_per_second',
+                    'max_auth_failures_per_window'], true) ? 9_000_000_000_000_000
+                    : (str_ends_with($field, '_at') ? 9_999_999_999
+                        : (str_ends_with($field, '_seconds') ? self::MAX_RATE_WINDOW_SECONDS : 10000));
+                if (!is_int($bucket[$field]) || $bucket[$field] < 0 || $bucket[$field] > $maximum) {
+                    return false;
+                }
+            }
+            if ($bucket['rate_accounts'] + $bucket['rate_missing_accounts'] !== $count
+                || $bucket['eviction_activity_accounts'] > $bucket['rate_accounts']
+                || $bucket['auth_rate_accounts'] + $bucket['auth_rate_missing_accounts'] !== $count
+                || $bucket['auth_failure_accounts'] > $bucket['auth_rate_accounts']
+                || !self::validBackendCounterWindow($bucket, 'rate_accounts', 'rate_window_min_seconds',
+                    'rate_window_max_seconds', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
+                    ['max_evictions_per_window', 'max_operations_per_second', 'eviction_activity_accounts'], $generatedAt)
+                || !self::validBackendCounterWindow($bucket, 'auth_rate_accounts', 'auth_rate_window_min_seconds',
+                    'auth_rate_window_max_seconds', 'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
+                    ['max_auth_failures_per_window', 'auth_failure_accounts'], $generatedAt)) {
+                return false;
+            }
+            foreach ($sumFields as $field) {
+                $sums[$field] += $bucket[$field];
+            }
+        }
+        if ($backendCounts['redis'] + $backendCounts['valkey'] !== $managedCount) {
+            return false;
+        }
+        foreach ($sumFields as $field) {
+            if (!is_int($metrics[$field] ?? null) || $metrics[$field] !== $sums[$field]) {
+                return false;
+            }
+        }
+        foreach ([
+            [['max_evictions_per_window', 'max_operations_per_second', 'rate_window_max_seconds',
+                'rate_window_earliest_start_at', 'rate_window_latest_end_at'],
+                'rate_window_min_seconds', 'rate_accounts'],
+            [['max_auth_failures_per_window', 'auth_rate_window_max_seconds',
+                'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at'],
+                'auth_rate_window_min_seconds', 'auth_rate_accounts'],
+        ] as [$maxFields, $minField, $accountField]) {
+            $measured = array_values(array_filter(['redis', 'valkey'], static fn (string $backend): bool =>
+                $backendMetrics[$backend][$accountField] > 0));
+            foreach ($maxFields as $field) {
+                $values = array_map(static fn (string $backend): int => $backendMetrics[$backend][$field], $measured);
+                $expected = $values === [] ? 0 : (str_contains($field, 'earliest_start_at') ? min($values) : max($values));
+                if (!is_int($metrics[$field] ?? null) || $metrics[$field] !== $expected) {
+                    return false;
+                }
+            }
+            $minimums = array_map(static fn (string $backend): int => $backendMetrics[$backend][$minField], $measured);
+            $expectedMinimum = $minimums === [] ? 0 : min($minimums);
+            if (!is_int($metrics[$minField] ?? null) || $metrics[$minField] !== $expectedMinimum) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param array<string,int> $bucket @param list<string> $zeroFields */
+    private static function validBackendCounterWindow(array $bucket, string $accountField,
+        string $minField, string $maxField, string $startField, string $endField,
+        array $zeroFields, int $generatedAt): bool
+    {
+        if ($bucket[$accountField] === 0) {
+            foreach ([$minField, $maxField, $startField, $endField, ...$zeroFields] as $field) {
+                if ($bucket[$field] !== 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return $bucket[$minField] >= 1 && $bucket[$maxField] >= $bucket[$minField]
+            && $bucket[$maxField] <= self::MAX_RATE_WINDOW_SECONDS
+            && $bucket[$startField] <= $bucket[$endField]
+            && $bucket[$endField] <= $generatedAt
+            && $bucket[$endField] >= $generatedAt - self::MAX_RATE_WINDOW_SECONDS;
+    }
+
+    /** @param list<array<string,mixed>> $findings @param array<string,int> $bucket
+     *  @param array<string,int> $thresholds
+     */
+    private static function appendBackendCounterFindings(array &$findings, string $backend, int $managedCount,
+        array $bucket, array $thresholds, int $generatedAt): void
+    {
+        $label = $backend === 'redis' ? 'Redis' : 'Valkey';
+        $rateComplete = $bucket['rate_accounts'] === $managedCount;
+        $rateCoverage = $bucket['rate_accounts'] . ' of ' . $managedCount
+            . ' ' . $label . ' instances have bounded counter windows; '
+            . $bucket['rate_missing_accounts'] . ' are unknown.';
+        if (!$rateComplete) {
+            foreach (['eviction_rate', 'operation_rate'] as $signal) {
+                $display = $signal === 'eviction_rate' ? 'eviction' : 'operation-rate';
+                $findings[] = self::finding($backend . '_' . $signal, 'unknown', null,
+                    $rateCoverage . ' The ' . $label . ' ' . $display . ' threshold was not evaluated because backend coverage is incomplete.',
+                    'Wait for bounded samples for every managed ' . $label . ' instance before interpreting this threshold.');
+            }
+        } else {
+            $start = gmdate('Y-m-d\TH:i:s\Z', $bucket['rate_window_earliest_start_at']);
+            $end = gmdate('Y-m-d\TH:i:s\Z', $bucket['rate_window_latest_end_at']);
+            $window = ' Individual intervals were ' . $bucket['rate_window_min_seconds'] . '–'
+                . $bucket['rate_window_max_seconds'] . ' seconds, spanning ' . $start . ' through ' . $end . '.';
+            $evictionThreshold = $thresholds['evictions_per_window'];
+            $evictionExceeded = $evictionThreshold > 0 && $bucket['max_evictions_per_window'] >= $evictionThreshold;
+            $findings[] = self::finding($backend . '_eviction_rate', $evictionExceeded ? 'warning' : 'info',
+                $bucket['eviction_activity_accounts'], $rateCoverage . ' ' . $bucket['eviction_activity_accounts']
+                . ' ' . $label . ' instances recorded evictions; the largest per-instance delta was '
+                . $bucket['max_evictions_per_window'] . '.' . $window
+                . ($evictionThreshold > 0 ? ' Report-only threshold: ' . $evictionThreshold . ' evictions per sampled interval.' : ''),
+                'Review eviction policy and cache capacity. This anonymous backend aggregate is advisory and takes no automatic action.',
+                $end, $start, $end);
+            $operationThreshold = $thresholds['operations_per_second'];
+            $operationExceeded = $operationThreshold > 0 && $bucket['max_operations_per_second'] >= $operationThreshold;
+            $findings[] = self::finding($backend . '_operation_rate', $operationExceeded ? 'warning' : 'info',
+                $bucket['rate_accounts'], $rateCoverage . ' The maximum observed ' . $label
+                . ' average was ' . $bucket['max_operations_per_second'] . ' operations per second.' . $window
+                . ' This is descriptive load evidence, not an abuse verdict.'
+                . ($operationThreshold > 0 ? ' Report-only threshold: ' . $operationThreshold . ' operations per second.' : ''),
+                'Compare observed rates with the expected workload. This advisory threshold takes no automatic action.',
+                $end, $start, $end);
+        }
+
+        $authComplete = $bucket['auth_rate_accounts'] === $managedCount;
+        $authCoverage = $bucket['auth_rate_accounts'] . ' of ' . $managedCount
+            . ' ' . $label . ' instances expose bounded authentication-failure counter windows; '
+            . $bucket['auth_rate_missing_accounts'] . ' are unknown.';
+        if (!$authComplete) {
+            $findings[] = self::finding($backend . '_client_authentication_failures', 'unknown', null,
+                $authCoverage . ' The ' . $label . ' authentication-failure threshold was not evaluated because backend coverage is incomplete.',
+                'Treat missing optional authentication-failure counters as unknown and wait for complete backend coverage.');
+        } else {
+            $start = gmdate('Y-m-d\TH:i:s\Z', $bucket['auth_rate_window_earliest_start_at']);
+            $end = gmdate('Y-m-d\TH:i:s\Z', $bucket['auth_rate_window_latest_end_at']);
+            $window = ' Individual intervals were ' . $bucket['auth_rate_window_min_seconds'] . '–'
+                . $bucket['auth_rate_window_max_seconds'] . ' seconds, spanning ' . $start . ' through ' . $end . '.';
+            $authThreshold = $thresholds['auth_failures_per_window'];
+            $authExceeded = $authThreshold > 0 && $bucket['max_auth_failures_per_window'] >= $authThreshold;
+            $findings[] = self::finding($backend . '_client_authentication_failures', $authExceeded ? 'warning' : 'info',
+                $bucket['auth_failure_accounts'], $authCoverage . ' ' . $bucket['auth_failure_accounts']
+                . ' ' . $label . ' instances recorded failures; the largest per-instance counter delta was '
+                . $bucket['max_auth_failures_per_window'] . '. These backend counters do not identify clients '
+                . 'or distinguish mistakes from attacks.' . $window
+                . ($authThreshold > 0 ? ' Report-only threshold: ' . $authThreshold . ' failures per sampled interval.' : ''),
+                'Review expected application authentication behavior. This anonymous aggregate threshold does not identify a client or take automatic action.',
+                $end, $start, $end);
+        }
     }
 
     /** @param array<string,mixed>|null $metrics */

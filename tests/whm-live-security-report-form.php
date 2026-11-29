@@ -282,9 +282,13 @@ try {
     $requirePartialPodmanEvidence = getenv('ORM_LIVE_REQUIRE_PARTIAL_PODMAN_EVIDENCE') === '1';
     $requireUnavailablePodmanEvidence = getenv('ORM_LIVE_REQUIRE_UNAVAILABLE_PODMAN_EVIDENCE') === '1';
     $valkeyFindingsRendered = !$requireValkeyEvidence || (
-        str_contains($reportBody, '<strong>Eviction Rate</strong>')
-        && str_contains($reportBody, '<strong>Operation Rate</strong>')
-        && str_contains($reportBody, '<strong>Client Authentication Failures</strong>')
+        str_contains($reportBody, '<strong>Managed Backend Coverage</strong>')
+        && str_contains($reportBody, '1 managed instance.')
+        && str_contains($reportBody, '<strong>Valkey Operation Rate</strong>')
+        && str_contains($reportBody, '1 backend instance.')
+        && str_contains($reportBody, '<strong>Valkey Eviction Rate</strong>')
+        && str_contains($reportBody, '<strong>Valkey Operation Rate</strong>')
+        && str_contains($reportBody, '<strong>Valkey Client Authentication Failures</strong>')
     );
     $podmanFindingsRendered = !$requirePodmanEvidence || (
         str_contains($reportBody, '<strong>Podman Eviction Rate</strong>')
