@@ -6,11 +6,13 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-release-apply-test.XXXXXXXX")"
 chmod 0700 "$test_root"
+helper_root="$(mktemp -d "${HOME:-/root}/.orm-release-apply-helpers.XXXXXXXX")"
+chmod 0700 "$helper_root"
 checkpoint='test initialization'
 cleanup_test() {
     local status=$?
     if [[ "$status" -ne 0 ]]; then printf 'release apply fixture failed during: %s\n' "$checkpoint" >&2; fi
-    rm -rf -- "$test_root"
+    rm -rf -- "$test_root" "$helper_root"
 }
 trap cleanup_test EXIT
 key_dir="$test_root/trusted-keys"
@@ -183,32 +185,26 @@ fi
 # Fail the second atomic install after the first target changed; rollback must be exact.
 prepare_installation "$target_root" "$manifest"
 real_install="$(command -v install)"
-base_path="$PATH"
-mkdir -p "$test_root/fail-bin"
-cat >"$test_root/fail-bin/install" <<'SH'
-#!/usr/bin/env bash
-set -e
-if [[ "${1:-}" == -m && "${4:-}" == *'/stage/orm-'* ]]; then
+install() {
+    if [[ "${1:-}" == -m && "${4:-}" == *'/stage/orm-'* ]]; then
     count=0
     [[ ! -f "$TEST_INSTALL_COUNT" ]] || count="$(cat "$TEST_INSTALL_COUNT")"
     ((count += 1))
     printf '%s\n' "$count" >"$TEST_INSTALL_COUNT"
-    [[ "$count" -ne 2 ]] || exit 73
-fi
-exec "$TEST_REAL_INSTALL" "$@"
-SH
-chmod 0755 "$test_root/fail-bin/install"
+        [[ "$count" -ne 2 ]] || return 73
+    fi
+    "$TEST_REAL_INSTALL" "$@"
+}
+export -f install
 before_rollback="$(tree_snapshot "$target_root")"
 export TEST_INSTALL_COUNT="$test_root/install-count"
 export TEST_REAL_INSTALL="$real_install"
-export PATH="$test_root/fail-bin:$PATH"
 if bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/rollback.out" 2>&1; then
     printf 'release apply ignored the injected replacement failure.\n' >&2
     exit 1
 fi
-PATH="$base_path"
-export PATH
 unset TEST_INSTALL_COUNT TEST_REAL_INSTALL
+unset -f install
 [[ "$before_rollback" == "$(tree_snapshot "$target_root")" && "$(orm_install_manifest_version "$manifest")" == "$installed_version" ]] || {
     printf 'failed apply did not restore managed files, account state, and manifest.\n' >&2
     exit 1
@@ -283,6 +279,9 @@ cmp -s "$release_root/$(awk -F'|' '$1 == "application_discovery" { print $2 }' "
 
 # A clean fixture applies and advances the v3 manifest without touching service data.
 prepare_installation "$target_root" "$manifest"
+audit_file="$target_root/var/cpanel/orm/updates/update-audit.jsonl"
+mkdir -p "$(dirname -- "$audit_file")"
+printf '{"actor":"root","artifactSha256":"%064d","event":"release.update","fromVersion":"0.1.0-dev","outcome":"success","timestamp":"2026-01-01T00:00:00Z","toVersion":"0.2.0"}\n' 0 >"$audit_file"
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/apply.out"
 [[ "$(orm_install_manifest_version "$manifest")" == "$release_version" ]] || {
     printf 'successful apply did not advance the installed manifest version.\n' >&2
@@ -318,6 +317,15 @@ grep -q '"outcome":"success"' "$target_root/var/cpanel/orm/updates/update-audit.
     printf 'successful update outcome was not recorded in the updater audit log.\n' >&2
     exit 1
 }
+[[ "$(wc -l <"$audit_file")" -eq 2 ]] || {
+    printf 'audit append did not preserve one JSON record per line.\n' >&2
+    cat "$audit_file" >&2
+    exit 1
+}
+perl -MJSON::PP -e 'while (my $line = <>) { chomp $line; my $record = decode_json($line); die "invalid audit record\n" unless ref($record) eq "HASH" }' "$audit_file" || {
+    printf 'audit log contains a line that is not one valid JSON object.\n' >&2
+    exit 1
+}
 
 # SIGKILL the updater after an atomic file replacement but before its next
 # journal checkpoint. The transaction must remain recoverable and retries must
@@ -327,9 +335,9 @@ adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }'
 perl -pe 's/\r?\n/\r\n/g' "$adopt_file" >"$adopt_file.next"
 mv -- "$adopt_file.next" "$adopt_file"
 chmod 644 "$adopt_file"
-crash_bin="$test_root/crash-bin"
-mkdir -m 0700 "$crash_bin"
 real_mv="$(command -v mv)"
+crash_bin="$helper_root/crash-bin"
+mkdir -m 0700 "$crash_bin"
 cat >"$crash_bin/mv" <<'SH'
 #!/usr/bin/env bash
 set -e
@@ -353,8 +361,8 @@ adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }'
 adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
 checkpoint='waiting for interrupted updater'
-TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" \
-    PATH="$crash_bin:$PATH" setsid bash "$repo_root/packaging/apply-release.sh" \
+env -i PATH="$crash_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" \
+    TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &
 apply_pid=$!
