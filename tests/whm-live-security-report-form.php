@@ -8,12 +8,22 @@ declare(strict_types=1);
 
 const ORM_CPanel_ROOT = '/usr/local/cpanel';
 const ORM_INSTALL_ROOT = '/usr/local/cpanel/3rdparty/orm';
+const ORM_WHM_PAGE = ORM_CPanel_ROOT . '/whostmgr/docroot/cgi/addon_open_redis_manager.php';
+const ORM_SESSION_GUARD = ORM_INSTALL_ROOT . '/src/Orm/Security/SessionRequestGuard.php';
+const ORM_WHM_ACL = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAcl.php';
+const ORM_REPORT_POLICY_STORE = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmSecurityReportPolicyStore.php';
+const ORM_AUDIT_EVENT_WRITER = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditEventWriter.php';
+const ORM_WHM_AUDIT_LOG = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditLog.php';
 
 if (in_array('--help', $argv, true)) {
     fwrite(STDOUT, "Usage: php tests/whm-live-security-report-form.php (--fleet-summary-only | --fleet-summary-fast | --confirm-report-write | --confirm-report-fast | --confirm-policy-roundtrip)\n"
         . "Requires root on a disposable cPanel & WHM host. The fleet-summary modes submit only a read-only POST.\n"
         . "The fast modes skip waits to exercise rapid submits while fleet operations may be rate-limited.\n"
-        . "The policy-roundtrip mode changes one report-only threshold temporarily, then restores its original value.\n"
+        . "The policy-roundtrip mode requires expected SHA-256 environment values for the installed WHM page,\n"
+        . "session guard, WHM ACL, report policy store, audit event writer, and audit log before sending any POST.\n"
+        . "It submits the supported threshold-update action through missing-token and mismatched-token routes using\n"
+        . "the unchanged baseline values, verifies the thresholds stayed unchanged, temporarily changes one\n"
+        . "report-only threshold through the valid session route, then restores its original value.\n"
         . "It writes metadata-only threshold audit events and does not enforce policy or change Redis services.\n"
         . "The report-write mode generates one report, consumes its one-minute throttle, and writes a metadata-only\n"
         . "audit event. Output contains sanitized status and response diagnostics only.\n");
@@ -40,6 +50,26 @@ if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !
     || !function_exists('curl_init')) {
     fwrite(STDERR, "Live WHM report-form smoke requires root, cPanel, installed ORM, and PHP cURL.\n");
     exit(2);
+}
+
+if ($confirmPolicyRoundtrip) {
+    $sourceFiles = [
+        'ORM_EXPECTED_WHM_PAGE_SHA256' => ORM_WHM_PAGE,
+        'ORM_EXPECTED_SESSION_GUARD_SHA256' => ORM_SESSION_GUARD,
+        'ORM_EXPECTED_WHM_ACL_SHA256' => ORM_WHM_ACL,
+        'ORM_EXPECTED_REPORT_POLICY_STORE_SHA256' => ORM_REPORT_POLICY_STORE,
+        'ORM_EXPECTED_AUDIT_EVENT_WRITER_SHA256' => ORM_AUDIT_EVENT_WRITER,
+        'ORM_EXPECTED_WHM_AUDIT_LOG_SHA256' => ORM_WHM_AUDIT_LOG,
+    ];
+    foreach ($sourceFiles as $environmentName => $sourceFile) {
+        $expectedHash = getenv($environmentName);
+        $actualHash = is_file($sourceFile) ? hash_file('sha256', $sourceFile) : false;
+        if (!is_string($expectedHash) || preg_match('/\A[a-f0-9]{64}\z/D', $expectedHash) !== 1
+            || !is_string($actualHash) || !hash_equals($expectedHash, $actualHash)) {
+            fwrite(STDERR, "Live WHM policy roundtrip requires the expected installed source hashes.\n");
+            exit(2);
+        }
+    }
 }
 
 require_once ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditLog.php';
@@ -166,6 +196,15 @@ $submitThresholds = static function (string $host, string $path, string $cookieF
         'thresholds' => $readThresholds($response['body']),
     ];
 };
+$csrfDenied = static function (array $response): bool {
+    $body = strtolower($response['body']);
+    $location = strtolower((string) ($response['location'] ?? ''));
+    return in_array($response['code'], [401, 403], true)
+        || str_contains($body, 'invalid security token')
+        || str_contains($body, 'msg_code:[invalid_token]')
+        || (in_array($response['code'], [301, 302, 303, 307, 308], true)
+            && str_contains($location, 'login'));
+};
 
 $temporaryDirectory = sys_get_temp_dir() . '/orm-whm-report-form-' . bin2hex(random_bytes(8));
 if (!mkdir($temporaryDirectory, 0700) || !chmod($temporaryDirectory, 0700)) {
@@ -189,6 +228,9 @@ $result = [
     'audit' => false,
     'policy_changed' => false,
     'policy_restored' => false,
+    'csrf_missing_token_denied' => false,
+    'csrf_mismatched_token_denied' => false,
+    'csrf_state_unchanged' => false,
 ];
 $policyBaseline = null;
 $policyRestoreNeeded = false;
@@ -374,6 +416,30 @@ try {
         if (!is_array($policyBaseline)) {
             throw new RuntimeException('The report threshold values could not be read from the authenticated page');
         }
+        $policyForm = ['orm_action' => 'security.policy.update', ...$policyBaseline];
+        $referer = 'https://' . $host . ':2087' . $reportPath;
+        $withoutToken = $request($host, '/cgi/addon_open_redis_manager.php', $cookieFile, $policyForm, $referer);
+        $result['csrf_missing_token_denied'] = $csrfDenied($withoutToken);
+
+        $sessionPathMatch = [];
+        if (preg_match('~\A/cpsess([0-9]{10})(/.*)\z~', $reportPath, $sessionPathMatch) !== 1) {
+            throw new RuntimeException('The WHM session route could not be validated');
+        }
+        $sessionDigits = $sessionPathMatch[1];
+        $replacementDigit = $sessionDigits[0] === '0' ? '1' : '0';
+        $mismatchedPath = '/cpsess' . $replacementDigit . substr($sessionDigits, 1) . $sessionPathMatch[2];
+        $mismatched = $request($host, $mismatchedPath, $cookieFile, $policyForm, $referer);
+        $result['csrf_mismatched_token_denied'] = $csrfDenied($mismatched);
+
+        $afterInvalidTokens = $followSameSessionRedirects($host, $reportPath, $cookieFile);
+        $result['csrf_state_unchanged'] = $result['csrf_missing_token_denied']
+            && $result['csrf_mismatched_token_denied']
+            && $afterInvalidTokens['code'] === 200
+            && $readThresholds($afterInvalidTokens['body']) === $policyBaseline;
+        if (!$result['csrf_state_unchanged']) {
+            throw new RuntimeException('The supported threshold action was not safely denied for invalid session routes');
+        }
+
         $policyTrial = $policyBaseline;
         $currentEvictionsThreshold = $policyBaseline['security_evictions_threshold'];
         $policyTrial['security_evictions_threshold'] = $currentEvictionsThreshold < 9_000_000_000_000_000
@@ -422,7 +488,10 @@ if (isset($exitCode) && $exitCode !== 0) {
         . ' rendered=' . ($result['rendered'] ? 'pass' : 'fail')
         . ' audit=' . ($result['audit'] ? 'pass' : 'fail')
         . ' policy_changed=' . ($result['policy_changed'] ? 'pass' : 'not-run')
-        . ' policy_restored=' . ($result['policy_restored'] ? 'pass' : 'not-run') . "\n");
+        . ' policy_restored=' . ($result['policy_restored'] ? 'pass' : 'not-run')
+        . ' csrf_missing_token_denied=' . ($result['csrf_missing_token_denied'] ? 'pass' : 'not-run')
+        . ' csrf_mismatched_token_denied=' . ($result['csrf_mismatched_token_denied'] ? 'pass' : 'not-run')
+        . ' csrf_state_unchanged=' . ($result['csrf_state_unchanged'] ? 'pass' : 'not-run') . "\n");
     exit($exitCode);
 }
 
@@ -430,7 +499,7 @@ if ($fleetSummaryOnly) {
     $mode = $fleetSummaryFast ? 'fast ' : '';
     fwrite(STDOUT, "Live WHM {$mode}fleet-summary form passed: authenticated SSO; form rendered; read-only summary POST rendered.\n");
 } elseif ($confirmPolicyRoundtrip) {
-    fwrite(STDOUT, "Live WHM threshold roundtrip passed: authenticated SSO; temporary advisory threshold update verified; original thresholds restored.\n");
+    fwrite(STDOUT, "Live WHM threshold roundtrip passed: installed source hashes matched; supported update action was denied on missing and mismatched token routes without changing thresholds; valid-session advisory update succeeded; original thresholds restored.\n");
 } elseif (getenv('ORM_LIVE_REQUIRE_PODMAN_EVIDENCE') === '1') {
     fwrite(STDOUT, "Live WHM Podman report form passed: authenticated SSO; Podman eviction, operation, and optional authentication findings rendered; audit event verified.\n");
 } elseif (getenv('ORM_LIVE_REQUIRE_PARTIAL_PODMAN_EVIDENCE') === '1') {
