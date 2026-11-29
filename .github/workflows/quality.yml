@@ -90,6 +90,8 @@ jobs:
         run: bash tests/account-create-hook-registration.sh
       - name: Check cPanel broker client
         run: php tests/cpanel-broker-client.php
+      - name: Check live backup/restore harness assertions
+        run: php scripts/live-cpanel-backup-restore-smoke.php --self-test
       - name: Check cPanel connection details
         run: php tests/cpanel-connection-details.php
       - name: Check cPanel Podman cache discovery
