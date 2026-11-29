@@ -17,6 +17,7 @@ import html
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -230,8 +231,16 @@ def verify_fresh_account(username: str) -> Any:
     ):
         if path.exists() or path.is_symlink():
             raise LiveCheckError("account-not-fresh")
+    runuser = shutil.which("runuser", path="/usr/sbin:/sbin:/usr/bin:/bin")
+    if runuser is None:
+        raise LiveCheckError("podman-inventory-unavailable")
     podman_result = subprocess.run(
-        [PODMAN, "containers"], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False
+        [runuser, "-u", username, "--", PODMAN, "containers"],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_SECONDS,
+        env={"PATH": "/usr/bin:/bin", "HOME": account.pw_dir, "LANG": "C", "LC_ALL": "C"},
+        check=False,
     )
     if podman_result.returncode != 0:
         raise LiveCheckError("podman-inventory-unavailable")
@@ -239,7 +248,7 @@ def verify_fresh_account(username: str) -> Any:
         containers = json.loads(podman_result.stdout)
     except json.JSONDecodeError as error:
         raise LiveCheckError("podman-inventory-invalid") from error
-    if not isinstance(containers, dict) or username in containers:
+    if not isinstance(containers, dict) or containers:
         raise LiveCheckError("account-has-podman-cache")
     return account
 
