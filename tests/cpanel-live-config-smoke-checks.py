@@ -53,12 +53,12 @@ check(changed == {**expected, "maxmemory_policy": "allkeys-lru"},
 check(SMOKE.page_configuration_from_values(expected), "accept complete bounded settings")
 check(not SMOKE.page_configuration_from_values({**expected, "password": "secret"}),
       "reject unexpected fields")
-check(SMOKE.provision_action_accepted("Current state: starting"),
+check(SMOKE.running_action_accepted("Current state: starting"),
       "allow a starting response to settle through fresh page status")
-check(SMOKE.provision_action_accepted("Current state: running"),
-      "accept a completed running provision response")
-check(not SMOKE.provision_action_accepted("The requested action was not accepted; Current state: running"),
-      "reject a provision response that includes a denial")
+check(SMOKE.running_action_accepted("Current state: running"),
+      "accept a completed running action response")
+check(not SMOKE.running_action_accepted("The requested action was not accepted; Current state: running"),
+      "reject an action response that includes a denial")
 
 jailed_account = SimpleNamespace(
     pw_uid=12345,
@@ -112,6 +112,34 @@ def page_markup(state: str, form: str = "") -> str:
 
 
 page_url = "https://cpanel.invalid/session/page?orm_setup=native"
+with patch.object(
+    SMOKE.HELPERS,
+    "request_page",
+    return_value=(200, "Action accepted. Current state: starting", page_url, "Cache-Control: no-store"),
+) as start_post, patch.object(
+    SMOKE,
+    "read_configuration_page",
+    return_value=(page_markup("Running", body), expected),
+) as stable_read:
+    SMOKE.start_test_instance(object(), object(), page_url, "fixtureuser", expected)
+    posted_url = start_post.call_args.args[1]
+    posted_fields = start_post.call_args.args[2]
+    check(posted_url == page_url and posted_fields == {"orm_action": "start"},
+          "submit only the fixed start action to the authenticated native route")
+    check(stable_read.call_count == 1 and stable_read.call_args.args[1:] == (page_url, "fixtureuser"),
+          "verify start by polling the same account page and systemd state")
+
+run_source = (ROOT / "tests" / "cpanel-live-config-smoke.py").read_text(encoding="utf-8")
+run_body = run_source.split("def run(args:", 1)[1].split("\ndef main()", 1)[0]
+stop_position = run_body.index("stop_test_instance(post_opener, native_url, args.user)")
+start_position = run_body.index("start_test_instance(", stop_position)
+final_stop_position = run_body.index("stop_test_instance(post_opener, native_url, args.user)", start_position)
+check(stop_position < start_position < final_stop_position,
+      "exercise a verified stop/start/stop sequence after restoring configuration")
+check("restarted_config_hash != initial_config_hash" in run_body
+      and "HELPERS.verify_empty_keyspace(client, socket_path)" in run_body[start_position:],
+      "preserve the exact config file and empty keyspace after restart")
+
 with patch.object(
     SMOKE.HELPERS,
     "request_page",
@@ -275,7 +303,7 @@ check("HELPERS.verify_empty_keyspace(client, socket_path)" in run_source
       "verify empty data and exact config-file restoration")
 check("read_configuration_page(get_opener, native_url, args.user)" in run_source
       and "configuration-state-timeout" in source
-      and "provision_action_accepted(provision_body)" in run_source,
+      and "running_action_accepted(provision_body)" in run_source,
       "poll fresh authenticated GETs until the separately fetched status is running")
 check("finally:" in run_source and "stop_test_instance(post_opener, native_url, args.user)" in run_source,
       "restore/stop the disposable service on successful and failed executions")
