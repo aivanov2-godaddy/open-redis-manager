@@ -361,8 +361,8 @@ adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }'
 adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
 checkpoint='waiting for interrupted updater'
-TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" \
-    PATH="$crash_bin:$PATH" setsid bash "$repo_root/packaging/apply-release.sh" \
+env -i PATH="$crash_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" \
+    TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &
 apply_pid=$!
