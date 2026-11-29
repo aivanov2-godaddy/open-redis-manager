@@ -1,7 +1,7 @@
 # Reference site: release themes and roadmap
 
 **Sources:** [home](https://cpanelredismanager.com/index.php), [documentation](https://cpanelredismanager.com/documentation.php), and [upgrade page](https://cpanelredismanager.com/upgrade.php).
-**Observed:** 2026-11-21. The pages displayed v2.6.11. The home and documentation pages call the next phase v2.7.x; the update page labels it v2.7.0.
+**Observed:** 2026-11-29. The pages still displayed v2.6.11. The home and documentation pages call the next phase v2.7.x; the update page labels it v2.7.0.
 
 | Version family | Themes shown on the reference site |
 |---|---|

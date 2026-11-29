@@ -1,7 +1,7 @@
 # Reference site: documentation page
 
 **Source:** [cpanelredismanager.com/documentation.php](https://cpanelredismanager.com/documentation.php)
-**Observed:** 2026-11-21; the page displayed v2.6.11. The complete accessibility capture and its limits are recorded in the [REA evidence ledger](../rea-evidence.md#read-only-recheck-on-2026-11-21).
+**Observed:** 2026-11-29; the page still displayed v2.6.11. A complete accessibility capture confirmed the current public sections; no interaction or response-body capture was performed. See the [REA evidence ledger](../rea-evidence.md#read-only-page-recheck-on-2026-11-29).
 
 ## Documentation sections shown
 
@@ -15,6 +15,7 @@ The page is a long-form documentation index covering:
 - CloudLinux Select PHP Version and CageFS guidance;
 - roadmap, release history, and changelog;
 - application connection examples for WordPress, Laravel, Magento, PHP, Node.js, and Python.
+- LiteSpeed Cache application guidance and the split between the server's Redis-compatible service and each domain's PHP runtime extension.
 
 This project records the subject matter but does not copy vendor install or uninstall shell commands. ORM operators should use the repository's reviewed [installation](../installation.md) and [update lifecycle](../guides/update-lifecycle.md) documentation.
 
@@ -37,3 +38,11 @@ Some claims are versioned or partial on the source site. ORM tracks each capabil
 The page separates the Redis-compatible service from the PHP runtime extension and calls out EasyApache, CloudLinux PHP selection, and CageFS. It describes application connection information as host, port, password, and database details, and presents the managed instance as account-scoped.
 
 The page also describes backend diagnostics, provider package policy, reseller quotas, report-only security thresholds, application setup, and migration readiness. Exact runtime compatibility and behavior must be established from ORM's own tests and cPanel validation records, not inferred from this page.
+
+## Backend selection and removal claims seen in the current documentation
+
+The 2026-11-29 page describes a WHM selector with **Auto-detect**, **Redis**, and **Valkey** choices. It says OS family, major version, and package availability are checked for fresh installs; existing Redis instances stay on Redis during upgrades and are not automatically migrated. The page names Redis-package preference for RHEL-compatible 8/9 families and Valkey as an option on 10+ families when Redis is unavailable or unsupported. If neither backend is available, the documented flow is to stop and show repository/package guidance. These are versioned vendor statements, not ORM support declarations or verified installer behavior.
+
+The same page gives different removal descriptions: a legacy cleanup path for versions before v2.0.3 is described as preserving running services, keys, ports, AUTH passwords, and per-account configuration, while the general uninstall summary says it cleans Redis instances and configuration. The public text does not fully define which data the general removal deletes. ORM's own uninstall behavior is separate: it preserves instance data by default and requires the documented guards for destructive removal. No vendor shell commands are copied here.
+
+The source also states a 2 GB minimum and recommends 4 GB or more for Redis and application workloads. That is recorded only as the vendor's sizing claim; it is not ORM's minimum host requirement or a validated compatibility guarantee.

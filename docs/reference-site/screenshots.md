@@ -3,6 +3,8 @@
 **Source:** [cpanelredismanager.com/index.php](https://cpanelredismanager.com/index.php), screenshots section.
 The public gallery exposes three cPanel cards and nine WHM cards with accessible names and captions. The images and vendor logos are not copied into this repository.
 
+The 2026-11-29 homepage recheck confirmed the same twelve cards and retained a homepage viewport screenshot. That run did not open the gallery; previous/next/close lightbox controls were exercised in the earlier read-only interaction recorded in the [REA evidence ledger](../rea-evidence.md#evidence-records).
+
 | Area | Gallery card | Workflow described by its caption |
 |---|---|---|
 | cPanel | Dashboard overview | Service state, endpoint, AUTH controls, memory/database details, and lifecycle actions. |

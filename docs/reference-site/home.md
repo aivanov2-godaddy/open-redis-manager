@@ -1,7 +1,7 @@
 # Reference site: home page
 
 **Source:** [cpanelredismanager.com/index.php](https://cpanelredismanager.com/index.php)
-**Observed:** 2026-11-22; the page displayed v2.6.11. The later recheck found no material content change. See the [capture record](../rea-evidence.md#read-only-page-recheck-on-2026-11-22).
+**Observed:** 2026-11-29; the page still displayed v2.6.11. The complete accessibility capture showed the same three cPanel and nine WHM gallery cards; the viewport screenshot was retained, but the gallery was not interacted with in this recheck. See the [latest capture record](../rea-evidence.md#read-only-page-recheck-on-2026-11-29) and the earlier [gallery interaction record](../rea-evidence.md#evidence-records).
 
 ## Positioning and audiences
 
@@ -21,7 +21,7 @@ These are statements on the public page. Implementation and validation status fo
 
 ## Gallery, release, and pricing claims
 
-The page introduces three cPanel and nine WHM screenshot cards; the [gallery inventory](screenshots.md) lists them. It describes v2.6.11 as the current stable release and advertises **$4.95 per server per month**, including unlimited instances on the licensed server, updates, and support. This records the displayed price and package claim only; no purchase or license flow was exercised.
+The page introduces three cPanel and nine WHM screenshot cards; the [gallery inventory](screenshots.md) lists them. It describes v2.6.11 as the current stable release and advertises one server per month, including unlimited instances on the licensed server, updates, and support. The latest accessibility capture shows **$4.95 per month** in the footer; it did not expose an annual amount. An earlier capture showed a **$49.50 yearly** claim, which is historical and should not be presented as current pricing. No purchase or license flow was exercised.
 
 The FAQ topics cover Redis benefits, Valkey selection and migration, cPanel and WHM capabilities, licensing, application connectivity, production readiness, and reseller/white-label use. The home page links to separate documentation and upgrade pages.
 
