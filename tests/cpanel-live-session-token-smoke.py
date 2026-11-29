@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Verify cPanel and WHM reject authenticated POSTs without their cpsess token.
+"""Verify cPanel and WHM enforce valid cpsess tokens on authenticated POSTs.
 
 Run as root on a disposable cPanel & WHM host. The harness first checks the
 installed plugin sources against the expected repository hashes, opens fresh
 SSO sessions, and loads each plugin through its valid cpsess route. It then
-sends an unsupported no-op action to each plugin over the same session cookies
-but without the cpsess path token. Session URLs, cookies, account names, and
-response bodies are kept in memory and never printed or written to disk.
+sends an unsupported no-op action over the same session cookies both without
+the cpsess path token and with a syntactically valid but mismatched token.
+Session URLs, cookies, account names, and response bodies are kept in memory
+and never printed or written to disk.
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ def open_page(opener: urllib.request.OpenerDirector, url: str) -> tuple[int, str
         return response.code, body.decode("utf-8", "replace"), response.geturl()
 
 
-def no_token_post_denied(
+def session_post_denied(
     opener: urllib.request.OpenerDirector, origin: str, path: str
 ) -> str | None:
     url = urllib.parse.urlunsplit(("https", origin, path, "", ""))
@@ -124,7 +125,17 @@ def no_token_post_denied(
         return None
 
 
-def validate_service(username: str, service: str, plugin_path: str, no_token_path: str) -> str:
+def mismatched_session_path(session_token: str, plugin_path: str) -> str:
+    if re.fullmatch(r"cpsess[0-9]{10}", session_token) is None:
+        raise RuntimeError("sso-session-token-invalid")
+    digits = session_token[6:]
+    first_digit = "1" if digits[0] == "0" else "0"
+    return f"/cpsess{first_digit}{digits[1:]}{plugin_path}"
+
+
+def validate_service(
+    username: str, service: str, plugin_path: str, no_token_path: str
+) -> tuple[str, str]:
     landing_url = create_session_url(username, service)
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -145,10 +156,14 @@ def validate_service(username: str, service: str, plugin_path: str, no_token_pat
     no_redirect = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(jar), NoRedirect()
     )
-    denial = no_token_post_denied(no_redirect, parts.netloc, no_token_path)
-    if denial is None:
+    no_token_denial = session_post_denied(no_redirect, parts.netloc, no_token_path)
+    if no_token_denial is None:
         raise RuntimeError("no-token-post-not-denied")
-    return denial
+    mismatched_path = mismatched_session_path(session_match.group(1), plugin_path)
+    mismatched_denial = session_post_denied(no_redirect, parts.netloc, mismatched_path)
+    if mismatched_denial is None:
+        raise RuntimeError("mismatched-token-post-not-denied")
+    return no_token_denial, mismatched_denial
 
 
 def run(args: argparse.Namespace) -> int:
@@ -161,13 +176,13 @@ def run(args: argparse.Namespace) -> int:
     verify_source(WHM_PAGE, args.whm_page_sha256)
     verify_source(SESSION_GUARD, args.guard_sha256)
 
-    cpanel_denial = validate_service(
+    cpanel_denials = validate_service(
         args.cpanel_user,
         "cpaneld",
         "/frontend/jupiter/orm/index.live.php",
         "/frontend/jupiter/orm/index.live.php",
     )
-    whm_denial = validate_service(
+    whm_denials = validate_service(
         "root",
         "whostmgrd",
         "/cgi/addon_open_redis_manager.php",
@@ -175,7 +190,9 @@ def run(args: argparse.Namespace) -> int:
     )
     print(
         "Source-matched cPanel and WHM sessions accepted valid cpsess routes; "
-        f"no-token POSTs were rejected ({cpanel_denial}, {whm_denial})."
+        "unsupported no-op POSTs were rejected ("
+        f"cPanel no-token={cpanel_denials[0]}, mismatched-token={cpanel_denials[1]}; "
+        f"WHM no-token={whm_denials[0]}, mismatched-token={whm_denials[1]})."
     )
     return 0
 

@@ -34,6 +34,25 @@ For a newly created, unconfigured disposable cPanel account with verified empty 
 
 After installing one of the fixed packages using the account-scoped command displayed by the wizard, run the `--require-podman-cache` mode. It confirms that the account's new socket is reachable and that the first-run choice is suppressed, without submitting a lifecycle mutation.
 
+## cPanel and WHM session-token enforcement
+
+`tests/cpanel-live-session-token-smoke.py` checks both missing and mismatched cPanel session tokens on cPanel and WHM. It opens fresh SSO sessions, loads the source-matched plugin pages through their valid routes, then submits only an unsupported no-op action with the same session cookies: once without a `cpsess` path token and once with a different, syntactically valid ten-digit token. The latter distinguishes platform validation of the actual session token from the plugin's format-only guard. It does not exercise a supported ORM action, service, policy, or Redis/Valkey data.
+
+Run as root on a disposable cPanel & WHM host. Pass SHA-256 values for the installed entry points and guard, obtained from the exact source checkout being validated:
+
+```sh
+sha256sum packaging/cpanel/files/orm/index.live.php \
+  packaging/whm/cgi/addon_open_redis_manager.php \
+  src/Orm/Security/SessionRequestGuard.php
+
+python3 tests/cpanel-live-session-token-smoke.py --cpanel-user TEST_ACCOUNT \
+  --cpanel-page-sha256 CPANEL_PAGE_SHA256 \
+  --whm-page-sha256 WHM_PAGE_SHA256 \
+  --guard-sha256 GUARD_SHA256
+```
+
+The harness refuses to run when any installed file differs from the supplied source hashes. SSO URLs, cookies, account identity, and response bodies remain in memory; output is limited to sanitized rejection statuses. A passing check is evidence for that host and installed source only; it does not establish valid-token behavior for any supported ORM action or a broader host matrix.
+
 ## Authenticated EA Podman lifecycle form
 
 The opt-in lifecycle smoke exercises the cPanel page's actual SSO POST path for an existing account-owned EA Podman Redis/Valkey container. Run it as root on a disposable host, naming the account that owns the disposable cache:
