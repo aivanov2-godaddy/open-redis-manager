@@ -66,6 +66,8 @@ with patch.object(
           "accept only the account-scoped broker exposure result")
     check(runuser.call_args.args[0][1:4] == ["-u", "fixtureuser", "--"],
           "query provider exposure as the selected cPanel account")
+    check("s.shutdown(socket.SHUT_WR)" in SMOKE.BROKER_EXPOSURE_PROBE,
+          "half-close the broker request before waiting for its response")
 
 with patch.object(
     SMOKE.shutil,

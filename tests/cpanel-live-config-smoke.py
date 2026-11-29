@@ -66,6 +66,8 @@ s.settimeout(5)
 try:
     s.connect('/run/orm/broker.sock')
     s.sendall(b'{\"operation\":\"provider.exposure\",\"version\":1}\\n')
+    # The broker reads through EOF before dispatching a framed request.
+    s.shutdown(socket.SHUT_WR)
     data = bytearray()
     while b'\\n' not in data and len(data) <= 4096:
         chunk = s.recv(4097 - len(data))
