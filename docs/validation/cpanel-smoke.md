@@ -22,7 +22,7 @@ python3 tests/cpanel-live-smoke.py --user example --spoof-account another --spoo
 
 Each target is tested separately in each of the three identity parameters. Targets must be valid cPanel usernames and must differ from the authenticated account. This tests that query values cannot switch the authenticated identity; it does not by itself establish authorization or denial for another account's resources.
 
-To also require that the authenticated page finds a cPanel-managed Redis or Valkey socket and reports its read-only health probe as reachable, add `--require-podman-cache`. This assertion checks only the sanitized rendered status; it does not print account names, container identifiers, socket paths, or page content.
+To also require that the authenticated page finds a cPanel-managed Redis or Valkey socket and reports its read-only health probe as reachable, add `--require-podman-cache`. This assertion also verifies that the first-run setup card is no longer shown once a reachable account-owned cache exists. It checks only the sanitized rendered status; it does not print account names, container identifiers, socket paths, or page content.
 
 ```sh
 python3 tests/cpanel-live-smoke.py --user example --require-podman-cache
@@ -31,6 +31,8 @@ python3 tests/cpanel-live-smoke.py --user example --require-podman-cache
 The check requires an installed ORM cPanel entry point, an active `orm-broker.service`, valid HTTPS for the temporary session URL, and WHM API access to `create_user_session`. It reads the session URL and account name only in memory and prints only a pass/fail result. The query-spoof probe is a read-only GET. The optional Podman assertion exercises the account page's existing read-only socket probe. cPanel expires unused temporary sessions; the smoke test does not save credentials, tokens, hostnames, account names, page content, or session URLs.
 
 For a newly created, unconfigured disposable cPanel account with verified empty Podman inventory, run `python3 tests/cpanel-live-smoke.py --user USER --require-first-run-setup`. This mode GETs the backend-choice page and both fixed `orm_setup=native` and `orm_setup=podman` views. It prints only pass/fail status, does not retain response bodies or account details, and does not submit a mutation or run the displayed installation command.
+
+After installing one of the fixed packages using the account-scoped command displayed by the wizard, run the `--require-podman-cache` mode. It confirms that the account's new socket is reachable and that the first-run choice is suppressed, without submitting a lifecycle mutation.
 
 ## Authenticated EA Podman lifecycle form
 

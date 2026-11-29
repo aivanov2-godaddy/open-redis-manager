@@ -177,4 +177,34 @@ with (
 check(smoke_result == 0, "GET the default, native, and Podman first-run pages")
 check(read_page.call_count == 4, "read the authenticated landing and three first-run setup pages")
 
-print("Live cPanel smoke assertions passed: 32 checks.")
+podman_cache_page = verified_page + reachable_page
+with (
+    patch.object(SMOKE.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE, "select_account", return_value="tester"),
+    patch.object(SMOKE, "create_session_url", return_value="https://example.invalid/cpsess123/login"),
+    patch.object(
+        SMOKE,
+        "read_page",
+        side_effect=[(200, "", landing_url), *((200, podman_cache_page, page_url) for _ in range(4))],
+    ),
+    redirect_stdout(io.StringIO()),
+):
+    smoke_result = SMOKE.run(None, require_podman_cache=True)
+check(smoke_result == 0, "accept a reachable Podman cache after first-run setup is dismissed")
+
+stale_setup_page = podman_cache_page + first_run_page
+with (
+    patch.object(SMOKE.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE, "select_account", return_value="tester"),
+    patch.object(SMOKE, "create_session_url", return_value="https://example.invalid/cpsess123/login"),
+    patch.object(
+        SMOKE,
+        "read_page",
+        side_effect=[(200, "", landing_url), *((200, stale_setup_page, page_url) for _ in range(4))],
+    ),
+    redirect_stdout(io.StringIO()),
+):
+    smoke_result = SMOKE.run(None, require_podman_cache=True)
+check(smoke_result == 1, "reject first-run setup that remains after a reachable Podman cache appears")
+
+print("Live cPanel smoke assertions passed: 34 checks.")
