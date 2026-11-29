@@ -669,17 +669,45 @@ orm_installed_files_match_current_package() {
 }
 
 orm_installation_matches_current_package() {
+    local key source target path owner mode
     [[ -f "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" ]] || return 1
     orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || return 1
     orm_installed_files_match_current_package || return 1
+    orm_current_install_directory_inventory_matches || return 1
+    while IFS='|' read -r key source target mode; do
+        orm_safe_root_owned_parent_chain "$target" || return 1
+    done < <(orm_package_file_map)
     orm_registration_state || return 1
-    local path owner mode
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
         [[ -d "$path" && ! -L "$path" ]] || return 1
         owner="$(stat -c '%u' -- "$path")" || return 1
         mode="$(stat -c '%a' -- "$path")" || return 1
         [[ "$owner" == 0 && "$mode" == 711 ]] || return 1
     done
+}
+
+orm_current_install_directory_inventory_matches() {
+    local key source target mode parent expected_inventory actual_inventory expected_cpanel_file actual_cpanel_inventory
+    expected_inventory="$(
+        printf '%s\n' "$ORM_INSTALL_MANIFEST"
+        while IFS='|' read -r key source target mode; do
+            [[ "$target" == "$ORM_3RDPARTY/"* ]] || continue
+            printf '%s\n' "$target"
+            parent="$(dirname -- "$target")"
+            while [[ "$parent" == "$ORM_3RDPARTY/"* ]]; do
+                printf '%s\n' "$parent"
+                parent="$(dirname -- "$parent")"
+            done
+        done < <(orm_package_file_map)
+    )" || return 1
+    actual_inventory="$(find "$ORM_3RDPARTY" -xdev -mindepth 1 -print | LC_ALL=C sort)" || return 1
+    expected_inventory="$(printf '%s\n' "$expected_inventory" | LC_ALL=C sort -u)" || return 1
+    [[ "$actual_inventory" == "$expected_inventory" ]] || return 1
+
+    expected_cpanel_file="$ORM_CPanel_LIVE/index.live.php"
+    [[ -d "$ORM_CPanel_LIVE" && ! -L "$ORM_CPanel_LIVE" ]] || return 1
+    actual_cpanel_inventory="$(find "$ORM_CPanel_LIVE" -xdev -mindepth 1 -print | LC_ALL=C sort)" || return 1
+    [[ "$actual_cpanel_inventory" == "$expected_cpanel_file" ]]
 }
 
 orm_installation_is_absent() {
