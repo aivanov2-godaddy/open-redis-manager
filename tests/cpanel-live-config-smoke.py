@@ -191,13 +191,58 @@ def post_configuration(
     )
 
 
-def verify_settings_page(body: str, expected: dict[str, Any]) -> None:
-    if page_configuration(body) != expected:
-        raise LiveCheckError("configuration-readback-mismatch")
+def verify_settings_action(body: str) -> None:
     if "Configuration saved." not in body:
         raise LiveCheckError("configuration-success-message-missing")
-    if HELPERS.page_instance_state(body) != "running":
-        raise LiveCheckError("instance-not-running-after-configure")
+
+
+def provision_action_accepted(body: str) -> bool:
+    rejected = (
+        "could not be verified by the local ORM broker",
+        "The requested action was not accepted",
+        "The action could not be completed",
+    )
+    return not any(message in body for message in rejected) and bool(
+        re.search(r"Current state:\s*(?:starting|running)\b", body, re.IGNORECASE)
+    )
+
+
+def read_configuration_page(
+    opener: urllib.request.OpenerDirector, url: str, username: str
+) -> tuple[str, dict[str, Any]]:
+    """Poll the authenticated page until its separately fetched status is stable."""
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    timeout_code = "configuration-state-timeout"
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LiveCheckError(timeout_code)
+        try:
+            status, body, _, _ = HELPERS.request_page(opener, url, timeout=remaining)
+        except TimeoutError as error:
+            raise LiveCheckError(timeout_code) from error
+        except (HELPERS.urllib.error.URLError, OSError) as error:
+            raise LiveCheckError("configuration-page-unavailable") from error
+        if status != 200:
+            raise LiveCheckError("configuration-page-unavailable")
+        if not HELPERS.page_has_account(body, username):
+            raise LiveCheckError("configuration-page-identity-invalid")
+
+        state = HELPERS.page_instance_state(body)
+        if state == "running":
+            settings = page_configuration(body)
+            if settings is None:
+                timeout_code = "configuration-form-unavailable"
+            elif HELPERS.systemd_state(username) == "active":
+                return body, settings
+            else:
+                timeout_code = "configuration-systemd-timeout"
+        elif state not in {"starting", "stopping"}:
+            raise LiveCheckError("instance-not-running-after-configure")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LiveCheckError(timeout_code)
+        time.sleep(min(1.1, remaining))
 
 
 def stop_test_instance(opener: urllib.request.OpenerDirector, url: str, user: str) -> None:
@@ -257,26 +302,23 @@ def run(args: argparse.Namespace) -> int:
         )
         if status != 200 or "no-store" not in no_cache.lower():
             raise LiveCheckError("native-provision-failed")
-        if ("could not be verified by the local ORM broker" in provision_body
-                or "The requested action was not accepted" in provision_body
-                or "The action could not be completed" in provision_body
-                or "Current state: running" not in provision_body
-                or HELPERS.systemd_state(args.user) != "active"):
+        if not provision_action_accepted(provision_body):
             raise LiveCheckError("native-provision-state-invalid")
 
+        _, original_settings = read_configuration_page(get_opener, native_url, args.user)
         backend, socket_path, initial_config_hash = HELPERS.verify_instance(args.user, account)
         client = HELPERS.redis_cli_path(backend)
         HELPERS.verify_empty_keyspace(client, socket_path)
-        original_settings = page_configuration(provision_body)
-        if original_settings is None:
-            raise LiveCheckError("configuration-form-unavailable")
         requested_settings = changed_configuration(original_settings)
 
         configuration_may_have_changed = True
         status, changed_body, _, no_cache = post_configuration(post_opener, native_url, requested_settings)
         if status != 200 or "no-store" not in no_cache.lower():
             raise LiveCheckError("configuration-update-failed")
-        verify_settings_page(changed_body, requested_settings)
+        verify_settings_action(changed_body)
+        _, changed_settings = read_configuration_page(get_opener, native_url, args.user)
+        if changed_settings != requested_settings:
+            raise LiveCheckError("configuration-readback-mismatch")
         _, _, changed_config_hash = HELPERS.verify_instance(args.user, account)
         if changed_config_hash == initial_config_hash:
             raise LiveCheckError("configuration-file-unchanged")
@@ -286,7 +328,10 @@ def run(args: argparse.Namespace) -> int:
         status, restored_body, _, no_cache = post_configuration(post_opener, native_url, original_settings)
         if status != 200 or "no-store" not in no_cache.lower():
             raise LiveCheckError("configuration-restore-failed")
-        verify_settings_page(restored_body, original_settings)
+        verify_settings_action(restored_body)
+        _, restored_settings = read_configuration_page(get_opener, native_url, args.user)
+        if restored_settings != original_settings:
+            raise LiveCheckError("configuration-readback-mismatch")
         HELPERS.verify_empty_keyspace(client, socket_path)
         _, _, final_config_hash = HELPERS.verify_instance(args.user, account)
         if final_config_hash != initial_config_hash:
@@ -303,8 +348,13 @@ def run(args: argparse.Namespace) -> int:
                     restore_status, restored_body, _, restore_cache = post_configuration(
                         post_opener, native_url, original_settings
                     )
-                    if (restore_status != 200 or "no-store" not in restore_cache.lower()
-                            or page_configuration(restored_body) != original_settings):
+                    if (restore_status != 200 or "no-store" not in restore_cache.lower()):
+                        raise LiveCheckError("cleanup-restore-unverified")
+                    verify_settings_action(restored_body)
+                    _, restored_settings = read_configuration_page(
+                        get_opener, native_url, args.user
+                    )
+                    if restored_settings != original_settings:
                         raise LiveCheckError("cleanup-restore-unverified")
                 stop_test_instance(post_opener, native_url, args.user)
             except Exception:
