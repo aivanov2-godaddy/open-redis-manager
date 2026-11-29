@@ -84,6 +84,16 @@ foreach (['cPanel' => $cpanelPage, 'WHM' => $whmPage] as $surface => $page) {
         "{$surface} rejects un-tokenized POSTs before initializing the platform API.");
 }
 
+// Pin raw dispatch reads so a new handler must extend this route-level audit.
+$actionReadCount = static function (string $page): int {
+    $count = preg_match_all('/\$_POST\s*\[\s*[\'\"]orm_action[\'\"]\s*\]/', $page);
+    return is_int($count) ? $count : -1;
+};
+$assert($actionReadCount($cpanelPage) === 1,
+    'review every cPanel orm_action request read before adding another dispatch path');
+$assert($actionReadCount($whmPage) === 15,
+    'review every WHM orm_action request read before adding another dispatch path');
+
 $actionsForInput = static function (string $page, string $inputName): array {
     preg_match_all('/\bname="' . preg_quote($inputName, '/') . '"\s+value="([^"]+)"/i', $page, $matches);
     $values = array_values(array_unique($matches[1] ?? []));
