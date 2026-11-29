@@ -9,6 +9,10 @@
 - Both installed cPanel and WHM entry points reject POST requests without a valid-format `cpsess` route before platform API initialization or submitted-field processing. Authenticated SSO confirmed rejection of missing-token POSTs and a valid-token WHM policy round trip on one cPanel & WHM 138.0 build 27 test host; cPanel `cpsrvd` remains responsible for validating the token itself. Other mutations and host coverage remain open. See the [sanitized session-token record](validation/records/2026-11-21-cpanel-whm-session-token-csrf.md) and [WHM policy round-trip record](validation/records/2026-11-22-whm-valid-session-policy-roundtrip-live.md).
 - WHM signed-update previews now identify broker and systemd changes that need maintenance, check the broker before queueing, and refuse active or unverifiable states without changing service state. The transactional updater retains its final guard against service-state races.
 
+**Updated:** 2026-11-29
+
+**Release candidate:** `0.1.0-rc.15` prepares the merged package for source-matched disposable-host validation. No public artifact is published. The installed-package migration, authenticated cPanel restore submission, host matrix, and production-readiness gates remain open.
+
 **Updated:** 2026-11-22
 **Release:** `0.1.0-rc.14` is a source-matched validation candidate. The signed updater preview and guarded maintenance apply passed on one disposable cPanel host; eight fixed WHM diagnostics, including `SLOWLOG` and `INFO commandstats`, passed with per-class audit events. No public release is published and milestone 0.1.0 release gates remain open. See the [sanitized live validation record](validation/records/2026-11-22-whm-diagnostics-slowlog-live.md).
 
