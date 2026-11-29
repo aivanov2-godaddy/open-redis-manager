@@ -254,9 +254,9 @@ configure_case success
 icon_sprite_root="$ORM_CPANEL_ROOT/base/frontend/jupiter/assets/application_icons/sprites"
 icon_asset_root="$(dirname -- "$icon_sprite_root")"
 mkdir -p -- "$icon_sprite_root" "$icon_asset_root"
-install -m 0644 "$repo_root/cpanel/icons/orm-cpanel-group-v4.svg" "$icon_asset_root/orm-cpanel-group-v4.svg"
-install -m 0644 "$repo_root/cpanel/icons/orm-cpanel-feature-v4.svg" "$icon_asset_root/orm-cpanel-feature-v4.svg"
-install -m 0644 "$repo_root/cpanel/icons/orm-cpanel-feature-v4.png" "$icon_asset_root/orm-cpanel-feature-v4.png"
+install -m 0644 "$repo_root/packaging/cpanel/icons/orm-cpanel-group-v4.svg" "$icon_asset_root/orm-cpanel-group-v4.svg"
+install -m 0644 "$repo_root/packaging/cpanel/icons/orm-cpanel-feature-v4.svg" "$icon_asset_root/orm-cpanel-feature-v4.svg"
+install -m 0644 "$repo_root/packaging/cpanel/icons/orm-cpanel-feature-v4.png" "$icon_asset_root/orm-cpanel-feature-v4.png"
 printf '<svg><g id="icon-open_redis_manager"><path d="M0 0h1v1H0z"/></g></svg>\n' \
     >"$icon_sprite_root/icon_spritemap.svg"
 printf '.icon-open_redis_manager { background-image: url(icon_spritemap.svg?%064d_4.0); }\n' 0 \
