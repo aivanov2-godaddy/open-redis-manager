@@ -93,6 +93,8 @@ Use `--help` for required options. The four hash arguments must describe the exa
 
 The `--execute` mode provisions one empty native instance, changes only the allowlisted eviction policy, confirms the saved value and running service, verifies the keyspace is still empty, restores the complete original settings, and checks the original config-file hash. It then stops the new instance and verifies systemd and the cPanel page agree. It never prints or stores cPanel identity, session material, response bodies, host details, or Redis data. The test account and stopped ORM instance remain for review; this harness does not delete them.
 
+Configuration readback uses fresh authenticated GET requests after provisioning and after each configuration POST. The page obtains instance status separately from the mutation result, so the harness accepts an initial `starting` response and polls while the page reports `starting` or `stopping`, the settings form is still loading, or systemd has not reached `active`. Each GET receives only the remaining time in the 30-second poll deadline; failures use sanitized codes.
+
 ```sh
 python3 tests/cpanel-live-config-smoke.py --user TEST_ACCOUNT \
   --cpanel-page-sha256 PAGE_SHA256 --broker-manager-sha256 MANAGER_SHA256 \

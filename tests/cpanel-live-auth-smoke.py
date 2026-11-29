@@ -105,6 +105,7 @@ def request_page(
     url: str,
     form: dict[str, str] | None = None,
     referer: str | None = None,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> tuple[int, str, str, str]:
     data = None
     headers = {"Accept": "text/html,application/xhtml+xml"}
@@ -120,7 +121,7 @@ def request_page(
         method = "POST"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        response = opener.open(request, timeout=TIMEOUT_SECONDS)
+        response = opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         response = error
     with closing(response):

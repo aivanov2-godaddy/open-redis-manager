@@ -52,6 +52,81 @@ check(changed == {**expected, "maxmemory_policy": "allkeys-lru"},
 check(SMOKE.page_configuration_from_values(expected), "accept complete bounded settings")
 check(not SMOKE.page_configuration_from_values({**expected, "password": "secret"}),
       "reject unexpected fields")
+check(SMOKE.provision_action_accepted("Current state: starting"),
+      "allow a starting response to settle through fresh page status")
+check(SMOKE.provision_action_accepted("Current state: running"),
+      "accept a completed running provision response")
+check(not SMOKE.provision_action_accepted("The requested action was not accepted; Current state: running"),
+      "reject a provision response that includes a denial")
+
+
+def page_markup(state: str, form: str = "") -> str:
+    return (
+        '<p>Verified cPanel account: <code>fixtureuser</code></p>'
+        f'<p class="orm-state">{state}</p>{form}'
+    )
+
+
+page_url = "https://cpanel.invalid/session/page?orm_setup=native"
+with patch.object(
+    SMOKE.HELPERS,
+    "request_page",
+    side_effect=[
+        (200, page_markup("Starting"), page_url, ""),
+        (200, page_markup("Running", body), page_url, ""),
+    ],
+) as page_request, patch.object(SMOKE.time, "sleep"), patch.object(
+    SMOKE.HELPERS, "systemd_state", return_value="active"
+):
+    stable_body, stable_settings = SMOKE.read_configuration_page(
+        object(), page_url, "fixtureuser"
+    )
+check(stable_settings == expected and SMOKE.HELPERS.page_instance_state(stable_body) == "running",
+      "wait for the authenticated page status before reading configuration")
+check(page_request.call_count == 2 and all(
+    len(call.args) == 2 and call.args[1] == page_url for call in page_request.call_args_list
+), "refresh the same authenticated setup route using GET only")
+check(all(0 < call.kwargs["timeout"] <= SMOKE.TIMEOUT_SECONDS
+          for call in page_request.call_args_list),
+      "bound every authenticated GET by the remaining poll deadline")
+with patch.object(
+    SMOKE.HELPERS,
+    "request_page",
+    side_effect=[
+        (200, page_markup("Running"), page_url, ""),
+        (200, page_markup("Running", body), page_url, ""),
+    ],
+) as page_request, patch.object(SMOKE.time, "sleep"), patch.object(
+    SMOKE.HELPERS, "systemd_state", return_value="active"
+):
+    _, recovered_settings = SMOKE.read_configuration_page(
+        object(), page_url, "fixtureuser"
+    )
+check(recovered_settings == expected and page_request.call_count == 2,
+      "retry transiently incomplete settings on a running page")
+with patch.object(
+    SMOKE.HELPERS,
+    "request_page",
+    return_value=(200, page_markup("Running", body), page_url, ""),
+) as page_request, patch.object(
+    SMOKE.HELPERS, "systemd_state", side_effect=["activating", "active"]
+), patch.object(SMOKE.time, "sleep"):
+    _, active_settings = SMOKE.read_configuration_page(object(), page_url, "fixtureuser")
+check(active_settings == expected and page_request.call_count == 2,
+      "wait for systemd activation after the page renders its configuration")
+with patch.object(
+    SMOKE.HELPERS,
+    "request_page",
+    return_value=(200, page_markup("Running"), page_url, ""),
+), patch.object(SMOKE.HELPERS, "systemd_state", return_value="active"), patch.object(
+    SMOKE.time, "monotonic", side_effect=[0, 0, 31]
+):
+    try:
+        SMOKE.read_configuration_page(object(), page_url, "fixtureuser")
+        check(False, "fail if a stable running page omits the settings form")
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "configuration-form-unavailable",
+              "report a missing form without exposing page content")
 
 with patch.object(
     SMOKE.shutil,
@@ -154,6 +229,10 @@ check(run_source.index("configuration_may_have_changed = True")
 check("HELPERS.verify_empty_keyspace(client, socket_path)" in run_source
       and "final_config_hash != initial_config_hash" in run_source,
       "verify empty data and exact config-file restoration")
+check("read_configuration_page(get_opener, native_url, args.user)" in run_source
+      and "configuration-state-timeout" in source
+      and "provision_action_accepted(provision_body)" in run_source,
+      "poll fresh authenticated GETs until the separately fetched status is running")
 check("finally:" in run_source and "stop_test_instance(post_opener, native_url, args.user)" in run_source,
       "restore/stop the disposable service on successful and failed executions")
 check('mode.add_argument("--execute"' in source and 'mode.add_argument("--preflight-only"' in source,
