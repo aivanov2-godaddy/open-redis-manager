@@ -37,6 +37,10 @@ REA captured the public home, documentation, and upgrade pages in provider-owned
 
 A later home-page replay on the same date again completed with DOM, accessibility, and viewport screenshot evidence. Its 29,316-byte accessibility tree still reported v2.6.11 and the same twelve gallery cards; no material content change was observed. See evidence `ev_f2d35eecf40c6d167e2d17ccf8f779ca640d5dfe1ba57e640b33cc0e3b536d0a`.
 
+### Read-only page recheck on 2026-11-29
+
+REA launched provider-owned Chromium 158.0.8127.89 to the public home, documentation, and upgrade pages. Each page load and short wait completed with complete accessibility coverage. The home capture also retained its DOM and viewport screenshot; the documentation and upgrade captures requested accessibility only. All three pages still displayed v2.6.11. The current home exposed the three cPanel and nine WHM gallery cards, a per-server monthly pricing card, and a $4.95/month footer amount; the annual amount from an earlier capture was not visible in this accessibility tree. The documentation page included OS/package-aware backend-selection claims and two different descriptions of legacy versus general uninstall cleanup; these are paraphrased with their ambiguity noted in [the documentation summary](reference-site/documentation.md). No authenticated product pages, purchase, download, install, update, or account action was performed. No vendor images or page text were copied into the repo.
+
 ## Evidence records
 
 The complete REA records are retained in the active REA evidence session. Identifiers are included here so the observations can be revisited without relying on prose summaries.
@@ -58,6 +62,9 @@ The complete REA records are retained in the active REA evidence session. Identi
 | `https://cpanelredismanager.com/index.php` (later 2026-11-22 replay) | `ev_f2d35eecf40c6d167e2d17ccf8f779ca640d5dfe1ba57e640b33cc0e3b536d0a` | Controlled replay | Derived from captured DOM/accessibility | Chromium 158.0.4370.33; complete; 29,316-byte accessibility tree, DOM, and viewport screenshot; one page-load plus wait action; page reports v2.6.11. |
 | `https://cpanelredismanager.com/documentation.php` (2026-11-22 recheck) | `ev_609d758796f6800cd7dbb3f16cbe068b3e594a4e9499a91e95fb866dcfd53ac0` | Controlled replay | Derived from captured DOM/accessibility | Chromium 158.0.4370.33; complete; 62,216-byte accessibility tree, DOM, and viewport screenshot; page reports v2.6.11. |
 | `https://cpanelredismanager.com/upgrade.php` (2026-11-22 recheck) | `ev_1ff2bca3b4e60ff819d73ac299e9bdd40b80bd7b7804f7c392b6c4908c22d9b9` | Controlled replay | Derived from captured DOM/accessibility | Chromium 158.0.4370.33; complete; 8,904-byte accessibility tree, DOM, and viewport screenshot; page reports v2.6.11. |
+| `https://cpanelredismanager.com/index.php` (2026-11-29 recheck) | `ev_41eab93e5c0f56deaa8507446eb0cdb6b7bcc61a2b3cf7abc61ff585e61f2c68` | Controlled replay | Derived from captured DOM/accessibility | Chromium 158.0.8127.89; complete; 29,316-byte accessibility tree, DOM, and viewport screenshot; page reports v2.6.11; no gallery interaction. |
+| `https://cpanelredismanager.com/documentation.php` (2026-11-29 recheck) | `ev_528a968e7968bfcdb44b4584328fc8c59b6e1658082e653c668977b288dc6408` | Controlled replay | Derived from captured accessibility | Chromium 158.0.8127.89; complete; 62,216-byte accessibility tree; no screenshot, DOM, response bodies, or interaction; page reports v2.6.11. |
+| `https://cpanelredismanager.com/upgrade.php` (2026-11-29 recheck) | `ev_2e2196e9077d7851d950f85b07f9a4179c766fab9a02711efa056e43d85eff69` | Controlled replay | Derived from captured accessibility | Chromium 158.0.8127.89; complete; 8,904-byte accessibility tree; no screenshot, DOM, response bodies, or interaction; page reports v2.6.11. |
 
 ## What this does not establish
 

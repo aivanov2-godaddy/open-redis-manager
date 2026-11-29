@@ -1,7 +1,7 @@
 # Reference site: upgrade page
 
 **Source:** [cpanelredismanager.com/upgrade.php](https://cpanelredismanager.com/upgrade.php)
-**Observed:** 2026-11-21; the page displayed v2.6.11. See the [REA evidence ledger](../rea-evidence.md#read-only-recheck-on-2026-11-21).
+**Observed:** 2026-11-29; the page still displayed v2.6.11. The latest capture retained the complete accessibility tree; it did not capture a screenshot or exercise an update. See the [REA evidence ledger](../rea-evidence.md#read-only-page-recheck-on-2026-11-29).
 
 ## Update model claimed by the source
 
