@@ -68,9 +68,9 @@ run_source = source.split("def run(args:", 1)[1].split("\ndef main()", 1)[0]
 check(run_source.index("verify_source(path, expected)") < run_source.index("verify_fresh_account(args.user)"),
       "verify installed source before account/session actions")
 check("if path.exists() or path.is_symlink()" in source
-      and '[runuser, "-u", username, "--", PODMAN, "containers"]' in source
+      and '[runuser, "-u", username, "--", PODMAN, "list"]' in source
       and "if not isinstance(containers, dict) or containers:" in source,
-      "refuse pre-existing ORM data and inspect EA Podman state as the account owner")
+      "refuse pre-existing ORM data and inspect jailed EA Podman state as the account owner")
 check('mode.add_argument("--execute"' in source and 'mode.add_argument("--preflight-only"' in source,
       "require an explicit execution mode and support a read-only preflight")
 check("secret in refreshed_body" in run_source and "secret in disable_body" in run_source,
