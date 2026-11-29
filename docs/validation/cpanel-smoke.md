@@ -87,6 +87,20 @@ The execute mode provisions one empty native cache, rotates AUTH, PINGs with the
 
 Use `--help` for required options. The four hash arguments must describe the exact installed source files for the build being validated; do not copy the hashes from another host or release.
 
+## Authenticated cPanel configuration round-trip
+
+`tests/cpanel-live-config-smoke.py` verifies one valid-token configuration update on a fresh, explicitly selected cPanel account. Run its `--preflight-only` mode first; it verifies the source hashes, account has no ORM instance or EA Podman cache, and reads the selected account's exposure through the broker before opening a cPanel session. Simple exposure is rejected before provisioning because it hides the configuration form; Developer or Advanced exposure is required. The authenticated native setup route must also be available. The host's native Redis/Valkey backend must be installed and selected in WHM before execution.
+
+The `--execute` mode provisions one empty native instance, changes only the allowlisted eviction policy, confirms the saved value and running service, verifies the keyspace is still empty, restores the complete original settings, and checks the original config-file hash. It then stops the new instance and verifies systemd and the cPanel page agree. It never prints or stores cPanel identity, session material, response bodies, host details, or Redis data. The test account and stopped ORM instance remain for review; this harness does not delete them.
+
+```sh
+python3 tests/cpanel-live-config-smoke.py --user TEST_ACCOUNT \
+  --cpanel-page-sha256 PAGE_SHA256 --broker-manager-sha256 MANAGER_SHA256 \
+  --broker-client-sha256 CLIENT_SHA256 --guard-sha256 GUARD_SHA256 --preflight-only
+```
+
+After a successful preflight, replace `--preflight-only` with `--execute`. Passing this one-host test adds valid-token evidence for the bounded cPanel configuration action; it does not establish support across hosts or versions. Remove the test account and stopped instance through the normal test-host cleanup workflow after review.
+
 On 2026-11-20, the current signed ORM `0.1.0-rc.3` package from merged source commit `87331b0` passed the live account identity, query-parameter spoof, and read-only Podman cache assertions. The package updater verified the v3 manifest, WHM registration, broker service state, and socket readiness; the authenticated cPanel entry point matched the signed package. The registered WHM AppConfig was preserved by design. See [`records/2026-11-20-rc3-source-matched-cpanel-smoke.md`](records/2026-11-20-rc3-source-matched-cpanel-smoke.md). This was an HTTP smoke, not an authenticated browser screenshot or visual review.
 
 A live cPanel identity smoke passed on 2026-11-20 against the current entry point and identity classes. The test host was missing the current read-only `ApplicationDiscovery.php` dependency, so that exact file was installed before rerunning the smoke. The existing package manifest and several updater files do not match the current checkout, so this result is not a full install or upgrade validation. See [`records/2026-11-20-cpanel-identity-smoke-after-repair.md`](records/2026-11-20-cpanel-identity-smoke-after-repair.md).

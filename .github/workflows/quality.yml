@@ -62,6 +62,10 @@ jobs:
         run: python tests/cpanel-live-auth-smoke.py --help >/dev/null
       - name: Check live cPanel AUTH smoke assertions
         run: python tests/cpanel-live-auth-smoke-checks.py
+      - name: Check live cPanel configuration smoke entry point
+        run: python tests/cpanel-live-config-smoke.py --help >/dev/null
+      - name: Check live cPanel configuration smoke assertions
+        run: python tests/cpanel-live-config-smoke-checks.py
       - name: Check live cPanel smoke assertions
         run: python tests/cpanel-live-smoke-checks.py
       - name: Check live cPanel isolation smoke entry point
