@@ -101,12 +101,17 @@ $assertions = [
         && str_contains($packageMap, 'release_apply_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleaseApplyJob.php"'),
     is_string($releasePreview) && str_contains($releasePreview, "private const STAGED_ROOT = '/var/cpanel/orm/updates/staged'")
         && str_contains($releasePreview, "private const TRUSTED_KEY_ROOT = '/etc/orm/release-keys'")
+        && str_contains($releasePreview, 'follow the reviewed root-only CLI bootstrap guidance')
+        && str_contains($releasePreview, 'Continue only after the CLI preview verifies the signature and reports zero conflicts')
         && str_contains($releasePreview, "'/usr/bin/timeout', '--signal=KILL', '30s', '/usr/bin/bash'")
         && str_contains($releasePreview, 'proc_open($argv')
         && str_contains($releasePreview, "'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'"),
     is_string($packageMap) && str_contains($packageMap, 'release_preview "$ORM_PACKAGE_ROOT/preview-release.sh"')
         && str_contains($packageMap, 'release_version "$ORM_REPO_ROOT/VERSION"')
         && str_contains($packageMap, 'release_preview_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleasePreview.php"'),
+    is_string($whmPage) && str_contains($whmPage, 'Some older signed-update verifiers cannot preview a later release')
+        && str_contains($whmPage, 'reviewed root-only CLI bootstrap path</a>')
+        && str_contains($whmPage, 'Continue only when it verifies and reports zero conflicts; never bypass the verifier or allowlist.'),
     is_string($whmPage) && str_contains($whmPage, 'name="package_auto_provision" value="1"')
         && str_contains($whmPage, 'Automatically provision a Generic Redis/Valkey instance for newly created accounts')
         && str_contains($whmPage, "'auto_provision' => (\$_POST['package_auto_provision'] ?? null) === '1'")

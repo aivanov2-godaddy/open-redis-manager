@@ -912,6 +912,7 @@ WHM::header('Open Redis Manager', 0, 0);
     <section aria-labelledby="orm-update-preview-title">
       <h2 id="orm-update-preview-title">Signed update preview</h2>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
+      <p role="note">Some older signed-update verifiers cannot preview a later release that adds file paths outside their fixed allowlist (for example, the RC17 to RC18 package layout). Before applying such a release, use the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md">reviewed root-only CLI bootstrap path</a>. Its preview independently verifies the signature and compares the candidate with the installed manifest. Continue only when it verifies and reports zero conflicts; never bypass the verifier or allowlist.</p>
       <?php if (is_array($updateApplyMessage)): ?>
         <p role="<?= ($updateApplyMessage['ok'] ?? false) === true ? 'status' : 'alert' ?>"><?= htmlspecialchars((string) ($updateApplyMessage['message'] ?? 'The update request could not be confirmed.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
         <?php if (is_string($updateApplyMessage['jobId'] ?? null)): ?>
