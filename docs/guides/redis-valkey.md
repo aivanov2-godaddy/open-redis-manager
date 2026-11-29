@@ -12,6 +12,8 @@ An administrator may configure Auto-detect, Redis or Valkey for new provisioning
 
 Migration operates on one chosen account: check the target service and configuration, take and verify a snapshot, stop/switch/start as necessary, check health and connectivity, then roll back to the old backend if a required check fails. Show expected interruption and rollback limits before confirmation. A readiness diagnostic alone must never mutate an account.
 
+Root WHM can run a read-only eligibility check for a managed Redis account. It verifies the managed Redis manifest, active service state, a Redis version in the supported 6.2–7.2 range, an installed Valkey binary at version 7.2 or newer, and a parseable Redis keyspace summary. The result is an advisory for the time of the check and is recorded in the metadata-only audit log. A blocked result names the failed check; an unknown result means the broker could not verify required evidence. The check does not pause application writers, create or validate an RDB snapshot, check free space, or prove that rollback will succeed. Migration repeats its checks and still requires application writers to be stopped or paused by the operator.
+
 ## Service isolation
 
 Each account instance must have a private identity, bounded resource configuration and private endpoint. Backend commands use fixed paths and server-derived metadata. No customer-supplied shell fragments are allowed.

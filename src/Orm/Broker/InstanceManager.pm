@@ -1388,6 +1388,47 @@ sub _restart_locked {
     return _failure('service_failed');
 }
 
+sub migration_preflight {
+    my ($self, $account) = @_;
+    my $manifest = eval { $self->_read_manifest($account) };
+    return { readiness => 'blocked', reason => 'not_configured' } if ref($manifest) ne 'HASH';
+    return { readiness => 'blocked', reason => 'source_backend_unsupported' }
+        if ($manifest->{backend} // '') ne 'redis';
+
+    return { readiness => 'blocked', reason => 'target_unavailable' }
+        if !defined($self->_available_binary('valkey'));
+
+    my ($active, $state) = $self->_systemctl('is-active', $self->_unit_name($account->{name}));
+    return { readiness => 'blocked', reason => 'service_not_running' }
+        if !$active || !defined($state) || $state ne 'active';
+
+    my $source_info = $self->_run_redis_cli('redis', $manifest->{socket}, 'INFO', 'server');
+    return { readiness => 'unknown', reason => 'source_state_unavailable' } if !defined($source_info);
+    my ($source_version) = $source_info =~ /^redis_version:([0-9]+\.[0-9]+\.[0-9]+)\r?$/m;
+    return { readiness => 'unknown', reason => 'source_state_unavailable' } if !defined($source_version);
+    return { readiness => 'blocked', reason => 'source_version_unsupported', source_version => $source_version }
+        if !_version_in_range($source_version, '6.2.0', '7.2.999');
+
+    my $target_version = $self->_backend_server_version('valkey');
+    return { readiness => 'unknown', reason => 'target_version_unavailable', source_version => $source_version }
+        if !defined($target_version);
+    return {
+        readiness => 'blocked', reason => 'target_version_unsupported',
+        source_version => $source_version, target_version => $target_version,
+    } if !_version_at_least($target_version, '7.2.0');
+
+    my $keyspace = $self->_migration_keyspace('redis', $manifest->{socket});
+    return {
+        readiness => 'unknown', reason => 'keyspace_unavailable',
+        source_version => $source_version, target_version => $target_version,
+    } if ref($keyspace) ne 'HASH';
+
+    return {
+        readiness => 'ready', reason => 'checks_passed',
+        source_version => $source_version, target_version => $target_version,
+    };
+}
+
 sub migrate_to_valkey {
     my ($self, $account) = @_;
     my $lock = $self->_acquire_instance_lock($account);

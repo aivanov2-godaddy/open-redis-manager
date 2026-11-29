@@ -247,6 +247,19 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.migration.preflight') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'migration.preflight') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $preflight_response = eval { $fleet_inventory->migration_preflight($request->{username}) };
+                $response = ref($preflight_response) eq 'HASH' ? $preflight_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
 
         my $account = defined($resolver) ? eval { $resolver->resolve_account($peer_uid) } : undef;
         if (defined($response)) {

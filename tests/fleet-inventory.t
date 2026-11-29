@@ -65,6 +65,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     our @BACKUP_CALLS;
     our %BACKUPS;
     our @MIGRATION_CALLS;
+    our @MIGRATION_PREFLIGHT_CALLS;
     our @DIAGNOSTICS_CALLS;
     our @AUTH_ROTATE_CALLS;
     our @RECOVERY_HEALTH_CALLS;
@@ -175,6 +176,11 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             success => 1, backup_id => 'snapshot-1794760000-a1b2c3d4.rdb',
             source_backend => 'redis', target_backend => 'valkey', state => 'running',
         };
+    }
+    sub migration_preflight {
+        my ($self, $account) = @_;
+        push @MIGRATION_PREFLIGHT_CALLS, $account->{name};
+        return { readiness => 'ready', reason => 'checks_passed', source_version => '7.2.5', target_version => '7.2.6' };
     }
     sub read_diagnostic_command {
         my ($self, $account, $command_class) = @_;
@@ -645,6 +651,29 @@ is_deeply($Local::FleetManager::MIGRATION_CALLS[-1], ['acct01'],
     'migrate only the account resolved from the trusted name lookup');
 is_deeply($audit[-1], [0, 'acct01', 'migration.to-valkey', 'success', 'running'],
     'audit migration outcome without Redis contents or credentials');
+my $migrationPreflightRequest = '{"operation":"fleet.migration.preflight","username":"acct01","version":1}' . "\n";
+is(parse_request($migrationPreflightRequest)->{operation}, 'fleet.migration.preflight',
+    'accept the fixed read-only migration eligibility request');
+ok(!parse_request('{"operation":"fleet.migration.preflight","username":"acct01","version":2}' . "\n")
+    && !parse_request('{"operation":"fleet.migration.preflight","username":"acct01","path":"/tmp/x","version":1}' . "\n"),
+    'reject unsupported versions and caller-selected paths from migration eligibility requests');
+my $preflightResult = $inventory->migration_preflight('acct01');
+ok($preflightResult->{success} && $preflightResult->{readiness} eq 'ready'
+    && $preflightResult->{source_version} eq '7.2.5' && $preflightResult->{target_version} eq '7.2.6',
+    'return validated advisory migration readiness and supported version evidence');
+is_deeply($Local::FleetManager::MIGRATION_PREFLIGHT_CALLS[-1], 'acct01',
+    'run preflight only for the account resolved from trusted cPanel metadata');
+is_deeply($audit[-1], [0, 'acct01', 'migration.preflight', 'success', 'running'],
+    'audit advisory readiness without exposing instance configuration');
+my $preflight_calls_before_denial = scalar @Local::FleetManager::MIGRATION_PREFLIGHT_CALLS;
+my $nonRootPreflight = Orm::Broker::Handler->handle_frame($migrationPreflightRequest, 10001, undef, undef, $inventory);
+like($nonRootPreflight, qr/"error":"not_authorized"/, 'deny non-root peers from migration eligibility checks');
+is(scalar @Local::FleetManager::MIGRATION_PREFLIGHT_CALLS, $preflight_calls_before_denial,
+    'do not probe migration readiness for non-root peers');
+is_deeply($audit[-1], [10001, 'acct01', 'migration.preflight', 'not_authorized', 'unavailable'],
+    'audit denied migration eligibility using the kernel peer UID');
+like(Orm::Broker::Handler->handle_frame($migrationPreflightRequest, 0, undef, undef, $inventory),
+    qr/"readiness":"ready"/, 'allow root to request advisory migration readiness');
 is($inventory->migrate('acct01', 'redis', 1)->{error}, 'invalid_request',
     'accept only the fixed Valkey migration target');
 is($inventory->migrate('acct01', 'valkey', 0)->{error}, 'invalid_request',

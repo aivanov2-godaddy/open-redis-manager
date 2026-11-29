@@ -762,6 +762,35 @@ $unsafeMigrationReceipt = new BrokerClient(static fn (string $request): string =
 $assert($unsafeMigrationReceipt->migrateFleetAccount('demo', 'valkey', true) === null,
     'Reject a migration receipt containing an unsafe safety snapshot identifier.');
 
+$preflightRequests = [];
+$preflightClient = new BrokerClient(static function (string $request) use (&$preflightRequests): string {
+    $preflightRequests[] = $request;
+    return "{\"action\":\"migration.preflight\",\"audit_logged\":true,\"readiness\":\"ready\",\"reason\":\"checks_passed\",\"source_version\":\"7.2.5\",\"success\":true,\"target_version\":\"7.2.6\",\"username\":\"demo\",\"version\":1}\n";
+});
+$preflight = $preflightClient->requestFleetMigrationPreflight('demo');
+$assert($preflightRequests[0] === "{\"operation\":\"fleet.migration.preflight\",\"username\":\"demo\",\"version\":1}\n"
+    && ($preflight['readiness'] ?? null) === 'ready' && $preflight['source_version'] === '7.2.5'
+    && $preflight['target_version'] === '7.2.6',
+    'Send a fixed migration eligibility request and validate its version evidence.');
+$blockedPreflight = new BrokerClient(static fn (string $request): string =>
+    "{\"action\":\"migration.preflight\",\"audit_logged\":true,\"readiness\":\"blocked\",\"reason\":\"target_unavailable\",\"source_version\":null,\"success\":true,\"target_version\":null,\"username\":\"demo\",\"version\":1}\n"
+);
+$assert(($blockedPreflight->requestFleetMigrationPreflight('demo')['reason'] ?? null) === 'target_unavailable',
+    'Accept a known blocked readiness result with absent target version evidence.');
+$assert($preflightClient->requestFleetMigrationPreflight('../root') === null
+    && count($preflightRequests) === 1,
+    'Reject unsafe usernames before migration eligibility broker I/O.');
+$invalidPreflightResponses = [
+    "{\"action\":\"migration.preflight\",\"audit_logged\":true,\"readiness\":\"ready\",\"reason\":\"checks_passed\",\"source_version\":\"7.2\",\"success\":true,\"target_version\":\"7.2.6\",\"username\":\"demo\",\"version\":1}\n",
+    "{\"action\":\"migration.preflight\",\"audit_logged\":true,\"readiness\":\"ready\",\"reason\":\"target_unavailable\",\"source_version\":\"7.2.5\",\"success\":true,\"target_version\":\"7.2.6\",\"username\":\"demo\",\"version\":1}\n",
+    "{\"action\":\"migration.preflight\",\"audit_logged\":true,\"readiness\":\"unknown\",\"reason\":\"source_state_unavailable\",\"source_version\":null,\"success\":true,\"target_version\":null,\"username\":\"demo\",\"version\":1,\"path\":\"/tmp/x\"}\n",
+];
+foreach ($invalidPreflightResponses as $invalidResponse) {
+    $invalidPreflight = new BrokerClient(static fn (string $request): string => $invalidResponse);
+    $assert($invalidPreflight->requestFleetMigrationPreflight('demo') === null,
+        'Reject malformed, contradictory, or extended migration eligibility responses.');
+}
+
 $summaryRequests = [];
 $summaryResponse = json_encode([
     'account_count' => 3, 'managed_count' => 2, 'unconfigured_count' => 1, 'unverified_count' => 0,
