@@ -238,6 +238,12 @@ sub _read_policy {
     my $closed = close($handle);
     return undef if !defined($read) || !$closed || length($content) > $MAX_POLICY_BYTES;
     my $policy = eval { JSON::PP->new->decode($content) };
+    return undef if ref($policy) ne 'HASH';
+    for my $map_key (qw(packages resellers)) {
+        next if !exists($policy->{$map_key}) || ref($policy->{$map_key}) ne 'ARRAY';
+        return undef if @{$policy->{$map_key}};
+        $policy->{$map_key} = {};
+    }
     return undef if !_valid_policy($policy);
     return _upgrade_policy($policy);
 }

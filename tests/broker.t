@@ -425,6 +425,29 @@ print {$provider_policy_file} JSON::PP->new->canonical(1)->encode($enforced_pack
 close($provider_policy_file) or die "close invalid provider policy: $!";
 chmod(0600, $provider_policy_path) or die "chmod invalid provider policy: $!";
 ok(!defined($provider_policy->effective_for($policy_account)), 'reject malformed provider policy instead of falling back to unlimited defaults');
+
+my $empty_map_policy = JSON::PP->new->decode(JSON::PP->new->encode($enforced_package_policy));
+$empty_map_policy->{default}->{max_memory_mib} = 64;
+$empty_map_policy->{packages} = [];
+$empty_map_policy->{resellers} = [];
+open($provider_policy_file, '>', $provider_policy_path) or die "write legacy empty-map policy: $!";
+print {$provider_policy_file} JSON::PP->new->canonical(1)->encode($empty_map_policy) . "\n";
+close($provider_policy_file) or die "close legacy empty-map policy: $!";
+chmod(0600, $provider_policy_path) or die "chmod legacy empty-map policy: $!";
+my $legacy_empty_maps = $provider_policy->effective_for($policy_account);
+ok($legacy_empty_maps && $legacy_empty_maps->{max_memory_mib} == 64
+    && $legacy_empty_maps->{package_source} eq 'default'
+    && $legacy_empty_maps->{reseller_max_instances} == 0
+    && $provider_policy->reseller_rules() && !keys %{$provider_policy->reseller_rules()},
+    'accept legacy empty JSON arrays for package and reseller maps as empty objects');
+
+$empty_map_policy->{packages} = ['unexpected'];
+open($provider_policy_file, '>', $provider_policy_path) or die "write non-empty-array policy: $!";
+print {$provider_policy_file} JSON::PP->new->canonical(1)->encode($empty_map_policy) . "\n";
+close($provider_policy_file) or die "close non-empty-array policy: $!";
+chmod(0600, $provider_policy_path) or die "chmod non-empty-array policy: $!";
+ok(!defined($provider_policy->effective_for($policy_account)),
+    'continue to reject non-empty JSON arrays for package maps');
 unlink($provider_policy_path) or die "remove provider policy fixture: $!";
 
 my $unit_state = 'inactive';
