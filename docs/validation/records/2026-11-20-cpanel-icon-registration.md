@@ -123,3 +123,11 @@ This record omits the hostname, IP address, domain, account names, credentials, 
 - The authenticated cPanel Tools page displayed the ORM group header and launcher with the red tile and white cache-cube mark. The cube is visible in both rendered icons; neither appeared as a solid red block in this browser view.
 - The sanitized [browser screenshot](../../../screenshots/validation/cpanel-jupiter-live-icon.png) contains only the ORM card. The browser address/session path, account panel, and server information are excluded.
 - This verifies the visible result in one authenticated Jupiter session only. It does not establish the installed package's source commit, plugin lifecycle behavior, WHM behavior, or a supported-host combination.
+
+## Follow-up Jupiter sprite cache correction — 2026-11-29
+
+- The owner supplied a newer authenticated cPanel screenshot showing the ORM group and launcher as solid red blocks. The installed v4 group and feature icon assets and both generated sprite entries were present, but the Jupiter stylesheet still referenced an older sprite cache key.
+- On the owner-designated test system, ran the installed guarded `orm_refresh_cpanel_icon_sprite_cache_key` helper. It synchronously regenerated the Jupiter sprite and updated the stylesheet key to the SHA-256 digest of that exact SVG.
+- After refresh, the generated sprite SHA-256 and CSS URL key both began with `55d8a822634fbcc720e64d35692c37dcc041059a29f93e6680d8eac39d4f64c4`; both `group_orm_cache_control` and `open_redis_manager` entries remained present. The SVG and CSS were root-owned mode `0644`.
+- The desktop browser control returned an access error, so a fresh authenticated browser capture after this correction was not available. The stale cache key is a concrete discrepancy that was corrected, but the final browser appearance remains unverified. A hard refresh of the cPanel page should fetch the regenerated sprite.
+- This was a cPanel sprite/cache refresh only. It did not change ORM service state, broker state, Redis/Valkey instances or data, or unrelated cPanel settings. No hostname, IP address, account, credential, session URL, or raw operational output is included here.
