@@ -75,7 +75,6 @@ trap cleanup_on_error EXIT
 orm_make_cpanel_archive "$archive"
 registered_cpanel=1
 "$ORM_INSTALL_PLUGIN" "$archive" --theme "$ORM_CPanel_THEME"
-orm_refresh_cpanel_icon_sprite_cache_key
 
 umask 022
 installed_files=1
@@ -87,6 +86,7 @@ while IFS='|' read -r key source target mode; do
     mkdir -p -- "$(dirname -- "$target")"
     install -m "$mode" "$source" "$target"
 done < <(orm_package_file_map)
+orm_refresh_cpanel_icon_sprite_cache_key
 "$ORM_SYSTEMCTL" daemon-reload
 broker_started=1
 "$ORM_SYSTEMCTL" enable --now orm-broker.service

@@ -338,7 +338,6 @@ fi
 
 cpanel_changed=1
 "$ORM_INSTALL_PLUGIN" "$current_archive" --theme "$ORM_CPanel_THEME"
-orm_refresh_cpanel_icon_sprite_cache_key
 files_touched=1
 while IFS='|' read -r key source target mode; do
     # register_appconfig owns this file; it was validated and is included in the manifest,
@@ -357,6 +356,7 @@ while IFS='|' read -r key source target mode; do
     mv -f -- "$temporary" "$target"
     temporary=''
 done < <(orm_package_file_map)
+orm_refresh_cpanel_icon_sprite_cache_key
 orm_write_install_manifest "$ORM_INSTALL_MANIFEST"
 "$ORM_SYSTEMCTL" daemon-reload
 if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then

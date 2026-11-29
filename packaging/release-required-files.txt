@@ -14,6 +14,9 @@ packaging/release-install-map.txt
 packaging/compare-release-preview.pl
 packaging/release-required-files.txt
 packaging/cpanel/files/orm/index.live.php
+packaging/cpanel/icons/orm-cpanel-group-v4.svg
+packaging/cpanel/icons/orm-cpanel-feature-v4.svg
+packaging/cpanel/icons/orm-cpanel-feature-v4.png
 packaging/whm/cgi/addon_open_redis_manager.php
 packaging/whm/icons/orm-whm.png
 src/Orm/Backend/BackendDiscovery.php

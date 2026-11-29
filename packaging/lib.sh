@@ -125,7 +125,7 @@ orm_refresh_cpanel_icon_sprite_cache_key() {
     local icon_root="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons"
     local sprite="$icon_root/sprites/icon_spritemap.svg"
     local stylesheet="$icon_root/sprites/icon_spritemap.css"
-    local digest current temporary sprite_mode stylesheet_mode sprite_generator sprite_generator_mode
+    local digest current temporary sprite_mode stylesheet_mode sprite_generator icon icon_mode
 
     [[ -f "$sprite" && ! -L "$sprite" && -f "$stylesheet" && ! -L "$stylesheet" ]] || return 0
     orm_safe_root_owned_parent_chain "$sprite" && orm_safe_root_owned_parent_chain "$stylesheet" || {
@@ -145,11 +145,24 @@ orm_refresh_cpanel_icon_sprite_cache_key() {
         return 0
     }
 
-    # install_plugin schedules sprite generation, so it may rewrite the CSS
-    # cache URL after this function returns. Generate the current theme's sprite
-    # synchronously first, then key the CSS to the resulting SVG below.
+    # Jupiter needs the icon sources in application_icons. install_plugin
+    # registers the entries but does not place their source files there.
     sprite_generator="$ORM_CPANEL_ROOT/bin/sprite_generator"
     if [[ -x "$sprite_generator" ]]; then
+        for icon in \
+            "$icon_root/orm-cpanel-group-v4.svg" \
+            "$icon_root/orm-cpanel-feature-v4.svg" \
+            "$icon_root/orm-cpanel-feature-v4.png"; do
+            [[ -f "$icon" && ! -L "$icon" && "$(stat -c '%u' -- "$icon" 2>/dev/null || true)" == 0 ]] || {
+                printf 'ORM installer: cPanel icon sources are not safely installed; leaving the sprite unchanged.\n' >&2
+                return 0
+            }
+            icon_mode="$(stat -c '%a' -- "$icon" 2>/dev/null || true)"
+            [[ "$icon_mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$icon_mode & 0022) == 0 )) || {
+                printf 'ORM installer: cPanel icon sources have unsafe permissions; leaving the sprite unchanged.\n' >&2
+                return 0
+            }
+        done
         orm_safe_root_owned_parent_chain "$sprite_generator" || {
             printf 'ORM installer: cPanel sprite generator path is unsafe; leaving the cache key unchanged.\n' >&2
             return 0
@@ -159,13 +172,13 @@ orm_refresh_cpanel_icon_sprite_cache_key() {
             printf 'ORM installer: cPanel sprite generator is not a root-owned regular file; leaving the cache key unchanged.\n' >&2
             return 0
         }
-        sprite_generator_mode="$(stat -c '%a' -- "$sprite_generator" 2>/dev/null || true)"
-        [[ "$sprite_generator_mode" =~ ^[0-7]{3,4}$ ]] \
-            && (( (8#$sprite_generator_mode & 0022) == 0 )) || {
+        icon_mode="$(stat -c '%a' -- "$sprite_generator" 2>/dev/null || true)"
+        [[ "$icon_mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$icon_mode & 0022) == 0 )) || {
             printf 'ORM installer: cPanel sprite generator has unsafe permissions; leaving the cache key unchanged.\n' >&2
             return 0
         }
-        if ! "$sprite_generator" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
+        if ! "$sprite_generator" --theme "$ORM_CPanel_THEME" \
+            --source-directory "$icon_root" --target-directory "$icon_root" >/dev/null 2>&1; then
             printf 'ORM installer: cPanel sprite generation failed; leaving the cache key unchanged.\n' >&2
             return 0
         fi
@@ -178,7 +191,6 @@ orm_refresh_cpanel_icon_sprite_cache_key() {
             && "$sprite_mode" =~ ^[0-7]{3,4}$ && "$stylesheet_mode" =~ ^[0-7]{3,4}$ ]] || return 0
         (( (8#$sprite_mode & 0022) == 0 && (8#$stylesheet_mode & 0022) == 0 )) || return 0
     fi
-
     digest="$(sha256sum -- "$sprite" 2>/dev/null | awk '{print $1}')"
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || {
         printf 'ORM installer: could not hash the cPanel icon sprite; leaving the cache key unchanged.\n' >&2
@@ -255,6 +267,9 @@ orm_safe_target_parent_chain() {
 orm_package_file_map() {
     printf '%s|%s|%s|%s\n' \
         cpanel_entry "$ORM_PACKAGE_ROOT/cpanel/files/orm/index.live.php" "$ORM_CPanel_LIVE/index.live.php" 644 \
+        cpanel_group_icon "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-group-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-group-v4.svg" 644 \
+        cpanel_feature_icon_svg "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.svg" 644 \
+        cpanel_feature_icon_png "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.png" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.png" 644 \
         whm_cgi "$ORM_PACKAGE_ROOT/whm/cgi/addon_open_redis_manager.php" "$ORM_WHM_CGI/addon_open_redis_manager.php" 644 \
         whm_icon "$ORM_PACKAGE_ROOT/whm/icons/orm-whm.png" "$ORM_WHM_ICONS/orm-whm.png" 644 \
         backend_discovery "$ORM_REPO_ROOT/src/Orm/Backend/BackendDiscovery.php" "$ORM_3RDPARTY/src/Orm/Backend/BackendDiscovery.php" 644 \
@@ -445,6 +460,9 @@ orm_release_install_map_is_compatible() {
         'podman_metrics_collector|bin/orm-podman-metrics-collect.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl|755'
         'podman_metrics_service|packaging/systemd/orm-podman-metrics.service|/etc/systemd/system/orm-podman-metrics.service|644'
         'podman_metrics_timer|packaging/systemd/orm-podman-metrics.timer|/etc/systemd/system/orm-podman-metrics.timer|644'
+        'cpanel_group_icon|packaging/cpanel/icons/orm-cpanel-group-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-group-v4.svg|644'
+        'cpanel_feature_icon_svg|packaging/cpanel/icons/orm-cpanel-feature-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.svg|644'
+        'cpanel_feature_icon_png|packaging/cpanel/icons/orm-cpanel-feature-v4.png|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.png|644'
     )
     [[ -f "$candidate" && ! -L "$candidate" && -f "$installed" && ! -L "$installed" ]] || return 1
     cmp -s -- "$candidate" "$installed" && return 0
