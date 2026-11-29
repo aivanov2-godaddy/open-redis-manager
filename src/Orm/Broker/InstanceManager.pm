@@ -559,7 +559,7 @@ sub _disable_auth_locked {
     my ($restarted) = $self->_systemctl('restart', '--no-block', $unit);
     my $new_ready = $restarted
         && $self->_wait_for_unit_state($unit, 'active', $self->{restore_state_timeout})
-        && $self->_auth_probe($manifest->{backend}, $manifest->{socket});
+        && $self->_wait_for_auth_probe($manifest->{backend}, $manifest->{socket}, $self->{restore_state_timeout});
     if (!$new_ready) {
         my $config_restored = $self->_atomic_write(
             $manifest->{config}, $old_config, 0640, $self->{expected_owner_uid}, $account->{gid}
@@ -568,7 +568,7 @@ sub _disable_auth_locked {
         my ($rollback_started) = $self->_systemctl('restart', '--no-block', $unit);
         my $rolled_back = $rollback_started
             && $self->_wait_for_unit_state($unit, 'active', $self->{restore_state_timeout})
-            && $self->_auth_probe($manifest->{backend}, $manifest->{socket});
+            && $self->_wait_for_auth_probe($manifest->{backend}, $manifest->{socket}, $self->{restore_state_timeout});
         return _failure($rolled_back ? 'auth_disable_failed' : 'auth_recovery_required');
     }
 
@@ -662,7 +662,7 @@ sub _rotate_auth_locked {
     my ($restarted) = $self->_systemctl('restart', '--no-block', $unit);
     my $new_ready = $restarted
         && $self->_wait_for_unit_state($unit, 'active', $self->{restore_state_timeout})
-        && $self->_auth_probe($manifest->{backend}, $manifest->{socket});
+        && $self->_wait_for_auth_probe($manifest->{backend}, $manifest->{socket}, $self->{restore_state_timeout});
     if (!$new_ready) {
         my $config_restored = $self->_atomic_write(
             $manifest->{config}, $old_config, 0640, $self->{expected_owner_uid}, $account->{gid}
@@ -671,7 +671,7 @@ sub _rotate_auth_locked {
         my ($rollback_started) = $self->_systemctl('restart', '--no-block', $unit);
         my $rolled_back = $rollback_started
             && $self->_wait_for_unit_state($unit, 'active', $self->{restore_state_timeout})
-            && $self->_auth_probe($manifest->{backend}, $manifest->{socket});
+            && $self->_wait_for_auth_probe($manifest->{backend}, $manifest->{socket}, $self->{restore_state_timeout});
         return _failure($rolled_back ? 'auth_rotation_failed' : 'auth_recovery_required');
     }
 
@@ -690,6 +690,17 @@ sub _auth_probe {
     }
     my $pong = $self->_run_redis_cli($backend, $socket, 'PING');
     return defined($pong) && $pong eq "PONG\n" ? 1 : 0;
+}
+
+sub _wait_for_auth_probe {
+    my ($self, $backend, $socket, $timeout) = @_;
+    return 0 if !defined($timeout) || ref($timeout) || $timeout !~ /\A[0-9]+\z/;
+    my $deadline = time + $timeout;
+    while (1) {
+        return 1 if $self->_auth_probe($backend, $socket);
+        return 0 if time >= $deadline;
+        select(undef, undef, undef, 0.1);
+    }
 }
 
 sub backend {

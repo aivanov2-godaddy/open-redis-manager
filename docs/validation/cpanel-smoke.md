@@ -79,6 +79,14 @@ The selection of the fixture owner must be based on prior disposable-host invent
 
 ## Current evidence
 
+## Live AUTH lifecycle
+
+`tests/cpanel-live-auth-smoke.py` is a root-only live test for an explicitly named, fresh cPanel account. It verifies the installed page, broker manager/client, and session guard against supplied SHA-256 values, then checks that the account has no ORM instance or EA Podman cache. Run `--preflight-only` before any service changes. The WHM-selected native backend must be installed and selected before `--execute` can provision the test instance.
+
+The execute mode provisions one empty native cache, rotates AUTH, PINGs with the generated password through the environment, verifies later page responses do not repeat it, waits for the broker's shared 60-second AUTH change throttle, disables AUTH, verifies the original config hash and empty keyspace, and waits for both the UI and systemd to confirm the service is stopped. It leaves the test account and its stopped ORM instance in place; it does not delete cPanel accounts or Redis data. See the [live AUTH record](records/2026-11-29-cpanel-auth-live.md).
+
+Use `--help` for required options. The four hash arguments must describe the exact installed source files for the build being validated; do not copy the hashes from another host or release.
+
 On 2026-11-20, the current signed ORM `0.1.0-rc.3` package from merged source commit `87331b0` passed the live account identity, query-parameter spoof, and read-only Podman cache assertions. The package updater verified the v3 manifest, WHM registration, broker service state, and socket readiness; the authenticated cPanel entry point matched the signed package. The registered WHM AppConfig was preserved by design. See [`records/2026-11-20-rc3-source-matched-cpanel-smoke.md`](records/2026-11-20-rc3-source-matched-cpanel-smoke.md). This was an HTTP smoke, not an authenticated browser screenshot or visual review.
 
 A live cPanel identity smoke passed on 2026-11-20 against the current entry point and identity classes. The test host was missing the current read-only `ApplicationDiscovery.php` dependency, so that exact file was installed before rerunning the smoke. The existing package manifest and several updater files do not match the current checkout, so this result is not a full install or upgrade validation. See [`records/2026-11-20-cpanel-identity-smoke-after-repair.md`](records/2026-11-20-cpanel-identity-smoke-after-repair.md).
