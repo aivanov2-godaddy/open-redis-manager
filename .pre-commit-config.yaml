@@ -167,3 +167,9 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: whm-live-security-report-form-checks
+        name: WHM live security-report form assertions
+        entry: python tests/whm-live-security-report-form-checks.py
+        language: system
+        pass_filenames: false
+        always_run: true

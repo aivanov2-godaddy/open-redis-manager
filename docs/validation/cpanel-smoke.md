@@ -170,7 +170,24 @@ The host must already have a disposable instance selected for the test. The comm
 
 To exercise only the read-only fleet-summary POST without generating a security report or writing an audit event, use `tests/whm-live-security-report-form.php --fleet-summary-only`. The harness waits briefly after the page GET because that request consumes the broker's per-peer `fleet.list` rate slot; this avoids submitting the form against the same one-second rate window. The report-write mode also waits between its summary and report requests because both request the broker's one-per-second `fleet.summary` operation.
 
-To validate a real WHM state-changing POST while preserving effective settings, use `tests/whm-live-security-report-form.php --confirm-policy-roundtrip` on a disposable host. It reads the current report-only thresholds from the authenticated page, temporarily changes one value by one, verifies the saved value, then restores and verifies the original thresholds. This emits metadata-only threshold audit events and briefly changes report severity; it does not enforce policy or change backend selection or Redis/Valkey services. The harness retries restoration if the first update path fails and reports explicitly if restoration cannot be verified.
+To validate the WHM policy-update route and its session-token boundary while preserving effective settings, use `tests/whm-live-security-report-form.php --confirm-policy-roundtrip` on a disposable host. From the reviewed checkout root, set the six expected hashes for the exact source under test:
+
+```sh
+export ORM_EXPECTED_WHM_PAGE_SHA256="$(sha256sum packaging/whm/cgi/addon_open_redis_manager.php | awk '{print $1}')"
+export ORM_EXPECTED_SESSION_GUARD_SHA256="$(sha256sum src/Orm/Security/SessionRequestGuard.php | awk '{print $1}')"
+export ORM_EXPECTED_WHM_ACL_SHA256="$(sha256sum src/Orm/Security/WhmAcl.php | awk '{print $1}')"
+export ORM_EXPECTED_REPORT_POLICY_STORE_SHA256="$(sha256sum src/Orm/Security/WhmSecurityReportPolicyStore.php | awk '{print $1}')"
+export ORM_EXPECTED_AUDIT_EVENT_WRITER_SHA256="$(sha256sum src/Orm/Security/WhmAuditEventWriter.php | awk '{print $1}')"
+export ORM_EXPECTED_WHM_AUDIT_LOG_SHA256="$(sha256sum src/Orm/Security/WhmAuditLog.php | awk '{print $1}')"
+```
+
+The harness compares those hashes with installed files before it creates an SSO session or submits a POST; a mismatch exits without running the probe. Requests are pinned to loopback with proxy environment settings disabled.
+
+After the source gate passes, the harness snapshots the report-policy file and submits `security.policy.update` with unchanged current thresholds through routes with the token missing and mismatched. It confirms both requests are rejected, verifies the thresholds and policy file remain unchanged, and checks that neither denied request wrote a policy audit event. These checks fail closed if journal coverage is partial or unavailable. It then submits the same values through the valid SSO route, verifies the single successful metadata audit event, and restores the exact original policy-file state. This does not alter effective report severity, enforce policy, or change backend selection or Redis/Valkey services.
+
+Run the probe only on a disposable host during a quiet maintenance window with no concurrent WHM policy edits. Normal exceptions attempt to restore the original file and report any failure. A forced process termination or host outage can bypass cleanup; effective thresholds remain at the original values, but the policy file may be created or rewritten in canonical form and the private temporary SSO-cookie directory may remain. Inspect those before rerunning. Do not run this probe on a production host.
+
+The source-matched live run on cPanel & WHM 138.0 build 29 passed on 2026-11-29. See [`records/2026-11-29-whm-policy-token-current-source-live.md`](records/2026-11-29-whm-policy-token-current-source-live.md) for the hashes, sanitized scenario results, and limits.
 
 Use `--fleet-summary-fast` to omit the wait intentionally. This exercises a rapid read-only POST while the per-peer fleet inventory may be rate-limited and asserts that the summary and report form still render. `--confirm-report-fast` runs the same rapid sequence through report generation; it consumes the report throttle and writes a metadata-only audit event.
 

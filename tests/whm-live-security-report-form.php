@@ -8,13 +8,26 @@ declare(strict_types=1);
 
 const ORM_CPanel_ROOT = '/usr/local/cpanel';
 const ORM_INSTALL_ROOT = '/usr/local/cpanel/3rdparty/orm';
+const ORM_WHM_PAGE = ORM_CPanel_ROOT . '/whostmgr/docroot/cgi/addon_open_redis_manager.php';
+const ORM_SESSION_GUARD = ORM_INSTALL_ROOT . '/src/Orm/Security/SessionRequestGuard.php';
+const ORM_WHM_ACL = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAcl.php';
+const ORM_REPORT_POLICY_STORE = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmSecurityReportPolicyStore.php';
+const ORM_AUDIT_EVENT_WRITER = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditEventWriter.php';
+const ORM_WHM_AUDIT_LOG = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditLog.php';
+const ORM_REPORT_POLICY_FILE = '/etc/orm-security-report-policy.json';
 
 if (in_array('--help', $argv, true)) {
     fwrite(STDOUT, "Usage: php tests/whm-live-security-report-form.php (--fleet-summary-only | --fleet-summary-fast | --confirm-report-write | --confirm-report-fast | --confirm-policy-roundtrip)\n"
         . "Requires root on a disposable cPanel & WHM host. The fleet-summary modes submit only a read-only POST.\n"
         . "The fast modes skip waits to exercise rapid submits while fleet operations may be rate-limited.\n"
-        . "The policy-roundtrip mode changes one report-only threshold temporarily, then restores its original value.\n"
-        . "It writes metadata-only threshold audit events and does not enforce policy or change Redis services.\n"
+        . "The policy-roundtrip mode requires expected SHA-256 environment values for the installed WHM page,\n"
+        . "session guard, WHM ACL, report policy store, audit event writer, and audit log before sending any POST.\n"
+        . "It submits the supported threshold-update action through missing-token and mismatched-token routes using\n"
+        . "the unchanged baseline values, verifies the thresholds and audit state stayed unchanged, then submits\n"
+        . "the same values through the valid session route and restores the policy file's original state.\n"
+        . "It writes one metadata-only threshold audit event and does not enforce policy or change Redis services.\n"
+        . "Run only during a quiet maintenance window with no concurrent WHM policy edits. Forced termination can\n"
+        . "leave the unchanged effective thresholds in canonical file form and a private temporary SSO directory.\n"
         . "The report-write mode generates one report, consumes its one-minute throttle, and writes a metadata-only\n"
         . "audit event. Output contains sanitized status and response diagnostics only.\n");
     exit(0);
@@ -42,7 +55,28 @@ if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !
     exit(2);
 }
 
+if ($confirmPolicyRoundtrip) {
+    $sourceFiles = [
+        'ORM_EXPECTED_WHM_PAGE_SHA256' => ORM_WHM_PAGE,
+        'ORM_EXPECTED_SESSION_GUARD_SHA256' => ORM_SESSION_GUARD,
+        'ORM_EXPECTED_WHM_ACL_SHA256' => ORM_WHM_ACL,
+        'ORM_EXPECTED_REPORT_POLICY_STORE_SHA256' => ORM_REPORT_POLICY_STORE,
+        'ORM_EXPECTED_AUDIT_EVENT_WRITER_SHA256' => ORM_AUDIT_EVENT_WRITER,
+        'ORM_EXPECTED_WHM_AUDIT_LOG_SHA256' => ORM_WHM_AUDIT_LOG,
+    ];
+    foreach ($sourceFiles as $environmentName => $sourceFile) {
+        $expectedHash = getenv($environmentName);
+        $actualHash = is_file($sourceFile) ? hash_file('sha256', $sourceFile) : false;
+        if (!is_string($expectedHash) || preg_match('/\A[a-f0-9]{64}\z/D', $expectedHash) !== 1
+            || !is_string($actualHash) || !hash_equals($expectedHash, $actualHash)) {
+            fwrite(STDERR, "Live WHM policy roundtrip requires the expected installed source hashes.\n");
+            exit(2);
+        }
+    }
+}
+
 require_once ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditLog.php';
+require_once ORM_REPORT_POLICY_STORE;
 
 /** @return array{code:int,body:string,location:?string,content_type:?string} */
 $request = static function (string $host, string $path, string $cookieFile, ?array $form = null,
@@ -54,6 +88,8 @@ $request = static function (string $host, string $path, string $cookieFile, ?arr
     }
     $options = [
         CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_PROXY => '',
+        CURLOPT_NOPROXY => '*',
         CURLOPT_HTTPHEADER => ['Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
         CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_TIMEOUT => 20,
@@ -155,6 +191,85 @@ $readThresholds = static function (string $html): ?array {
     }
     return $thresholds;
 };
+$readPolicyFile = static function (): array {
+    $stat = @lstat(ORM_REPORT_POLICY_FILE);
+    if ($stat === false && !file_exists(ORM_REPORT_POLICY_FILE) && !is_link(ORM_REPORT_POLICY_FILE)) {
+        return ['exists' => false, 'contents' => null];
+    }
+    if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0100000)
+        || $stat['uid'] !== 0 || $stat['nlink'] !== 1 || ($stat['mode'] & 0777) !== 0600
+        || $stat['size'] > 4096) {
+        throw new RuntimeException('The report policy file is not safe to snapshot');
+    }
+    $handle = @fopen(ORM_REPORT_POLICY_FILE, 'rb');
+    if (!is_resource($handle)) {
+        throw new RuntimeException('The report policy file could not be read safely');
+    }
+    $openedStat = fstat($handle);
+    $contents = stream_get_contents($handle, 4097);
+    fclose($handle);
+    if (!is_array($openedStat) || $openedStat['dev'] !== $stat['dev'] || $openedStat['ino'] !== $stat['ino']
+        || !is_string($contents) || strlen($contents) > 4096) {
+        throw new RuntimeException('The report policy file changed while it was being read');
+    }
+    return ['exists' => true, 'contents' => $contents];
+};
+$restorePolicyFile = static function (array $snapshot, string $expectedSavedContents) use ($readPolicyFile): bool {
+    try {
+        $current = $readPolicyFile();
+        if ($current === $snapshot) {
+            return true;
+        }
+        if (($current['exists'] ?? false) !== true || ($current['contents'] ?? null) !== $expectedSavedContents) {
+            return false;
+        }
+        if (($snapshot['exists'] ?? false) !== true) {
+            return @unlink(ORM_REPORT_POLICY_FILE)
+                && !file_exists(ORM_REPORT_POLICY_FILE) && !is_link(ORM_REPORT_POLICY_FILE);
+        }
+        $contents = $snapshot['contents'] ?? null;
+        if (!is_string($contents) || strlen($contents) > 4096) {
+            return false;
+        }
+        $temporary = dirname(ORM_REPORT_POLICY_FILE) . '/.orm-security-report-policy-test-' . bin2hex(random_bytes(12));
+        $handle = @fopen($temporary, 'xb');
+        if (!is_resource($handle)) {
+            return false;
+        }
+        $written = fwrite($handle, $contents);
+        $flushed = fflush($handle);
+        $synced = function_exists('fsync') ? fsync($handle) : true;
+        $openedStat = fstat($handle);
+        fclose($handle);
+        if ($written !== strlen($contents) || !$flushed || !$synced || !is_array($openedStat)
+            || $openedStat['uid'] !== 0 || !@chmod($temporary, 0600)
+            || !@rename($temporary, ORM_REPORT_POLICY_FILE)) {
+            @unlink($temporary);
+            return false;
+        }
+        return $readPolicyFile() === $snapshot;
+    } catch (Throwable) {
+        return false;
+    }
+};
+$readPolicyEvents = static function (int $fromTimestamp): ?array {
+    $audit = (new \Orm\Security\WhmAuditLog())->read($fromTimestamp, time() + 1, [
+        'action' => 'security.thresholds.update',
+    ]);
+    $sources = is_array($audit) && is_array($audit['sources'] ?? null) ? $audit['sources'] : [];
+    if (!is_array($audit) || ($audit['success'] ?? false) !== true
+        || ($audit['partial'] ?? true) !== false || ($audit['records_truncated'] ?? true) !== false
+        || array_column($sources, 'identifier') !== ['orm-broker', 'orm-whm']) {
+        return null;
+    }
+    foreach ($sources as $source) {
+        if (!is_array($source) || ($source['status'] ?? null) !== 'complete'
+            || ($source['truncated'] ?? true) !== false || ($source['reason'] ?? null) !== null) {
+            return null;
+        }
+    }
+    return $audit;
+};
 $submitThresholds = static function (string $host, string $path, string $cookieFile, array $thresholds) use ($request, $readThresholds): array {
     $response = $request($host, $path, $cookieFile, [
         'orm_action' => 'security.policy.update',
@@ -165,6 +280,12 @@ $submitThresholds = static function (string $host, string $path, string $cookieF
         'ok' => $response['code'] === 200 && str_contains($response['body'], $successMessage),
         'thresholds' => $readThresholds($response['body']),
     ];
+};
+$csrfDenied = static function (array $response): bool {
+    $body = strtolower($response['body']);
+    return in_array($response['code'], [401, 403], true)
+        || str_contains($body, 'invalid security token')
+        || str_contains($body, 'msg_code:[invalid_token]');
 };
 
 $temporaryDirectory = sys_get_temp_dir() . '/orm-whm-report-form-' . bin2hex(random_bytes(8));
@@ -187,11 +308,19 @@ $result = [
     'summary' => false,
     'rendered' => false,
     'audit' => false,
-    'policy_changed' => false,
-    'policy_restored' => false,
+    'policy_update_accepted' => false,
+    'policy_storage_restored' => false,
+    'csrf_missing_token_denied' => false,
+    'csrf_mismatched_token_denied' => false,
+    'csrf_state_unchanged' => false,
+    'csrf_audit_unchanged' => false,
+    'csrf_policy_file_unchanged' => false,
+    'policy_audit_written' => false,
 ];
 $policyBaseline = null;
 $policyRestoreNeeded = false;
+$policyFileSnapshot = null;
+$expectedSavedPolicyContents = null;
 try {
     $process = proc_open([
         ORM_CPanel_ROOT . '/bin/whmapi1', '--output=json', 'create_user_session',
@@ -374,38 +503,102 @@ try {
         if (!is_array($policyBaseline)) {
             throw new RuntimeException('The report threshold values could not be read from the authenticated page');
         }
-        $policyTrial = $policyBaseline;
-        $currentEvictionsThreshold = $policyBaseline['security_evictions_threshold'];
-        $policyTrial['security_evictions_threshold'] = $currentEvictionsThreshold < 9_000_000_000_000_000
-            ? $currentEvictionsThreshold + 1
-            : $currentEvictionsThreshold - 1;
+        $policyFileSnapshot = $readPolicyFile();
+        $storedPolicy = ($policyFileSnapshot['exists'] ?? false) === true
+            ? json_decode((string) ($policyFileSnapshot['contents'] ?? ''), true, 8, JSON_THROW_ON_ERROR)
+            : \Orm\Security\WhmSecurityReportPolicyStore::defaults();
+        $normalizedPolicy = \Orm\Security\WhmSecurityReportPolicyStore::normalize($storedPolicy);
+        $renderedPolicyThresholds = [
+            'evictions_per_window' => $policyBaseline['security_evictions_threshold'],
+            'operations_per_second' => $policyBaseline['security_operations_threshold'],
+            'auth_failures_per_window' => $policyBaseline['security_auth_failures_threshold'],
+        ];
+        if (!is_array($normalizedPolicy) || $normalizedPolicy['thresholds'] !== $renderedPolicyThresholds) {
+            throw new RuntimeException('The rendered thresholds do not match the safely read policy file');
+        }
+        $policyForm = ['orm_action' => 'security.policy.update', ...$policyBaseline];
+        $expectedSavedPolicyContents = json_encode([
+            'version' => 1,
+            'thresholds' => [
+                'evictions_per_window' => $policyBaseline['security_evictions_threshold'],
+                'operations_per_second' => $policyBaseline['security_operations_threshold'],
+                'auth_failures_per_window' => $policyBaseline['security_auth_failures_threshold'],
+            ],
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $referer = 'https://' . $host . ':2087' . $reportPath;
+        $policyAuditWindowStart = time() + 1;
+        while (time() < $policyAuditWindowStart) {
+            usleep(10_000);
+        }
+        $beforePolicyAudit = $readPolicyEvents($policyAuditWindowStart);
+        if (!is_array($beforePolicyAudit)) {
+            throw new RuntimeException('Could not establish the pre-policy audit baseline');
+        }
+        $withoutToken = $request($host, '/cgi/addon_open_redis_manager.php', $cookieFile, $policyForm, $referer);
+        $result['csrf_missing_token_denied'] = $csrfDenied($withoutToken);
+
+        $sessionPathMatch = [];
+        if (preg_match('~\A/cpsess([0-9]{10})(/.*)\z~', $reportPath, $sessionPathMatch) !== 1) {
+            throw new RuntimeException('The WHM session route could not be validated');
+        }
+        $sessionDigits = $sessionPathMatch[1];
+        $replacementDigit = $sessionDigits[0] === '0' ? '1' : '0';
+        $mismatchedPath = '/cpsess' . $replacementDigit . substr($sessionDigits, 1) . $sessionPathMatch[2];
+        $mismatched = $request($host, $mismatchedPath, $cookieFile, $policyForm, $referer);
+        $result['csrf_mismatched_token_denied'] = $csrfDenied($mismatched);
+
+        $afterInvalidTokens = $followSameSessionRedirects($host, $reportPath, $cookieFile);
+        $result['csrf_state_unchanged'] = $result['csrf_missing_token_denied']
+            && $result['csrf_mismatched_token_denied']
+            && $afterInvalidTokens['code'] === 200
+            && $readThresholds($afterInvalidTokens['body']) === $policyBaseline;
+        $afterInvalidPolicyAudit = $readPolicyEvents($policyAuditWindowStart);
+        $result['csrf_audit_unchanged'] = is_array($afterInvalidPolicyAudit)
+            && (int) ($afterInvalidPolicyAudit['record_count'] ?? -1)
+                === (int) ($beforePolicyAudit['record_count'] ?? -2);
+        $result['csrf_policy_file_unchanged'] = $readPolicyFile() === $policyFileSnapshot;
+        if (!$result['csrf_state_unchanged']) {
+            throw new RuntimeException('The supported threshold action was not safely denied for invalid session routes');
+        }
+        if (!$result['csrf_audit_unchanged'] || !$result['csrf_policy_file_unchanged']) {
+            throw new RuntimeException('The invalid session routes changed policy-file state or successful audit records');
+        }
+
+        if ($readPolicyFile() !== $policyFileSnapshot) {
+            throw new RuntimeException('The report policy file changed concurrently before the valid-token request');
+        }
         $policyRestoreNeeded = true;
-        $trial = $submitThresholds($host, $reportPath, $cookieFile, $policyTrial);
-        if (!$trial['ok'] || $trial['thresholds'] !== $policyTrial) {
-            throw new RuntimeException('The authenticated threshold update was not verified');
+        $validUpdate = $submitThresholds($host, $reportPath, $cookieFile, $policyBaseline);
+        if (!$validUpdate['ok'] || $validUpdate['thresholds'] !== $policyBaseline) {
+            throw new RuntimeException('The authenticated idempotent threshold update was not verified');
         }
-        $result['policy_changed'] = true;
-        $restored = $submitThresholds($host, $reportPath, $cookieFile, $policyBaseline);
-        if (!$restored['ok'] || $restored['thresholds'] !== $policyBaseline) {
-            throw new RuntimeException('The original report thresholds were not restored');
+        $result['policy_update_accepted'] = true;
+        $afterValidPolicyAudit = $readPolicyEvents($policyAuditWindowStart);
+        $result['policy_audit_written'] = is_array($afterValidPolicyAudit)
+            && (int) ($afterValidPolicyAudit['record_count'] ?? 0)
+                === (int) ($beforePolicyAudit['record_count'] ?? 0) + 1
+            && count(array_filter($afterValidPolicyAudit['records'] ?? [], static fn (array $record): bool =>
+                ($record['action'] ?? null) === 'security.thresholds.update'
+                && ($record['result'] ?? null) === 'success'
+                && ($record['state'] ?? null) === 'updated')) > 0;
+        if (!$result['policy_audit_written']) {
+            throw new RuntimeException('The valid-session policy audit event was not verified');
         }
-        $result['policy_restored'] = true;
-        $policyRestoreNeeded = false;
+        $result['policy_storage_restored'] = $restorePolicyFile($policyFileSnapshot, $expectedSavedPolicyContents);
+        $policyRestoreNeeded = !$result['policy_storage_restored'];
+        if (!$result['policy_storage_restored']) {
+            throw new RuntimeException('The exact original report policy file state could not be restored safely');
+        }
     }
 } catch (Throwable $error) {
-    if ($confirmPolicyRoundtrip && $policyRestoreNeeded && is_array($policyBaseline)
-        && isset($host, $reportPath, $cookieFile)) {
-        try {
-            $restored = $submitThresholds($host, $reportPath, $cookieFile, $policyBaseline);
-            $result['policy_restored'] = $restored['ok'] && $restored['thresholds'] === $policyBaseline;
-            $policyRestoreNeeded = !$result['policy_restored'];
-        } catch (Throwable) {
-            $result['policy_restored'] = false;
-        }
+    if ($confirmPolicyRoundtrip && $policyRestoreNeeded && is_array($policyFileSnapshot)
+        && is_string($expectedSavedPolicyContents)) {
+        $result['policy_storage_restored'] = $restorePolicyFile($policyFileSnapshot, $expectedSavedPolicyContents);
+        $policyRestoreNeeded = !$result['policy_storage_restored'];
     }
     $errorMessage = $error->getMessage();
-    if ($confirmPolicyRoundtrip && !$result['policy_restored'] && $policyRestoreNeeded) {
-        $errorMessage .= ' The original threshold values could not be verified after the restore attempt; inspect the WHM policy before further use.';
+    if ($confirmPolicyRoundtrip && !$result['policy_storage_restored'] && $policyRestoreNeeded) {
+        $errorMessage .= ' The exact original policy file state could not be safely restored; inspect the report policy before further use.';
     }
     fwrite(STDERR, "Live WHM report-form smoke failed: " . $errorMessage . "\n");
     $exitCode = 1;
@@ -421,8 +614,14 @@ if (isset($exitCode) && $exitCode !== 0) {
         . ' summary=' . ($result['summary'] ? 'pass' : 'fail')
         . ' rendered=' . ($result['rendered'] ? 'pass' : 'fail')
         . ' audit=' . ($result['audit'] ? 'pass' : 'fail')
-        . ' policy_changed=' . ($result['policy_changed'] ? 'pass' : 'not-run')
-        . ' policy_restored=' . ($result['policy_restored'] ? 'pass' : 'not-run') . "\n");
+        . ' policy_update_accepted=' . ($result['policy_update_accepted'] ? 'pass' : 'not-run')
+        . ' policy_storage_restored=' . ($result['policy_storage_restored'] ? 'pass' : 'not-run')
+        . ' csrf_missing_token_denied=' . ($result['csrf_missing_token_denied'] ? 'pass' : 'not-run')
+        . ' csrf_mismatched_token_denied=' . ($result['csrf_mismatched_token_denied'] ? 'pass' : 'not-run')
+        . ' csrf_state_unchanged=' . ($result['csrf_state_unchanged'] ? 'pass' : 'not-run')
+        . ' csrf_audit_unchanged=' . ($result['csrf_audit_unchanged'] ? 'pass' : 'not-run')
+        . ' csrf_policy_file_unchanged=' . ($result['csrf_policy_file_unchanged'] ? 'pass' : 'not-run')
+        . ' policy_audit_written=' . ($result['policy_audit_written'] ? 'pass' : 'not-run') . "\n");
     exit($exitCode);
 }
 
@@ -430,7 +629,7 @@ if ($fleetSummaryOnly) {
     $mode = $fleetSummaryFast ? 'fast ' : '';
     fwrite(STDOUT, "Live WHM {$mode}fleet-summary form passed: authenticated SSO; form rendered; read-only summary POST rendered.\n");
 } elseif ($confirmPolicyRoundtrip) {
-    fwrite(STDOUT, "Live WHM threshold roundtrip passed: authenticated SSO; temporary advisory threshold update verified; original thresholds restored.\n");
+    fwrite(STDOUT, "Live WHM policy-token smoke passed: installed source hashes matched; missing and mismatched token routes were denied without changing thresholds or writing success audit events; the valid-session idempotent update and its audit event were verified; the exact original policy file state was restored.\n");
 } elseif (getenv('ORM_LIVE_REQUIRE_PODMAN_EVIDENCE') === '1') {
     fwrite(STDOUT, "Live WHM Podman report form passed: authenticated SSO; Podman eviction, operation, and optional authentication findings rendered; audit event verified.\n");
 } elseif (getenv('ORM_LIVE_REQUIRE_PARTIAL_PODMAN_EVIDENCE') === '1') {
