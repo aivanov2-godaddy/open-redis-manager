@@ -118,7 +118,7 @@ $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\Sess
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.control', 'fleet.diagnostics',
-    'fleet.migrate', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
+    'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
@@ -131,6 +131,7 @@ $guardedActions = [
     'fleet.backup' => '$fleetBackupRequest',
     'fleet.backup.batch' => '$fleetBatchRequest',
     'fleet.migrate' => '$fleetMigrationRequest',
+    'fleet.migration.preflight' => '$fleetMigrationPreflightRequest',
     'backend.select' => 'if',
     'provider.events.configure' => 'if',
     'provider.policy.update' => 'if',

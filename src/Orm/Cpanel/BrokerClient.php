@@ -1708,6 +1708,86 @@ final class BrokerClient
         ];
     }
 
+    /** @return array{success:bool,version:int,action?:string,username?:string,audit_logged?:bool,readiness?:string,reason?:string,source_version?:?string,target_version?:?string,error?:string}|null */
+    public function requestFleetMigrationPreflight(string $username): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $request = json_encode([
+            'operation' => 'fleet.migration.preflight',
+            'username' => $username,
+            'version' => 1,
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, self::BACKUP_OPERATION_TIMEOUT_SECONDS)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 5, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1 || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($decoded['success']) {
+            if ($keys !== ['action', 'audit_logged', 'readiness', 'reason', 'source_version', 'success', 'target_version', 'username', 'version']
+                || ($decoded['action'] ?? null) !== 'migration.preflight'
+                || ($decoded['username'] ?? null) !== $username
+                || !is_bool($decoded['audit_logged'] ?? null)
+                || !in_array($decoded['readiness'] ?? null, ['ready', 'blocked', 'unknown'], true)
+                || !in_array($decoded['reason'] ?? null, [
+                    'checks_passed', 'not_configured', 'source_backend_unsupported', 'target_unavailable',
+                    'service_not_running', 'source_state_unavailable', 'source_version_unsupported',
+                    'target_version_unavailable', 'target_version_unsupported', 'keyspace_unavailable',
+                ], true)) {
+                return null;
+            }
+            foreach (['source_version', 'target_version'] as $field) {
+                if ($decoded[$field] !== null && (!is_string($decoded[$field])
+                    || preg_match('/\A[0-9]+\.[0-9]+\.[0-9]+\z/', $decoded[$field]) !== 1)) {
+                    return null;
+                }
+            }
+            if (($decoded['readiness'] === 'ready') !== ($decoded['reason'] === 'checks_passed')
+                || ($decoded['readiness'] === 'ready'
+                    && (!is_string($decoded['source_version']) || !is_string($decoded['target_version'])))) {
+                return null;
+            }
+            return $decoded;
+        }
+        $allowedKeySets = [
+            ['error', 'success', 'version'],
+            ['action', 'audit_logged', 'error', 'success', 'username', 'version'],
+        ];
+        if (!in_array($keys, $allowedKeySets, true)
+            || !in_array($decoded['error'] ?? null, [
+                'invalid_request', 'not_authorized', 'operation_failed', 'account_unavailable', 'rate_limited',
+            ], true)) {
+            return null;
+        }
+        if (array_key_exists('action', $decoded) && ($decoded['action'] !== 'migration.preflight'
+            || ($decoded['username'] ?? null) !== $username || !is_bool($decoded['audit_logged'] ?? null))) {
+            return null;
+        }
+        return [
+            'success' => false,
+            'error' => $decoded['error'],
+            'version' => 1,
+            ...(isset($decoded['action']) ? [
+                'action' => 'migration.preflight',
+                'username' => $username,
+                'audit_logged' => $decoded['audit_logged'],
+            ] : []),
+        ];
+    }
+
     /** @return array{success:bool,version:int,action:string,username:string,audit_logged?:bool,backup?:array{id:string,created_at:int,size_bytes:int},backup_id?:string,safety_backup_id?:string,state?:string,error?:string}|null */
     public function backupFleetAccount(string $username, string $action, ?string $backupId = null): ?array
     {

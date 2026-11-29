@@ -46,6 +46,12 @@ $assert(str_contains($whm, "'slowlog' => ['label' => 'SLOWLOG GET'")
     'render the bounded slow-log view and explain its metadata-only privacy boundary');
 $assert(str_contains($whm, "'security.report'") && str_contains($whm, 'WhmSecurityReport::consumeRateLimit'),
     'guard report generation behind the root WHM POST path and persistent throttle');
+$assert(str_contains($whm, "'fleet.migration.preflight'")
+    && str_contains($whm, 'requestFleetMigrationPreflight($username)')
+    && str_contains($whm, 'Check migration eligibility')
+    && str_contains($whm, 'Eligible at check time')
+    && str_contains($whm, 'does not pause application writers, create a snapshot, verify available snapshot space, or guarantee rollback'),
+    'show read-only migration readiness with explicit check-time advisory limits');
 $assert(str_contains($whm, '$fleetAuthRotationRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whm, "&& (\$_POST['orm_action'] ?? null) === 'fleet.auth.rotate'")
     && str_contains($whm, 'rotateFleetAuth($username)'),

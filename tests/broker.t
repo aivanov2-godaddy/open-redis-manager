@@ -1131,6 +1131,10 @@ make_path($migration_etc, $migration_data);
 chmod(0755, $migration_etc, $migration_data) or die "chmod migration roots: $!";
 my $migration_unit_state = 'inactive';
 my $migration_source_version = '7.4.0';
+my $migration_target_version = 'Valkey server v=7.2.5';
+my $migration_valkey_binary_available = 1;
+my $migration_source_info_available = 1;
+my $migration_keyspace_available = 1;
 my $fail_target_rdb_check = 0;
 my $fail_valkey_ping_once = 0;
 my $fail_valkey_start_once = 0;
@@ -1139,6 +1143,10 @@ my $fail_unpause_once = 0;
 my $throw_migration_stop = 0;
 my $throw_migration_stop_after_transition = 0;
 my @migration_control_commands;
+my @migration_cli_calls;
+my @migration_systemctl_commands;
+my $migration_backup_calls = 0;
+my $migration_rdb_check_calls = 0;
 my $migration_manager = Orm::Broker::InstanceManager->new(
     etc_root => $migration_etc,
     data_root => $migration_data,
@@ -1149,10 +1157,11 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
     expected_owner_uid => $<,
     restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
-    binary_probe => sub { return 1; },
-    backend_version_probe => sub { return 'Valkey server v=7.2.5'; },
+    binary_probe => sub { return $_[0] ne 'valkey' || $migration_valkey_binary_available; },
+    backend_version_probe => sub { return $migration_target_version; },
     redis_cli_call => sub {
         my ($backend, $socket, @arguments) = @_;
+        push @migration_cli_calls, [$backend, [@arguments]];
         push @migration_control_commands, join(' ', @arguments)
             if $backend eq 'redis' && $arguments[0] eq 'CLIENT';
         if ($backend eq 'redis' && $arguments[0] eq 'CLIENT' && $arguments[1] eq 'PAUSE'
@@ -1165,7 +1174,9 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
             $fail_unpause_once = 0;
             return "ERROR\n";
         }
+        return undef if !$migration_source_info_available && $arguments[0] eq 'INFO' && $arguments[1] eq 'server';
         return "redis_version:$migration_source_version\r\n" if $backend eq 'redis' && $arguments[0] eq 'INFO' && $arguments[1] eq 'server';
+        return undef if !$migration_keyspace_available && $arguments[0] eq 'INFO' && $arguments[1] eq 'keyspace';
         return "# Keyspace\r\ndb0:keys=2,expires=1,avg_ttl=10\r\n" if $arguments[0] eq 'INFO' && $arguments[1] eq 'keyspace';
         return "PONG\n" if $arguments[0] eq 'PING' && $backend eq 'redis';
         if ($arguments[0] eq 'PING' && $backend eq 'valkey' && $fail_valkey_ping_once) {
@@ -1177,6 +1188,7 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
         return undef;
     },
     backup_create => sub {
+        $migration_backup_calls++;
         my ($backend, $socket, $path) = @_;
         open(my $snapshot, '>', $path) or return 0;
         binmode($snapshot);
@@ -1184,6 +1196,7 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
         return close($snapshot) ? 1 : 0;
     },
     rdb_check => sub {
+        $migration_rdb_check_calls++;
         my ($backend, $path) = @_;
         return 0 if $backend eq 'valkey' && $fail_target_rdb_check;
         open(my $snapshot, '<', $path) or return 0;
@@ -1194,6 +1207,7 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
     },
     systemctl_call => sub {
         my (@args) = @_;
+        push @migration_systemctl_commands, [@args];
         return ($migration_unit_state eq 'active', $migration_unit_state) if $args[0] eq 'is-active';
         if ($args[0] eq 'start') {
             if ($fail_valkey_start_once) {
@@ -1241,6 +1255,70 @@ print {$legacy_manifest_write} JSON::PP->new->canonical(1)->encode($legacy_manif
 close($legacy_manifest_write) or die "close legacy migration manifest fixture: $!";
 chmod(0640, $migration_manifest_path) or die "chmod legacy migration manifest fixture: $!";
 chown($<, $migration_account->{gid}, $migration_manifest_path) or die "chown legacy migration manifest fixture: $!";
+my $migration_preflight_manifest_before;
+{
+    local $/;
+    open(my $preflight_manifest_handle, '<', $migration_manifest_path) or die "read migration preflight manifest: $!";
+    $migration_preflight_manifest_before = <$preflight_manifest_handle>;
+    close($preflight_manifest_handle) or die "close migration preflight manifest: $!";
+}
+my ($preflight_cli_before, $preflight_systemctl_before) = (scalar @migration_cli_calls, scalar @migration_systemctl_commands);
+my ($preflight_backup_before, $preflight_rdb_before) = ($migration_backup_calls, $migration_rdb_check_calls);
+my $unsupported_preflight = $migration_manager->migration_preflight($migration_account);
+ok($unsupported_preflight->{readiness} eq 'blocked'
+    && $unsupported_preflight->{reason} eq 'source_version_unsupported'
+    && $unsupported_preflight->{source_version} eq '7.4.0',
+    'report a blocked preflight when the Redis source version is outside migration support');
+ok($migration_unit_state eq 'active' && $migration_manager->backend($migration_account) eq 'redis'
+    && !-e "$migration_data/ormmig/backups" && $migration_backup_calls == $preflight_backup_before
+    && $migration_rdb_check_calls == $preflight_rdb_before,
+    'keep the running Redis instance and backup/RDB state untouched during a blocked preflight');
+is(scalar(grep { $_->[1]->[0] eq 'CLIENT' } @migration_cli_calls[$preflight_cli_before .. $#migration_cli_calls]), 0,
+    'do not send CLIENT pause or unpause commands during migration preflight');
+is_deeply([map { $_->[0] } @migration_systemctl_commands[$preflight_systemctl_before .. $#migration_systemctl_commands]], ['is-active'],
+    'limit the migration preflight service check to a read-only active-state query');
+my $migration_preflight_manifest_after;
+{
+    local $/;
+    open(my $preflight_manifest_handle, '<', $migration_manifest_path) or die "recheck migration preflight manifest: $!";
+    $migration_preflight_manifest_after = <$preflight_manifest_handle>;
+    close($preflight_manifest_handle) or die "close rechecked migration preflight manifest: $!";
+}
+is($migration_preflight_manifest_after, $migration_preflight_manifest_before,
+    'preserve the manifest bytes during migration preflight');
+$migration_source_version = '7.2.5';
+my $eligible_preflight = $migration_manager->migration_preflight($migration_account);
+ok($eligible_preflight->{readiness} eq 'ready' && $eligible_preflight->{reason} eq 'checks_passed'
+    && $eligible_preflight->{source_version} eq '7.2.5' && $eligible_preflight->{target_version} eq '7.2.5',
+    'report eligible only after fixed source, target, service, and keyspace checks pass');
+my $preflight_client_pause_commands = scalar grep { $_->[1]->[0] eq 'CLIENT' }
+    @migration_cli_calls[$preflight_cli_before .. $#migration_cli_calls];
+ok($migration_unit_state eq 'active' && $migration_manager->backend($migration_account) eq 'redis'
+    && !-e "$migration_data/ormmig/backups" && $migration_backup_calls == $preflight_backup_before
+    && $migration_rdb_check_calls == $preflight_rdb_before
+    && $preflight_client_pause_commands == 0,
+    'keep Redis, service, and snapshot state untouched when the preflight reports eligibility');
+$migration_target_version = 'Valkey server v=7.1.9';
+is($migration_manager->migration_preflight($migration_account)->{reason}, 'target_version_unsupported',
+    'block the preflight when installed Valkey is below the supported minimum');
+$migration_target_version = 'Valkey server v=7.2.5';
+$migration_valkey_binary_available = 0;
+is($migration_manager->migration_preflight($migration_account)->{reason}, 'target_unavailable',
+    'block the preflight when Valkey is not installed');
+$migration_valkey_binary_available = 1;
+$migration_unit_state = 'inactive';
+is($migration_manager->migration_preflight($migration_account)->{reason}, 'service_not_running',
+    'block migration preflight while the Redis service is not active');
+$migration_unit_state = 'active';
+$migration_source_info_available = 0;
+is($migration_manager->migration_preflight($migration_account)->{readiness}, 'unknown',
+    'keep source version probe failures unknown instead of treating them as a supported version');
+$migration_source_info_available = 1;
+$migration_keyspace_available = 0;
+is($migration_manager->migration_preflight($migration_account)->{reason}, 'keyspace_unavailable',
+    'keep keyspace probe failures unknown and block migration eligibility');
+$migration_keyspace_available = 1;
+$migration_source_version = '7.4.0';
 is($run_migration->()->{error}, 'migration_unsupported',
     'reject Redis 7.4 before pausing or modifying the instance');
 is($migration_unit_state, 'active', 'keep Redis running when the source version is unsupported');
@@ -2133,6 +2211,13 @@ ok(Orm::Broker::Server::_rate_allowed(\%fleet_migration_rates, 0, 101, 1, 1, 60,
     'rate-limit long migrations per account rather than blocking other accounts');
 ok(!Orm::Broker::Server::_rate_allowed(\%fleet_migration_rates, 0, 101, 1, 1, 60, 'fleet.migrate:acct01'),
     'rate-limit repeated migration attempts for the same account');
+my %fleet_migration_preflight_rates;
+ok(Orm::Broker::Server::_rate_allowed(\%fleet_migration_preflight_rates, 0, 100, 1, 1, 5, 'fleet.migration.preflight:acct01'),
+    'allow one migration eligibility check in its per-account read bucket');
+ok(Orm::Broker::Server::_rate_allowed(\%fleet_migration_preflight_rates, 0, 100, 1, 1, 5, 'fleet.migration.preflight:acct02'),
+    'keep migration eligibility rate limits isolated between accounts');
+ok(!Orm::Broker::Server::_rate_allowed(\%fleet_migration_preflight_rates, 0, 101, 1, 1, 5, 'fleet.migration.preflight:acct01'),
+    'rate-limit repeated migration eligibility checks for one account');
 my %fleet_auth_rates;
 ok(Orm::Broker::Server::_rate_allowed(\%fleet_auth_rates, 0, 100, 1, 1, 60, 'fleet.auth.rotate:acct01'),
     'allow the first per-account AUTH rotation within its cooldown');

@@ -20,7 +20,7 @@ final class WhmAuditLog
         'Redis keys, values, passwords, raw log messages, command output, and host paths are not exported.',
     ];
     private const ACTIONS = [
-        'start', 'stop', 'restart', 'backup.create', 'backup.restore', 'migration.to-valkey',
+        'start', 'stop', 'restart', 'backup.create', 'backup.restore', 'migration.to-valkey', 'migration.preflight',
         'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'auto_provision',
         'diagnostics.read', 'diagnostics.ping', 'diagnostics.info_server', 'diagnostics.info_memory',
         'diagnostics.info_clients', 'diagnostics.info_stats', 'diagnostics.info_commandstats', 'diagnostics.slowlog', 'diagnostics.dbsize',

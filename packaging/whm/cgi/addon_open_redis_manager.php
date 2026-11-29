@@ -318,6 +318,30 @@ $fleetBackupMessage = null;
 $fleetBatchResult = null;
 $fleetBatchMessage = null;
 $fleetMigrationMessage = null;
+$fleetMigrationPreflightResult = null;
+$fleetMigrationPreflightMessage = null;
+$fleetMigrationPreflightRequest = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.migration.preflight';
+if ($fleetMigrationPreflightRequest) {
+    $username = $_POST['username'] ?? null;
+    $result = is_string($username) ? $fleetClient->requestFleetMigrationPreflight($username) : null;
+    if ($result === null) {
+        $fleetMigrationPreflightMessage = ['type' => 'error', 'text' => 'Migration eligibility could not be verified. Refresh and try again.'];
+    } elseif ($result['success']) {
+        $fleetMigrationPreflightResult = $result;
+        $fleetMigrationPreflightMessage = [
+            'type' => $result['readiness'] === 'ready' ? 'success' : 'status',
+            'text' => 'Read-only migration eligibility check completed for ' . $result['username'] . '.',
+        ];
+    } else {
+        $fleetMigrationPreflightMessage = [
+            'type' => 'error',
+            'text' => ($result['error'] === 'rate_limited'
+                ? 'Wait a few seconds before checking this account again.'
+                : 'Migration eligibility could not be verified. Refresh and try again.'),
+        ];
+    }
+}
 $controlRequest = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.control';
 if ($controlRequest) {
@@ -994,6 +1018,9 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($fleetMigrationMessage !== null): ?>
         <p role="<?= $fleetMigrationMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetMigrationMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
+      <?php if ($fleetMigrationPreflightMessage !== null): ?>
+        <p role="<?= $fleetMigrationPreflightMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetMigrationPreflightMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
       <?php if ($fleetAuthRotationMessage !== null): ?>
         <p role="<?= $fleetAuthRotationMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetAuthRotationMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
         <?php if ($fleetAuthRotationResult !== null): ?>
@@ -1241,6 +1268,34 @@ WHM::header('Open Redis Manager', 0, 0);
                 </td>
                 <td>
                   <?php if ($entry['backend'] === 'redis'): ?>
+                    <?php if ($fleetMigrationPreflightResult !== null && $fleetMigrationPreflightResult['username'] === $entry['username']): ?>
+                      <?php
+                        $preflightReasons = [
+                            'checks_passed' => 'The service is running, the source Redis version and installed Valkey version are supported, and the Redis keyspace response is valid.',
+                            'not_configured' => 'No verified ORM-managed instance is configured for this account.',
+                            'source_backend_unsupported' => 'The configured instance does not use Redis.',
+                            'target_unavailable' => 'The Valkey server binary is not available.',
+                            'service_not_running' => 'The Redis service is not active.',
+                            'source_state_unavailable' => 'The source Redis version could not be verified.',
+                            'source_version_unsupported' => 'The Redis source version is outside the supported migration range.',
+                            'target_version_unavailable' => 'The installed Valkey version could not be verified.',
+                            'target_version_unsupported' => 'The installed Valkey version is below the supported minimum.',
+                            'keyspace_unavailable' => 'The Redis keyspace response could not be verified.',
+                        ];
+                        $preflightReady = $fleetMigrationPreflightResult['readiness'] === 'ready';
+                      ?>
+                      <section class="orm-migration-preflight" aria-label="Migration eligibility result">
+                        <strong><?= $preflightReady ? 'Eligible at check time' : ($fleetMigrationPreflightResult['readiness'] === 'blocked' ? 'Not eligible now' : 'Eligibility unknown') ?></strong>
+                        <p><?= htmlspecialchars($preflightReasons[$fleetMigrationPreflightResult['reason']] ?? 'The required state could not be verified.', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                        <?php if ($fleetMigrationPreflightResult['source_version'] !== null): ?><p>Redis <?= htmlspecialchars($fleetMigrationPreflightResult['source_version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if ($fleetMigrationPreflightResult['target_version'] !== null): ?> → Valkey <?= htmlspecialchars($fleetMigrationPreflightResult['target_version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php endif; ?></p><?php endif; ?>
+                      </section>
+                    <?php endif; ?>
+                    <form method="post" class="orm-fleet-actions">
+                      <input type="hidden" name="orm_action" value="fleet.migration.preflight">
+                      <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <button type="submit">Check migration eligibility</button>
+                    </form>
+                    <p>This read-only check does not pause application writers, create a snapshot, verify available snapshot space, or guarantee rollback. Eligibility can change; the migration rechecks its safety conditions and still requires application writers to be stopped or paused.</p>
                     <form method="post" class="orm-fleet-actions">
                       <input type="hidden" name="orm_action" value="fleet.migrate">
                       <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
@@ -1718,7 +1773,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','migration.preflight','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>

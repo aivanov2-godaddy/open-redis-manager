@@ -544,6 +544,66 @@ sub migrate {
     return _fleet_failure($error, $username, $action, $audited, $safety_id);
 }
 
+sub migration_preflight {
+    my ($self, $username) = @_;
+    my $action = 'migration.preflight';
+    return _fleet_failure('invalid_request', $username, $action, 0)
+        if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    if (ref($account) ne 'HASH' || ($account->{name} // '') ne $username) {
+        my $audited = _audit_event($self, 0, $username, $action, 'account_unavailable', 'unavailable');
+        return _fleet_failure('account_unavailable', $username, $action, $audited);
+    }
+
+    my $result = eval { $self->{instance_manager}->migration_preflight($account) }
+        if defined($self->{instance_manager}) && eval { $self->{instance_manager}->can('migration_preflight') };
+    my %readiness_values = map { $_ => 1 } qw(ready blocked unknown);
+    my %reason_values = map { $_ => 1 } qw(
+        checks_passed not_configured source_backend_unsupported target_unavailable service_not_running
+        source_state_unavailable source_version_unsupported target_version_unavailable
+        target_version_unsupported keyspace_unavailable
+    );
+    if (ref($result) ne 'HASH' || !defined($result->{readiness}) || ref($result->{readiness})
+        || !defined($result->{reason}) || ref($result->{reason})
+        || !$readiness_values{$result->{readiness}} || !$reason_values{$result->{reason}}) {
+        my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
+        return _fleet_failure('operation_failed', $username, $action, $audited);
+    }
+
+    my %response = (
+        action => $action,
+        audit_logged => JSON::PP::false,
+        readiness => $result->{readiness},
+        reason => $result->{reason},
+        source_version => undef,
+        target_version => undef,
+        success => JSON::PP::true,
+        username => $username,
+        version => 1,
+    );
+    for my $field (qw(source_version target_version)) {
+        next if !defined($result->{$field});
+        if (ref($result->{$field}) || $result->{$field} !~ /\A[0-9]+\.[0-9]+\.[0-9]+\z/) {
+            my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
+            return _fleet_failure('operation_failed', $username, $action, $audited);
+        }
+        $response{$field} = $result->{$field};
+    }
+    if ($response{readiness} eq 'ready'
+        && ($response{reason} ne 'checks_passed' || !defined($response{source_version})
+            || !defined($response{target_version}))) {
+        my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
+        return _fleet_failure('operation_failed', $username, $action, $audited);
+    }
+
+    my $outcome = $response{readiness} eq 'ready' ? 'success' : $response{reason};
+    my $audited = _audit_event($self, 0, $username, $action, $outcome,
+        $response{readiness} eq 'ready' ? 'running' : 'unavailable');
+    $response{audit_logged} = $audited ? JSON::PP::true : JSON::PP::false;
+    return \%response;
+}
+
 sub page {
     my ($self, $offset) = @_;
     return _failure('invalid_request') if !defined($offset) || ref($offset)
@@ -822,7 +882,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|migration\.to-valkey|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 
@@ -831,7 +891,7 @@ sub audit_rate_limited {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'recovery.scan' if !defined($action) || ref($action)
-        || $action !~ /\A(?:auth\.rotate|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:auth\.rotate|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'rate_limited', 'unavailable');
 }
 
