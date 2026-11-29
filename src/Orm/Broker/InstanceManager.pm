@@ -2,6 +2,8 @@ package Orm::Broker::InstanceManager;
 use strict;
 use warnings;
 use Errno qw(ENOENT);
+use Cwd qw(realpath);
+use File::Basename qw(dirname);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW :mode :flock);
 use File::Spec;
 use IO::Socket::UNIX;
@@ -2564,12 +2566,8 @@ sub _run_rdb_check {
     return undef if !defined($backend) || !exists($self->{rdb_check_paths}->{$backend});
     my $checker;
     for my $candidate (@{$self->{rdb_check_paths}->{$backend}}) {
-        next if !defined($candidate)
-            || $candidate !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-check-rdb\z};
-        my @stat = lstat($candidate);
-        next if !@stat || !S_ISREG($stat[2]) || $stat[4] != 0 || ($stat[2] & 0022) != 0 || !-x $candidate;
-        $checker = $candidate;
-        last;
+        $checker = _trusted_rdb_checker($candidate);
+        last if defined($checker);
     }
     return undef if !defined($checker);
     my $pid = fork();
@@ -2603,6 +2601,64 @@ sub _run_rdb_check {
         }
         select(undef, undef, undef, 0.05);
     }
+}
+
+sub _trusted_rdb_checker {
+    my ($candidate) = @_;
+    return undef if !defined($candidate)
+        || $candidate !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-check-rdb\z};
+    my @entry = lstat($candidate);
+    return undef if !@entry || $entry[4] != 0;
+    my $entry_type = $entry[2] & S_IFMT;
+    return undef if $entry_type != S_IFREG && $entry_type != S_IFLNK;
+    my $resolved = $entry_type == S_IFLNK ? realpath($candidate) : $candidate;
+    return undef if !defined($resolved);
+    my @target;
+    if ($entry_type == S_IFLNK) {
+        @target = stat($candidate);
+    } else {
+        @target = @entry;
+    }
+    return undef if !@target;
+    my $directories_safe = _trusted_system_directories($candidate)
+        && _trusted_system_directories($resolved);
+    return undef if !_rdb_checker_candidate_is_trusted(
+        $candidate, $entry[2], $entry[4], $target[2], $target[4], $resolved,
+        $directories_safe, -x $candidate ? 1 : 0,
+    );
+    return $candidate;
+}
+
+sub _trusted_system_directories {
+    my ($path) = @_;
+    return 0 if !defined($path) || $path !~ m{\A/};
+    my $directory = dirname($path);
+    while (1) {
+        my @stat = lstat($directory);
+        return 0 if !@stat || !S_ISDIR($stat[2]) || $stat[4] != 0 || ($stat[2] & 0022) != 0;
+        last if $directory eq '/';
+        my $parent = dirname($directory);
+        return 0 if $parent eq $directory;
+        $directory = $parent;
+    }
+    return 1;
+}
+
+sub _rdb_checker_candidate_is_trusted {
+    my ($candidate, $entry_mode, $entry_uid, $target_mode, $target_uid, $resolved,
+        $directories_safe, $executable) = @_;
+    return 0 if !defined($candidate) || !defined($entry_mode) || !defined($entry_uid)
+        || !defined($target_mode) || !defined($target_uid) || !defined($resolved)
+        || !$directories_safe || !$executable || $entry_uid != 0 || $target_uid != 0
+        || !S_ISREG($target_mode) || ($target_mode & 0022) != 0;
+    my ($backend) = $candidate =~ m{\A/usr/(?:local/)?(?:s?bin)/(redis|valkey)-check-rdb\z};
+    return 0 if !defined($backend);
+    my $entry_type = $entry_mode & S_IFMT;
+    if ($entry_type == S_IFREG) {
+        return $resolved eq $candidate ? 1 : 0;
+    }
+    return 0 if $entry_type != S_IFLNK;
+    return $resolved =~ m{\A/usr/(?:local/)?(?:s?bin)/\Q$backend\E-server\z} ? 1 : 0;
 }
 
 sub _restore_target_safe {

@@ -451,6 +451,31 @@ my @auth_audit;
 my @account_operation_audit;
 my @rdb_check_calls;
 my $fail_config_get;
+my $safe_checker_mode = S_IFREG | 0755;
+ok(Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 0, $safe_checker_mode, 0,
+    '/usr/bin/valkey-server', 1, 1),
+    'allow a root-owned Valkey checker symlink to its protected server binary');
+ok(Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/local/bin/redis-check-rdb', $safe_checker_mode, 0, $safe_checker_mode, 0,
+    '/usr/local/bin/redis-check-rdb', 1, 1),
+    'allow a protected regular Redis checker binary');
+ok(!Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 0, $safe_checker_mode, 0,
+    '/tmp/untrusted-checker', 1, 1),
+    'reject checker symlinks outside the matching server binary path');
+ok(!Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 0, S_IFREG | 0777, 0,
+    '/usr/bin/valkey-server', 1, 1),
+    'reject group- or world-writable checker targets');
+ok(!Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 1000, $safe_checker_mode, 0,
+    '/usr/bin/valkey-server', 1, 1),
+    'reject checker symlinks not owned by root');
+ok(!Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
+    '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 0, $safe_checker_mode, 0,
+    '/usr/bin/valkey-server', 0, 1),
+    'reject checker symlinks within writable or untrusted system directories');
 my %runtime_settings = (memory_mib => 64, maxmemory_policy => 'allkeys-lru', maxclients => 100, timeout => 0);
 my $manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances,
