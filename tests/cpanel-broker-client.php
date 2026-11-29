@@ -905,6 +905,47 @@ $assert(($authExtendedSummaryResult['metrics']['auth_rate_accounts'] ?? null) ==
     && $authExtendedSummaryResult['metrics']['max_auth_failures_per_window'] === 3
     && $authExtendedSummaryResult['partial'] === true,
     'Parse bounded optional authentication-failure evidence while preserving rate-only and legacy broker schemas.');
+$backendSummaryPayload = $authExtendedSummaryPayload;
+$backendSummaryPayload['backend_metrics'] = [
+    'redis' => [
+        'auth_failure_accounts' => 1, 'auth_rate_accounts' => 1, 'auth_rate_missing_accounts' => 0,
+        'auth_rate_window_earliest_start_at' => 1794756400, 'auth_rate_window_latest_end_at' => 1794760000,
+        'auth_rate_window_max_seconds' => 3600, 'auth_rate_window_min_seconds' => 3600,
+        'eviction_activity_accounts' => 1, 'max_auth_failures_per_window' => 3,
+        'max_evictions_per_window' => 2, 'max_operations_per_second' => 5,
+        'rate_accounts' => 1, 'rate_missing_accounts' => 0,
+        'rate_window_earliest_start_at' => 1794756400, 'rate_window_latest_end_at' => 1794760000,
+        'rate_window_max_seconds' => 3600, 'rate_window_min_seconds' => 3600,
+    ],
+    'valkey' => [
+        'auth_failure_accounts' => 0, 'auth_rate_accounts' => 0, 'auth_rate_missing_accounts' => 1,
+        'auth_rate_window_earliest_start_at' => 0, 'auth_rate_window_latest_end_at' => 0,
+        'auth_rate_window_max_seconds' => 0, 'auth_rate_window_min_seconds' => 0,
+        'eviction_activity_accounts' => 0, 'max_auth_failures_per_window' => 0,
+        'max_evictions_per_window' => 0, 'max_operations_per_second' => 0,
+        'rate_accounts' => 0, 'rate_missing_accounts' => 1,
+        'rate_window_earliest_start_at' => 0, 'rate_window_latest_end_at' => 0,
+        'rate_window_max_seconds' => 0, 'rate_window_min_seconds' => 0,
+    ],
+];
+$backendSummaryClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($backendSummaryPayload, JSON_THROW_ON_ERROR) . "\n");
+$backendSummaryResult = $backendSummaryClient->requestFleetSummary();
+$assert(($backendSummaryResult['backend_metrics']['redis']['max_operations_per_second'] ?? null) === 5
+    && ($backendSummaryResult['backend_metrics']['valkey']['rate_missing_accounts'] ?? null) === 1,
+    'Accept bounded identifier-free Redis and Valkey counter buckets with separate incomplete coverage.');
+$inconsistentBackendPayload = $backendSummaryPayload;
+$inconsistentBackendPayload['backend_metrics']['valkey']['rate_accounts'] = 1;
+$inconsistentBackendClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($inconsistentBackendPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert($inconsistentBackendClient->requestFleetSummary() === null,
+    'Reject backend buckets whose measured and missing counts exceed that backend’s verified account count.');
+$identifiedBackendPayload = $backendSummaryPayload;
+$identifiedBackendPayload['backend_metrics']['redis']['username'] = 'private-account';
+$identifiedBackendClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($identifiedBackendPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert($identifiedBackendClient->requestFleetSummary() === null,
+    'Reject backend metric buckets that include account identity fields.');
 $invalidAuthSummaryPayload = $authExtendedSummaryPayload;
 $invalidAuthSummaryPayload['metrics']['auth_rate_accounts'] = 2;
 $invalidAuthSummary = new BrokerClient(static fn (string $request): string =>

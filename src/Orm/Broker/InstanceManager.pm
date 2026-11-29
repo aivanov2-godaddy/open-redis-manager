@@ -240,6 +240,16 @@ sub fleet_summary {
     my %seen;
     my @managed;
     my %backendCounts = (redis => 0, valkey => 0);
+    my %backendMetrics = map { $_ => {
+        rate_accounts => 0, rate_missing_accounts => 0, eviction_activity_accounts => 0,
+        max_evictions_per_window => 0, max_operations_per_second => 0,
+        rate_window_min_seconds => 0, rate_window_max_seconds => 0,
+        rate_window_earliest_start_at => 0, rate_window_latest_end_at => 0,
+        auth_rate_accounts => 0, auth_rate_missing_accounts => 0, auth_failure_accounts => 0,
+        max_auth_failures_per_window => 0, auth_rate_window_min_seconds => 0,
+        auth_rate_window_max_seconds => 0, auth_rate_window_earliest_start_at => 0,
+        auth_rate_window_latest_end_at => 0,
+    } } qw(redis valkey);
     my $unconfigured = 0;
     my $unverified = 0;
     for my $account (@{$accounts}) {
@@ -282,6 +292,7 @@ sub fleet_summary {
     my $now = time;
     for my $item (@managed) {
         my $account = $item->{account};
+        my $backendMetrics = $backendMetrics{$item->{manifest}->{backend}};
         my $raw = ref($rawStates) eq 'HASH' ? $rawStates->{$account->{name}} : undef;
         my $state = defined($raw) ? _normalize_fleet_state($raw) : 'unavailable';
         ++$stateUnavailable if $state eq 'unavailable';
@@ -292,43 +303,47 @@ sub fleet_summary {
             && defined($securitySample->{window_seconds})
             && $securitySample->{sampled_at} <= $now
             && $securitySample->{sampled_at} >= $now - $MAX_SECURITY_METRICS_AGE_SECONDS) {
-            ++$metrics{rate_accounts};
-            ++$metrics{eviction_activity_accounts} if $securitySample->{evicted_keys_delta} > 0;
-            $metrics{max_evictions_per_window} = $securitySample->{evicted_keys_delta}
-                if $securitySample->{evicted_keys_delta} > $metrics{max_evictions_per_window};
             my $operationsPerSecond = int($securitySample->{total_commands_processed_delta}
                 / $securitySample->{window_seconds});
-            $metrics{max_operations_per_second} = $operationsPerSecond
-                if $operationsPerSecond > $metrics{max_operations_per_second};
-            $metrics{rate_window_min_seconds} = $securitySample->{window_seconds}
-                if !$metrics{rate_window_min_seconds}
-                    || $securitySample->{window_seconds} < $metrics{rate_window_min_seconds};
-            $metrics{rate_window_max_seconds} = $securitySample->{window_seconds}
-                if $securitySample->{window_seconds} > $metrics{rate_window_max_seconds};
-            $metrics{rate_window_earliest_start_at} = $securitySample->{window_start_at}
-                if !$metrics{rate_window_earliest_start_at}
-                    || $securitySample->{window_start_at} < $metrics{rate_window_earliest_start_at};
-            $metrics{rate_window_latest_end_at} = $securitySample->{sampled_at}
-                if $securitySample->{sampled_at} > $metrics{rate_window_latest_end_at};
+            for my $target (\%metrics, $backendMetrics) {
+                ++$target->{rate_accounts};
+                ++$target->{eviction_activity_accounts} if $securitySample->{evicted_keys_delta} > 0;
+                $target->{max_evictions_per_window} = $securitySample->{evicted_keys_delta}
+                    if $securitySample->{evicted_keys_delta} > $target->{max_evictions_per_window};
+                $target->{max_operations_per_second} = $operationsPerSecond
+                    if $operationsPerSecond > $target->{max_operations_per_second};
+                $target->{rate_window_min_seconds} = $securitySample->{window_seconds}
+                    if !$target->{rate_window_min_seconds}
+                        || $securitySample->{window_seconds} < $target->{rate_window_min_seconds};
+                $target->{rate_window_max_seconds} = $securitySample->{window_seconds}
+                    if $securitySample->{window_seconds} > $target->{rate_window_max_seconds};
+                $target->{rate_window_earliest_start_at} = $securitySample->{window_start_at}
+                    if !$target->{rate_window_earliest_start_at}
+                        || $securitySample->{window_start_at} < $target->{rate_window_earliest_start_at};
+                $target->{rate_window_latest_end_at} = $securitySample->{sampled_at}
+                    if $securitySample->{sampled_at} > $target->{rate_window_latest_end_at};
+            }
         }
         if (ref($securitySample) eq 'HASH' && $securitySample->{auth_available} == 1
             && defined($securitySample->{auth_window_seconds})
             && $securitySample->{sampled_at} <= $now
             && $securitySample->{sampled_at} >= $now - $MAX_SECURITY_METRICS_AGE_SECONDS) {
-            ++$metrics{auth_rate_accounts};
-            ++$metrics{auth_failure_accounts} if $securitySample->{auth_failures_delta} > 0;
-            $metrics{max_auth_failures_per_window} = $securitySample->{auth_failures_delta}
-                if $securitySample->{auth_failures_delta} > $metrics{max_auth_failures_per_window};
-            $metrics{auth_rate_window_min_seconds} = $securitySample->{auth_window_seconds}
-                if !$metrics{auth_rate_window_min_seconds}
-                    || $securitySample->{auth_window_seconds} < $metrics{auth_rate_window_min_seconds};
-            $metrics{auth_rate_window_max_seconds} = $securitySample->{auth_window_seconds}
-                if $securitySample->{auth_window_seconds} > $metrics{auth_rate_window_max_seconds};
-            $metrics{auth_rate_window_earliest_start_at} = $securitySample->{auth_window_start_at}
-                if !$metrics{auth_rate_window_earliest_start_at}
-                    || $securitySample->{auth_window_start_at} < $metrics{auth_rate_window_earliest_start_at};
-            $metrics{auth_rate_window_latest_end_at} = $securitySample->{sampled_at}
-                if $securitySample->{sampled_at} > $metrics{auth_rate_window_latest_end_at};
+            for my $target (\%metrics, $backendMetrics) {
+                ++$target->{auth_rate_accounts};
+                ++$target->{auth_failure_accounts} if $securitySample->{auth_failures_delta} > 0;
+                $target->{max_auth_failures_per_window} = $securitySample->{auth_failures_delta}
+                    if $securitySample->{auth_failures_delta} > $target->{max_auth_failures_per_window};
+                $target->{auth_rate_window_min_seconds} = $securitySample->{auth_window_seconds}
+                    if !$target->{auth_rate_window_min_seconds}
+                        || $securitySample->{auth_window_seconds} < $target->{auth_rate_window_min_seconds};
+                $target->{auth_rate_window_max_seconds} = $securitySample->{auth_window_seconds}
+                    if $securitySample->{auth_window_seconds} > $target->{auth_rate_window_max_seconds};
+                $target->{auth_rate_window_earliest_start_at} = $securitySample->{auth_window_start_at}
+                    if !$target->{auth_rate_window_earliest_start_at}
+                        || $securitySample->{auth_window_start_at} < $target->{auth_rate_window_earliest_start_at};
+                $target->{auth_rate_window_latest_end_at} = $securitySample->{sampled_at}
+                    if $securitySample->{sampled_at} > $target->{auth_rate_window_latest_end_at};
+            }
         }
 
         my $sample = $self->_read_metrics_snapshot($account);
@@ -360,6 +375,12 @@ sub fleet_summary {
     }
     $metrics{rate_missing_accounts} = scalar(@managed) - $metrics{rate_accounts};
     $metrics{auth_rate_missing_accounts} = scalar(@managed) - $metrics{auth_rate_accounts};
+    for my $backend (qw(redis valkey)) {
+        $backendMetrics{$backend}->{rate_missing_accounts} = $backendCounts{$backend}
+            - $backendMetrics{$backend}->{rate_accounts};
+        $backendMetrics{$backend}->{auth_rate_missing_accounts} = $backendCounts{$backend}
+            - $backendMetrics{$backend}->{auth_rate_accounts};
+    }
     my $partial = $unverified > 0 || $stateUnavailable > 0
         || $metrics{stale_accounts} > 0 || $metrics{missing_accounts} > 0
         || $metrics{rate_missing_accounts} > 0 || $metrics{auth_rate_missing_accounts} > 0;
@@ -367,6 +388,7 @@ sub fleet_summary {
         account_count => scalar(@{$accounts}),
         managed_count => scalar(@managed),
         backend_counts => \%backendCounts,
+        backend_metrics => \%backendMetrics,
         unconfigured_count => $unconfigured,
         unverified_count => $unverified,
         state_counts => \%states,

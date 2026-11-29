@@ -4,6 +4,8 @@
 
 The WHM security and abuse review is an advisory report. Root can configure thresholds for measured evictions, average operations per second, and backend authentication-failure counter deltas. A threshold changes the finding severity to **warning** when the observed maximum is equal to or greater than the configured value.
 
+ORM-managed counter findings are split into Redis and Valkey aggregates based on each validated root-owned instance manifest. They contain counts and maximum counter deltas only; account names, socket paths, and endpoints are not sent to the report. A threshold is evaluated for one backend only when bounded samples cover every managed instance assigned to that backend. If any sample is missing or the backend bucket does not reconcile with the fleet summary, that backend finding is **unknown** and its threshold is not evaluated. Older brokers without this breakdown keep their fleet-wide findings and report backend attribution as unknown. Small backend cohorts can still make their aggregate values inferable to a WHM root user.
+
 All thresholds default to zero, which disables threshold classification. Thresholds are stored separately from provider capacity policy in a root-owned, mode-0600 policy file. They do not change Redis/Valkey configuration, account access, provider enforcement mode, or service state. ORM does not apply automated enforcement or remediation for these abuse signals.
 
 ## Evidence and interpretation
@@ -11,6 +13,8 @@ All thresholds default to zero, which disables threshold classification. Thresho
 - **Evictions:** the threshold is a counter delta per sampled interval. The interval is based on the actual compatible samples and can range from 1 second to 26 hours. Each report includes its observed interval bounds.
 - **Operations:** the threshold is the maximum observed average number of processed commands per second over the measured interval.
 - **Authentication failures:** the threshold is a counter delta per sampled interval when the backend exposes the optional authentication-failure INFO field. Unsupported fields, missing baselines, resets, and incomplete intervals stay unknown.
+
+The report includes a fleet-wide finding for compatibility and backend-specific findings for Redis and Valkey. EA Podman samples are reported separately and are never merged with ORM-managed account totals.
 
 ## EA Podman coverage
 

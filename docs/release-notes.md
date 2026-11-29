@@ -31,6 +31,7 @@ These notes distinguish repository implementation from deployment readiness. A f
 ## Implemented
 
 - WHM security reports now support separate root-owned, report-only thresholds for eviction deltas, average operations per second, and optional authentication-failure deltas. All thresholds default to disabled; a threshold only changes finding severity. Automated enforcement remains unimplemented. See the [threshold guide](guides/security-report-thresholds.md).
+- ORM-managed WHM security findings now attribute bounded eviction, operation-rate, and optional authentication-failure aggregates to Redis or Valkey using validated manifests. Backend thresholds are evaluated only with complete coverage for that backend; older broker schemas and incomplete buckets remain unknown. Account names and endpoints are not included. EA Podman evidence remains separate. See the [threshold guide](guides/security-report-thresholds.md).
 
 - cPanel setup preflight now reports whether PhpRedis is loaded in the PHP runtime serving the ORM page, with a version when available. It warns that domain PHP handlers may differ, suggests enabling the extension only for PHP applications that need it, and does not claim application connectivity. See [issue #203](https://github.com/aivanov2-godaddy/open-redis-manager/issues/203) and the refreshed [application preflight screenshot](../screenshots/cpanel-application-discovery.png).
 

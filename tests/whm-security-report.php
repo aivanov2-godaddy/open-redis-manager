@@ -20,6 +20,7 @@ $fleet = [
     'success' => true,
     'partial' => false,
     'managed_count' => 5,
+    'backend_counts' => ['redis' => 3, 'valkey' => 2],
     'metrics' => [
         'fresh_accounts' => 5,
         'high_memory_accounts' => 1,
@@ -43,6 +44,28 @@ $fleet = [
         'auth_rate_window_max_seconds' => 7200,
         'auth_rate_window_earliest_start_at' => $now - 7200,
         'auth_rate_window_latest_end_at' => $now - 60,
+    ],
+    'backend_metrics' => [
+        'redis' => [
+            'rate_accounts' => 3, 'rate_missing_accounts' => 0, 'eviction_activity_accounts' => 1,
+            'max_evictions_per_window' => 7, 'max_operations_per_second' => 120,
+            'rate_window_min_seconds' => 3600, 'rate_window_max_seconds' => 7200,
+            'rate_window_earliest_start_at' => $now - 7200, 'rate_window_latest_end_at' => $now - 60,
+            'auth_rate_accounts' => 3, 'auth_rate_missing_accounts' => 0, 'auth_failure_accounts' => 1,
+            'max_auth_failures_per_window' => 4, 'auth_rate_window_min_seconds' => 3600,
+            'auth_rate_window_max_seconds' => 7200, 'auth_rate_window_earliest_start_at' => $now - 7200,
+            'auth_rate_window_latest_end_at' => $now - 60,
+        ],
+        'valkey' => [
+            'rate_accounts' => 2, 'rate_missing_accounts' => 0, 'eviction_activity_accounts' => 1,
+            'max_evictions_per_window' => 2, 'max_operations_per_second' => 60,
+            'rate_window_min_seconds' => 3600, 'rate_window_max_seconds' => 7200,
+            'rate_window_earliest_start_at' => $now - 7200, 'rate_window_latest_end_at' => $now - 60,
+            'auth_rate_accounts' => 2, 'auth_rate_missing_accounts' => 0, 'auth_failure_accounts' => 1,
+            'max_auth_failures_per_window' => 3, 'auth_rate_window_min_seconds' => 3600,
+            'auth_rate_window_max_seconds' => 7200, 'auth_rate_window_earliest_start_at' => $now - 7200,
+            'auth_rate_window_latest_end_at' => $now - 60,
+        ],
     ],
 ];
 $fleet['podman_metrics'] = [
@@ -146,6 +169,13 @@ $assert(($byCategory['client_authentication_failures']['count'] ?? null) === 2
     && str_contains($byCategory['client_authentication_failures']['evidence'], '3600–7200 seconds')
     && str_contains($byCategory['client_authentication_failures']['recommendation'], 'no authentication-failure threshold'),
     'report anonymous supported authentication-failure counter evidence without identifying clients or alleging attacks');
+$assert(($byCategory['redis_operation_rate']['count'] ?? null) === 3
+    && ($byCategory['valkey_operation_rate']['count'] ?? null) === 2
+    && str_contains($byCategory['redis_operation_rate']['evidence'], 'maximum observed Redis average was 120')
+    && str_contains($byCategory['valkey_operation_rate']['evidence'], 'maximum observed Valkey average was 60')
+    && ($byCategory['managed_backend_coverage']['severity'] ?? null) === 'info'
+    && !str_contains(json_encode([$byCategory['redis_operation_rate'], $byCategory['valkey_operation_rate']], JSON_THROW_ON_ERROR), 'testacct'),
+    'report validated Redis and Valkey counter aggregates separately without account identifiers');
 $assert(($byCategory['auth_management_events']['count'] ?? null) === 4
     && str_contains($byCategory['auth_management_events']['evidence'], '1 unsuccessful')
     && str_contains($byCategory['auth_management_events']['evidence'], 'not Redis client login attempts'),
@@ -157,6 +187,40 @@ $assert($byCategory['auth_management_events']['window_start_utc'] === gmdate('Y-
 $encoded = json_encode($report, JSON_THROW_ON_ERROR);
 $assert(!str_contains($encoded, 'testacct') && !str_contains($encoded, 'report-secret-canary'),
     'omit account names and secret-like input from the report');
+$legacyBackendFleet = $fleet;
+unset($legacyBackendFleet['backend_metrics'], $legacyBackendFleet['backend_counts']);
+$legacyBackendReport = WhmSecurityReport::build($legacyBackendFleet, $audit, $now);
+$legacyBackendFindings = array_column($legacyBackendReport['findings'], null, 'category');
+$assert($legacyBackendReport['partial']
+    && ($legacyBackendFindings['managed_backend_attribution_unknown']['severity'] ?? null) === 'unknown'
+    && ($legacyBackendFindings['operation_rate']['count'] ?? null) === 5,
+    'preserve fleet-wide findings while older broker schemas leave backend attribution explicitly unknown');
+$invalidBackendFleet = $fleet;
+$invalidBackendFleet['backend_metrics']['valkey']['rate_accounts'] = 3;
+$invalidBackendReport = WhmSecurityReport::build($invalidBackendFleet, $audit, $now);
+$invalidBackendFindings = array_column($invalidBackendReport['findings'], null, 'category');
+$assert($invalidBackendReport['partial']
+    && ($invalidBackendFindings['managed_backend_attribution_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($invalidBackendFindings['valkey_operation_rate']),
+    'fail closed on backend counter coverage that does not reconcile with the verified backend count');
+$incompleteBackendFleet = $fleet;
+$incompleteBackendFleet['partial'] = true;
+$incompleteBackendFleet['metrics']['rate_accounts'] = 4;
+$incompleteBackendFleet['metrics']['rate_missing_accounts'] = 1;
+$incompleteBackendFleet['backend_metrics']['redis']['rate_accounts'] = 2;
+$incompleteBackendFleet['backend_metrics']['redis']['rate_missing_accounts'] = 1;
+$incompleteThresholdPolicy = WhmSecurityReportPolicyStore::defaults();
+$incompleteThresholdPolicy['thresholds'] = [
+    'evictions_per_window' => 1, 'operations_per_second' => 1, 'auth_failures_per_window' => 1,
+];
+$incompleteBackendReport = WhmSecurityReport::build($incompleteBackendFleet, $audit, $now, $incompleteThresholdPolicy);
+$incompleteBackendFindings = array_column($incompleteBackendReport['findings'], null, 'category');
+$assert($incompleteBackendReport['partial']
+    && ($incompleteBackendFindings['redis_operation_rate']['severity'] ?? null) === 'unknown'
+    && array_key_exists('redis_operation_rate', $incompleteBackendFindings)
+    && $incompleteBackendFindings['redis_operation_rate']['count'] === null
+    && str_contains($incompleteBackendFindings['redis_operation_rate']['evidence'] ?? '', 'threshold was not evaluated'),
+    'keep backend-specific thresholds unknown when any account in that backend lacks a bounded sample');
 $assert(isset($report['unmeasured']['credential_strength'])
     && !isset($report['unmeasured']['client_authentication_failures'])
     && !isset($report['unmeasured']['eviction_rate']) && !isset($report['unmeasured']['operation_rate']),
@@ -176,6 +240,9 @@ $assert($thresholdReport['mode'] === 'report-only'
     && $thresholdFindings['operation_rate']['severity'] === 'warning'
     && str_contains($thresholdFindings['operation_rate']['evidence'], 'Report-only threshold: 120')
     && $thresholdFindings['client_authentication_failures']['severity'] === 'warning'
+    && $thresholdFindings['redis_eviction_rate']['severity'] === 'warning'
+    && $thresholdFindings['redis_operation_rate']['severity'] === 'warning'
+    && $thresholdFindings['valkey_operation_rate']['severity'] === 'info'
     && $thresholdFindings['podman_counter_rates_unknown']['severity'] === 'unknown'
     && !str_contains($thresholdFindings['podman_counter_rates_unknown']['evidence'], 'Report-only threshold:')
     && str_contains($thresholdFindings['client_authentication_failures']['evidence'], 'Report-only threshold: 4')

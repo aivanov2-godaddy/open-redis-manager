@@ -1652,11 +1652,17 @@ ok($measured_fleet_summary && $measured_fleet_summary->{metrics}->{rate_accounts
     && $measured_fleet_summary->{metrics}->{auth_rate_missing_accounts} == 0
     && $measured_fleet_summary->{metrics}->{auth_failure_accounts} == 1
     && $measured_fleet_summary->{metrics}->{max_auth_failures_per_window} == 7
-    && $measured_fleet_summary->{metrics}->{auth_rate_window_min_seconds} == 3600,
-    'aggregate only bounded per-account counter rates and their evidence window for root WHM');
+    && $measured_fleet_summary->{metrics}->{auth_rate_window_min_seconds} == 3600
+    && $measured_fleet_summary->{backend_metrics}->{redis}->{max_operations_per_second} == 5
+    && $measured_fleet_summary->{backend_metrics}->{redis}->{max_auth_failures_per_window} == 7
+    && $measured_fleet_summary->{backend_metrics}->{redis}->{rate_missing_accounts} == 0,
+    'aggregate fleet and backend-specific bounded counter rates without retaining account identities');
 my $empty_fleet_summary = $manager->fleet_summary([]);
 is_deeply($empty_fleet_summary->{backend_counts}, { redis => 0, valkey => 0 },
     'report zero Redis and Valkey accounts for an empty managed fleet');
+is_deeply([$empty_fleet_summary->{backend_metrics}->{redis}->{rate_missing_accounts},
+    $empty_fleet_summary->{backend_metrics}->{valkey}->{auth_rate_missing_accounts}], [0, 0],
+    'report complete zero backend counter coverage for an empty fleet');
 my $backend_count_manifest_path = $manager->_manifest_path($account->{name});
 my $redis_backend_manifest;
 {
@@ -1679,6 +1685,10 @@ my $redis_backend_manifest;
     my $valkey_fleet_summary = $manager->fleet_summary([$account]);
     is_deeply($valkey_fleet_summary->{backend_counts}, { redis => 0, valkey => 1 },
         'count a managed Valkey account from its validated manifest');
+    ok($valkey_fleet_summary->{backend_metrics}->{valkey}->{max_operations_per_second} == 5
+        && $valkey_fleet_summary->{backend_metrics}->{valkey}->{rate_accounts} == 1
+        && $valkey_fleet_summary->{backend_metrics}->{redis}->{rate_missing_accounts} == 0,
+        'attribute validated counter samples to the manifest backend without including account details');
     $redis_backend_manifest->{backend} = 'redis';
     open(my $restore_manifest_file, '>', $backend_count_manifest_path)
         or die "restore Redis backend-count manifest fixture: $!";
