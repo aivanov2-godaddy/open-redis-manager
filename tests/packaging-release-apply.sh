@@ -6,11 +6,13 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-release-apply-test.XXXXXXXX")"
 chmod 0700 "$test_root"
+helper_root="$(mktemp -d "${HOME:-/root}/.orm-release-apply-helpers.XXXXXXXX")"
+chmod 0700 "$helper_root"
 checkpoint='test initialization'
 cleanup_test() {
     local status=$?
     if [[ "$status" -ne 0 ]]; then printf 'release apply fixture failed during: %s\n' "$checkpoint" >&2; fi
-    rm -rf -- "$test_root"
+    rm -rf -- "$test_root" "$helper_root"
 }
 trap cleanup_test EXIT
 key_dir="$test_root/trusted-keys"
@@ -334,20 +336,24 @@ perl -pe 's/\r?\n/\r\n/g' "$adopt_file" >"$adopt_file.next"
 mv -- "$adopt_file.next" "$adopt_file"
 chmod 644 "$adopt_file"
 real_mv="$(command -v mv)"
-mv() {
-    local source_path="${@: -2:1}"
-    "$TEST_REAL_MV" "$@"
-    case "$source_path" in
-        */.orm-update.*)
-            if [[ ! -e "$TEST_CRASH_MARKER" ]]; then
-                printf '%s\n' "$$" >"$TEST_CRASH_WRAPPER_PID"
-                : >"$TEST_CRASH_MARKER"
-                while :; do sleep 1; done
-            fi
-            ;;
-    esac
-}
-export -f mv
+crash_bin="$helper_root/crash-bin"
+mkdir -m 0700 "$crash_bin"
+cat >"$crash_bin/mv" <<'SH'
+#!/usr/bin/env bash
+set -e
+source_path="${@: -2:1}"
+"$TEST_REAL_MV" "$@"
+case "$source_path" in
+    */.orm-update.*)
+        if [[ ! -e "$TEST_CRASH_MARKER" ]]; then
+            printf '%s\n' "$$" >"$TEST_CRASH_WRAPPER_PID"
+            : >"$TEST_CRASH_MARKER"
+            while :; do sleep 1; done
+        fi
+        ;;
+esac
+SH
+chmod 0755 "$crash_bin/mv"
 marker="$test_root/crash-marker"
 wrapper_pid_file="$test_root/crash-wrapper-pid"
 manifest_before_interrupt="$(sha256sum "$manifest" | awk '{print $1}')"
@@ -356,7 +362,7 @@ adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
 checkpoint='waiting for interrupted updater'
 TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" \
-    setsid bash "$repo_root/packaging/apply-release.sh" \
+    PATH="$crash_bin:$PATH" setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &
 apply_pid=$!
@@ -378,7 +384,6 @@ crash_pgid="$(ps -o pgid= -p "$(cat "$wrapper_pid_file")" | tr -d '[:space:]')"
     exit 1
 }
 kill -KILL -- "-$crash_pgid"
-unset -f mv
 set +e
 wait "$apply_pid"
 interruption_status=$?
