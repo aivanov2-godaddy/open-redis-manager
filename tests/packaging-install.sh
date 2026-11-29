@@ -283,6 +283,8 @@ grep -Fq -- '--source-directory ' "$TEST_ROOT/sprite-generator.log" \
     || { printf 'installer did not regenerate the sprite from the installed Jupiter icon sources.\n' >&2; exit 1; }
 grep -Fq '<path d="M0 0h1v1H0z"/>' "$icon_sprite_root/icon_spritemap.svg" \
     || { printf 'sprite generation omitted the installed cPanel icon markup.\n' >&2; exit 1; }
+rm -f -- "$icon_asset_root/orm-cpanel-group-v4.svg" \
+    "$icon_asset_root/orm-cpanel-feature-v4.svg" "$icon_asset_root/orm-cpanel-feature-v4.png"
 TEST_FAIL_REGISTER=0
 export TEST_FAIL_REGISTER
 write_installer_runner
