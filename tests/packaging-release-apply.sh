@@ -183,32 +183,26 @@ fi
 # Fail the second atomic install after the first target changed; rollback must be exact.
 prepare_installation "$target_root" "$manifest"
 real_install="$(command -v install)"
-base_path="$PATH"
-mkdir -p "$test_root/fail-bin"
-cat >"$test_root/fail-bin/install" <<'SH'
-#!/usr/bin/env bash
-set -e
-if [[ "${1:-}" == -m && "${4:-}" == *'/stage/orm-'* ]]; then
+install() {
+    if [[ "${1:-}" == -m && "${4:-}" == *'/stage/orm-'* ]]; then
     count=0
     [[ ! -f "$TEST_INSTALL_COUNT" ]] || count="$(cat "$TEST_INSTALL_COUNT")"
     ((count += 1))
     printf '%s\n' "$count" >"$TEST_INSTALL_COUNT"
-    [[ "$count" -ne 2 ]] || exit 73
-fi
-exec "$TEST_REAL_INSTALL" "$@"
-SH
-chmod 0755 "$test_root/fail-bin/install"
+        [[ "$count" -ne 2 ]] || return 73
+    fi
+    "$TEST_REAL_INSTALL" "$@"
+}
+export -f install
 before_rollback="$(tree_snapshot "$target_root")"
 export TEST_INSTALL_COUNT="$test_root/install-count"
 export TEST_REAL_INSTALL="$real_install"
-export PATH="$test_root/fail-bin:$PATH"
 if bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/rollback.out" 2>&1; then
     printf 'release apply ignored the injected replacement failure.\n' >&2
     exit 1
 fi
-PATH="$base_path"
-export PATH
 unset TEST_INSTALL_COUNT TEST_REAL_INSTALL
+unset -f install
 [[ "$before_rollback" == "$(tree_snapshot "$target_root")" && "$(orm_install_manifest_version "$manifest")" == "$installed_version" ]] || {
     printf 'failed apply did not restore managed files, account state, and manifest.\n' >&2
     exit 1
