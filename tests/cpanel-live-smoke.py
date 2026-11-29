@@ -207,6 +207,9 @@ def run(
     if require_podman_cache and not page_has_reachable_podman_cache(body):
         print("The cPanel identity check passed, but no reachable Podman cache was shown.")
         return 1
+    if require_podman_cache and page_has_first_run_setup(body):
+        print("A reachable Podman cache was shown, but first-run setup remained visible.")
+        return 1
     if require_first_run_setup:
         if not page_has_first_run_setup(body):
             print("The authenticated account did not show both first-run backend choices.")
@@ -239,7 +242,7 @@ def run(
         print("Live cPanel first-run choices and native/Podman setup views passed (GET only).")
         return 0
     if require_podman_cache:
-        print("Live cPanel account identity, query-spoof, and Podman cache checks passed.")
+        print("Live cPanel account identity, query-spoof, Podman cache, and first-run transition checks passed.")
         return 0
     print("Live cPanel account identity and query-spoof checks passed.")
     return 0
