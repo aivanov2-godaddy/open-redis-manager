@@ -38,6 +38,7 @@ $brokerLines = [
     $journal('orm-broker', 'account_operation actor_uid=1000 account=acct01 action=instance.stop result=success state=stopped', $now - 50),
     $journal('orm-broker', 'fleet_operation actor_uid=0 account=acct01 action=diagnostics.info_commandstats result=success state=running', $now - 70),
     $journal('orm-broker', 'fleet_operation actor_uid=0 account=acct01 action=migration.preflight result=success state=running', $now - 100),
+    $journal('orm-broker', 'backup_restore actor_uid=1000 account=acct01 backup=snapshot-1794760000-a1b2c3d4.rdb safety=snapshot-1794760001-b2c3d4e5.rdb result=success state=running', $now - 200),
     $journal('orm-broker', 'ORM raw message password=do-not-export', $now - 10),
     json_encode(['SYSLOG_IDENTIFIER' => 'other-service', 'MESSAGE' => 'fleet_operation actor_uid=0 account=acct01 action=start result=success state=running', '__REALTIME_TIMESTAMP' => (string) ($now * 1_000_000)], JSON_THROW_ON_ERROR),
 ];
@@ -52,7 +53,7 @@ $reader = new WhmAuditLog(static fn (string $identifier): array => [
     'status' => 'ok', 'lines' => $identifier === 'orm-broker' ? $brokerLines : $whmLines,
 ]);
 $result = $reader->read($now - 3600, $now, []);
-$assert($result['success'] && $result['record_count'] === 18, 'Parse known records and omit unknown, malformed-source, and unrelated journal rows.');
+$assert($result['success'] && $result['record_count'] === 19, 'Parse known records and omit unknown, malformed-source, and unrelated journal rows.');
 $assert($result['records'][0]['action'] === 'provider.events.configure' && $result['records'][0]['account'] === 'global'
     && $result['records'][0]['state'] === 'enabled,key_rotated', 'Recognize fixed metadata-only provider event configuration audits.');
 $assert($result['records'][11]['action'] === 'security.thresholds.update' && $result['records'][11]['result'] === 'success',
@@ -74,6 +75,10 @@ $assert($result['records'][12]['action'] === 'instance.stop' && $result['records
     && $result['records'][14]['action'] === 'instance.configure' && $result['records'][14]['result'] === 'failure'
     && $result['records'][15]['action'] === 'instance.provision',
     'Normalize metadata-only cPanel lifecycle and configuration events from the authenticated account UID.');
+$restoreAudit = $reader->read($now - 3600, $now, ['account' => 'acct01', 'action' => 'backup.restore', 'result' => 'success']);
+$assert($restoreAudit['record_count'] === 1 && $restoreAudit['records'][0]['source'] === 'orm-broker'
+    && $restoreAudit['records'][0]['state'] === 'running',
+    'Recognize and filter successful cPanel backup restore audit events.');
 $assert($result['sources'][0]['status'] === 'partial' && $result['sources'][0]['unrecognized_rows'] === 3, 'Mark sources partial when rows cannot be safely recognized.');
 $filtered = $reader->read($now - 3600, $now, ['account' => 'acct01', 'action' => 'auth.rotate', 'result' => 'success']);
 $assert($filtered['record_count'] === 1 && $filtered['records'][0]['actor'] === '1000', 'Filter normalized records by account, action, and result.');

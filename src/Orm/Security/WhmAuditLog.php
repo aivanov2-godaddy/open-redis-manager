@@ -382,7 +382,7 @@ final class WhmAuditLog
             $event = [
                 'actor' => $matches['actor'] ?? '0',
                 'account' => $matches['account'] ?? 'global',
-                'action' => $matches['action'] ?? '',
+                'action' => $matches['action'] ?? (str_starts_with($message, 'backup_restore ') ? 'backup.restore' : ''),
                 'result' => $matches['result'] ?? '',
                 'state' => $matches['state'] ?? '',
             ];
