@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run a source-matched configuration round-trip on a fresh cPanel account.
+"""Run a source-matched configuration and lifecycle smoke on a fresh cPanel account.
 
 Run as root on a disposable cPanel host. The account must have no ORM instance
 or EA Podman cache. The confirmed mode provisions one native instance, changes
-only its eviction policy, verifies the live page and empty keyspace, restores
-the exact initial configuration, and leaves the new instance stopped. Private
-session, account, host, and response data are never printed or written.
+only its eviction policy, restores the exact initial configuration, then tests
+stop/start/stop through the authenticated page while preserving an empty
+keyspace and leaving the instance stopped.
+Private session, account, host, and response data are never printed or written.
 """
 
 from __future__ import annotations
@@ -196,7 +197,7 @@ def verify_settings_action(body: str) -> None:
         raise LiveCheckError("configuration-success-message-missing")
 
 
-def provision_action_accepted(body: str) -> bool:
+def running_action_accepted(body: str) -> bool:
     rejected = (
         "could not be verified by the local ORM broker",
         "The requested action was not accepted",
@@ -259,6 +260,25 @@ def stop_test_instance(opener: urllib.request.OpenerDirector, url: str, user: st
     raise LiveCheckError("test-instance-stop-failed")
 
 
+def start_test_instance(
+    post_opener: urllib.request.OpenerDirector,
+    get_opener: urllib.request.OpenerDirector,
+    url: str,
+    user: str,
+    expected_settings: dict[str, Any],
+) -> None:
+    status, body, _, no_cache = HELPERS.request_page(
+        post_opener, url, {"orm_action": "start"}, url
+    )
+    if status != 200 or "no-store" not in no_cache.lower():
+        raise LiveCheckError("test-instance-start-failed")
+    if not running_action_accepted(body):
+        raise LiveCheckError("test-instance-start-rejected")
+    _, settings = read_configuration_page(get_opener, url, user)
+    if settings != expected_settings:
+        raise LiveCheckError("test-instance-start-settings-changed")
+
+
 def run(args: argparse.Namespace) -> int:
     if pwd is None or HELPERS.os.geteuid() != 0:
         raise LiveCheckError("root-linux-required")
@@ -302,7 +322,7 @@ def run(args: argparse.Namespace) -> int:
         )
         if status != 200 or "no-store" not in no_cache.lower():
             raise LiveCheckError("native-provision-failed")
-        if not provision_action_accepted(provision_body):
+        if not running_action_accepted(provision_body):
             raise LiveCheckError("native-provision-state-invalid")
 
         _, original_settings = read_configuration_page(get_opener, native_url, args.user)
@@ -339,6 +359,17 @@ def run(args: argparse.Namespace) -> int:
         configuration_may_have_changed = False
 
         stop_test_instance(post_opener, native_url, args.user)
+        start_test_instance(
+            post_opener, get_opener, native_url, args.user, original_settings
+        )
+        restarted_backend, restarted_socket, restarted_config_hash = HELPERS.verify_instance(
+            args.user, account
+        )
+        if (restarted_backend != backend or restarted_socket != socket_path
+                or restarted_config_hash != initial_config_hash):
+            raise LiveCheckError("test-instance-start-state-changed")
+        HELPERS.verify_empty_keyspace(client, socket_path)
+        stop_test_instance(post_opener, native_url, args.user)
         provisioned = False
     finally:
         if provisioned:
@@ -360,7 +391,7 @@ def run(args: argparse.Namespace) -> int:
             except Exception:
                 print("Cleanup was incomplete; inspect only the disposable test account before further use.", file=sys.stderr)
 
-    print("Current-source cPanel configuration smoke passed: fresh native instance, one bounded policy change, empty keyspace, exact settings and config-file restoration, and test service stopped.")
+    print("Current-source cPanel smoke passed: native configuration change and restoration, empty keyspace, authenticated stop/start/stop, unchanged settings and config hash, and final service stopped.")
     return 0
 
 
@@ -375,7 +406,7 @@ def main() -> int:
     mode.add_argument("--preflight-only", action="store_true",
                       help="verify source and account preconditions without provisioning")
     mode.add_argument("--execute", action="store_true",
-                      help="provision, round-trip one safe setting, restore, and stop the fresh test instance")
+                      help="provision, round-trip one safe setting, verify stop/start/stop, and leave the test instance stopped")
     args = parser.parse_args()
     try:
         return run(args)
