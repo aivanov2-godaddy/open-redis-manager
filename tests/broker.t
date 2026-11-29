@@ -2147,7 +2147,7 @@ is($setup_status_bucket, 'instance.status:ormsetup',
     'keep account status reads in a dedicated per-account rate bucket');
 my @account_page_operations = qw(instance.auth.status instance.metrics metrics.history backup.list);
 my @account_page_buckets = map {
-    Orm::Broker::Server::_rate_bucket_for({ operation => $_, username => 'ormsetup' }, 1)
+    Orm::Broker::Server::_rate_bucket_for({ operation => $_ }, 1)
 } @account_page_operations;
 my %account_page_buckets;
 ok(!(grep { $account_page_buckets{$_}++ } @account_page_buckets),
