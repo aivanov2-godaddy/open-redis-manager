@@ -1,5 +1,6 @@
 # Unreleased development notes
 
+- The signed updater now preserves newline-delimited JSON audit records when appending release events. Regression coverage verifies an existing record and the newly appended record each decode independently.
 - WHM recovery can scan the bounded ORM account data tree and restore account ownership and private modes for directories, single-link regular files, and the canonical Redis socket while the service is stopped or failed. It preserves file bytes and refuses symlinks, hard links, other special files, unexpected owners/groups, cross-device paths, and resource-limit overflow. Live cPanel validation remains open.
 
 - EA Podman WHM reporting now computes report-only maximum per-process eviction, operation, and optional authentication-failure deltas after complete scans confirm the exact same Redis/Valkey server-ID set and monotonic counters. A separate root-only baseline stores SHA-256 server-ID digests and allowlisted counters; digests are linkable pseudonymous state and never leave that file. Process changes, resets, partial scans, invalid state, and gaps beyond 26 hours remain explicitly unknown.
@@ -12,7 +13,7 @@
 
 **Updated:** 2026-11-29
 
-**Release candidate:** `0.1.0-rc.16` includes backward-compatible reads for existing provider-policy files. The signed update and authenticated cPanel restore validations remain open. No public artifact is published.
+**Release candidate:** `0.1.0-rc.17` fixes newline-delimited updater audit appends. The signed update and authenticated cPanel restore validations remain open. No public artifact is published.
 
 **Updated:** 2026-11-22
 **Release:** `0.1.0-rc.14` is a source-matched validation candidate. The signed updater preview and guarded maintenance apply passed on one disposable cPanel host; eight fixed WHM diagnostics, including `SLOWLOG` and `INFO commandstats`, passed with per-class audit events. No public release is published and milestone 0.1.0 release gates remain open. See the [sanitized live validation record](validation/records/2026-11-22-whm-diagnostics-slowlog-live.md).

@@ -127,7 +127,7 @@ append_audit() {
         }), "\n";
     ' "$timestamp" "$installed_version" "$candidate_version" "$artifact_digest" "$outcome")" \
         || { exec {audit_fd}>&-; return 1; }
-    printf '%s' "$record" >&"$audit_fd" || { exec {audit_fd}>&-; return 1; }
+    printf '%s\n' "$record" >&"$audit_fd" || { exec {audit_fd}>&-; return 1; }
     flock -u "$audit_fd" || { exec {audit_fd}>&-; return 1; }
     exec {audit_fd}>&-
 }

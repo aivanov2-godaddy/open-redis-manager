@@ -283,6 +283,9 @@ cmp -s "$release_root/$(awk -F'|' '$1 == "application_discovery" { print $2 }' "
 
 # A clean fixture applies and advances the v3 manifest without touching service data.
 prepare_installation "$target_root" "$manifest"
+audit_file="$target_root/var/cpanel/orm/updates/update-audit.jsonl"
+mkdir -p "$(dirname -- "$audit_file")"
+printf '{"actor":"root","artifactSha256":"%064d","event":"release.update","fromVersion":"0.1.0-dev","outcome":"success","timestamp":"2026-01-01T00:00:00Z","toVersion":"0.2.0"}\n' 0 >"$audit_file"
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/apply.out"
 [[ "$(orm_install_manifest_version "$manifest")" == "$release_version" ]] || {
     printf 'successful apply did not advance the installed manifest version.\n' >&2
@@ -316,6 +319,15 @@ done
 }
 grep -q '"outcome":"success"' "$target_root/var/cpanel/orm/updates/update-audit.jsonl" || {
     printf 'successful update outcome was not recorded in the updater audit log.\n' >&2
+    exit 1
+}
+[[ "$(wc -l <"$audit_file")" -eq 2 ]] || {
+    printf 'audit append did not preserve one JSON record per line.\n' >&2
+    cat "$audit_file" >&2
+    exit 1
+}
+perl -MJSON::PP -e 'while (my $line = <>) { chomp $line; my $record = decode_json($line); die "invalid audit record\n" unless ref($record) eq "HASH" }' "$audit_file" || {
+    printf 'audit log contains a line that is not one valid JSON object.\n' >&2
     exit 1
 }
 
