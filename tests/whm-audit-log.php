@@ -242,8 +242,9 @@ if (PHP_OS_FAMILY !== 'Windows' && function_exists('posix_geteuid')) {
         $uid = posix_geteuid();
         $safeRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
         $wrongOwnerRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid + 1);
-        chmod($auditRoot, 0700);
+        $unsafeParentModeChanged = chmod($auditRoot, 0777);
         $unsafeParentRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
+        $unsafeParentMode = fileperms($auditRoot);
         chmod($auditRoot, 0711);
         chmod($auditFile, 0644);
         $unsafeFileRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
@@ -269,6 +270,7 @@ if (PHP_OS_FAMILY !== 'Windows' && function_exists('posix_geteuid')) {
         rmdir($auditDirectory);
         rmdir($auditRoot);
         $assert($safeRead['status'] === 'ok' && count($safeRead['lines']) === 1
+            && $unsafeParentModeChanged && is_int($unsafeParentMode) && ($unsafeParentMode & 0777) === 0777
             && $unsafeParentRead['status'] === 'unavailable' && $unsafeFileRead['status'] === 'unavailable'
             && $hardLinkCreated && $linkedFileRead['status'] === 'unavailable'
             && $wrongOwnerRead['status'] === 'unavailable'
@@ -276,6 +278,8 @@ if (PHP_OS_FAMILY !== 'Windows' && function_exists('posix_geteuid')) {
             && $oversizedRead['status'] === 'truncated' && $oversizedRead['lines'] === [],
             'Enforce updater file safety: ' . json_encode([
                 'safe' => $safeRead['status'] ?? null,
+                'parent_mode_changed' => $unsafeParentModeChanged,
+                'parent_mode' => is_int($unsafeParentMode) ? sprintf('%04o', $unsafeParentMode & 07777) : null,
                 'parent' => $unsafeParentRead['status'] ?? null,
                 'file_mode' => $unsafeFileRead['status'] ?? null,
                 'hard_link_created' => $hardLinkCreated,
