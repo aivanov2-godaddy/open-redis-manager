@@ -6,7 +6,8 @@ Run as root on a disposable cPanel & WHM host from an exact ORM source tree:
   python3 tests/packaging-live-populated-data-uninstall.py --confirm-live-operation
 
 The check requires one stopped ORM-managed test instance, inactive per-account
-metrics units, and an already-correct account-create hook. It creates one small,
+metrics units, no live processes owned by that account, and an already-correct
+account-create hook. It creates one small,
 uniquely named sentinel, checks
 idempotent install, uninstalls the ORM control plane, verifies the instance
 metadata and data remain byte-for-byte unchanged, then reinstalls the exact
@@ -82,21 +83,49 @@ class LifecycleCommandInterrupted(LiveCheckError):
     """An install or uninstall was interrupted and its process group was reaped."""
 
 
+LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED = False
+
+
+def lifecycle_process_group_exists(process_group: int) -> bool:
+    try:
+        os.killpg(process_group, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def stop_lifecycle_process_group(process: subprocess.Popen[str]) -> tuple[str, str]:
     """Give shell rollback traps time to run before escalating termination."""
-    for timeout_signal, grace in ((signal.SIGINT, 60), (signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-        try:
-            os.killpg(process.pid, timeout_signal)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            process.kill()
-        try:
-            return process.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            continue
-    process.kill()
-    return process.communicate()
+    global LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED
+    original_handlers: dict[int, Any] = {}
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signal_number = getattr(signal, name, None)
+        if signal_number is not None:
+            original_handlers[signal_number] = signal.getsignal(signal_number)
+            signal.signal(signal_number, signal.SIG_IGN)
+    try:
+        for timeout_signal, grace in ((signal.SIGINT, 60), (signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+            try:
+                os.killpg(process.pid, timeout_signal)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                continue
+            try:
+                output = process.communicate(timeout=grace)
+            except subprocess.TimeoutExpired:
+                continue
+            if not lifecycle_process_group_exists(process.pid):
+                return output
+        if lifecycle_process_group_exists(process.pid):
+            LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED = True
+            raise LiveCheckError("the lifecycle process group could not be verified stopped; automatic recovery was skipped")
+        return process.communicate()
+    finally:
+        for signal_number, handler in original_handlers.items():
+            signal.signal(signal_number, handler)
 
 
 def run_command(argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
@@ -172,6 +201,24 @@ def require_real_directory(path: Path, owner_uid: int, *, private: bool = False)
     return info
 
 
+def require_no_account_processes(identity: pwd.struct_passwd) -> None:
+    """Avoid racing the test-owned sentinel against concurrent account writers."""
+    try:
+        processes = list(Path("/proc").iterdir())
+    except OSError as error:
+        raise LiveCheckError("the account process inventory could not be verified") from error
+    for process in processes:
+        if not process.name.isdecimal():
+            continue
+        try:
+            if process.stat().st_uid == identity.pw_uid:
+                raise LiveCheckError("the test account has a live process that could race data preservation")
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise LiveCheckError("the account process inventory could not be verified") from error
+
+
 def source_integrity_and_hook_preflight() -> None:
     script = r"""
 source "$1" || exit 20
@@ -213,6 +260,7 @@ def locate_stopped_instance() -> tuple[str, pwd.struct_passwd, Path]:
         raise LiveCheckError("the managed test instance identity or manifest could not be verified") from error
     if not isinstance(manifest_data, dict):
         raise LiveCheckError("the managed test instance manifest has an unexpected format")
+    require_no_account_processes(identity)
 
     data_directory = INSTANCE_DATA_ROOT / account
     require_real_directory(INSTANCE_DATA_ROOT, 0)
@@ -527,9 +575,15 @@ def self_test() -> None:
         sent_signals: list[int] = []
         original_popen = subprocess.Popen
         original_killpg = os.killpg
+
+        def fake_killpg(pid: int, sent_signal: int) -> None:
+            if sent_signal == 0:
+                raise ProcessLookupError
+            sent_signals.append(sent_signal)
+
         try:
             subprocess.Popen = lambda *args, **kwargs: fake_process  # type: ignore[assignment]
-            os.killpg = lambda pid, sent_signal: sent_signals.append(sent_signal)  # type: ignore[assignment]
+            os.killpg = fake_killpg  # type: ignore[assignment]
             try:
                 run_lifecycle_command(["fake-lifecycle"], timeout=1)
                 cancelled = False
@@ -756,6 +810,7 @@ def remove_sentinel(
 
 
 def main() -> int:
+    global LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--self-test", action="store_true", help="run offline service-state restoration checks")
@@ -813,6 +868,7 @@ def main() -> int:
             prior_signal_handlers[signal_number] = signal.getsignal(signal_number)
             signal.signal(signal_number, handle_parent_termination)
 
+    LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED = False
     sentinel: Path | None = None
     sentinel_inode: tuple[int, int] | None = None
     sentinel_digest: str | None = None
@@ -859,34 +915,42 @@ def main() -> int:
     except Exception as error:  # Never echo raw host paths, account data, or command output.
         print(f"Live package data preservation check failed ({type(error).__name__}).", file=sys.stderr)
     finally:
-        should_restore_package = uninstall_attempted and expected_sentinel_snapshot is not None \
-            and (not leave_uninstalled or outcome != "passed")
-        if should_restore_package:
-            try:
-                state = package_state()
-                if state == "inconsistent":
-                    raise LiveCheckError("the interrupted uninstall left an ambiguous package state")
-                install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=120)
-                if install_result.returncode != 0:
-                    raise LiveCheckError("the exact-source reinstall after uninstall failed")
-                restore_install_service_states(expected_sentinel_snapshot["services"])
-                if snapshot(test_account) != expected_sentinel_snapshot:
-                    raise LiveCheckError("reinstall did not restore the captured package, instance, and service state")
-            except Exception:
-                cleanup_ok = False
-                print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
-        if sentinel is not None and identity is not None and sentinel_inode is not None \
-                and sentinel_digest is not None and sentinel_parent_inode is not None:
-            try:
-                remove_sentinel(sentinel, identity, sentinel_inode, sentinel_digest, sentinel_parent_inode)
-            except Exception:
-                cleanup_ok = False
-        if base_instance_snapshot is not None:
-            try:
-                if instance_data_snapshot() != base_instance_snapshot:
+        if LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED:
+            cleanup_ok = False
+            print(
+                "Lifecycle process shutdown could not be confirmed; package recovery and sentinel cleanup were skipped.",
+                file=sys.stderr,
+            )
+        else:
+            should_restore_package = uninstall_attempted and expected_sentinel_snapshot is not None \
+                and (not leave_uninstalled or outcome != "passed")
+            if should_restore_package:
+                try:
+                    state = package_state()
+                    if state == "inconsistent":
+                        raise LiveCheckError("the interrupted uninstall left an ambiguous package state")
+                    install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=120)
+                    if install_result.returncode != 0:
+                        raise LiveCheckError("the exact-source reinstall after uninstall failed")
+                    restore_install_service_states(expected_sentinel_snapshot["services"])
+                    if snapshot(test_account) != expected_sentinel_snapshot:
+                        raise LiveCheckError("reinstall did not restore the captured package, instance, and service state")
+                except Exception:
                     cleanup_ok = False
-            except Exception:
-                cleanup_ok = False
+                    print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
+            if sentinel is not None and identity is not None and sentinel_inode is not None \
+                    and sentinel_digest is not None and sentinel_parent_inode is not None:
+                try:
+                    require_no_account_processes(identity)
+                    remove_sentinel(sentinel, identity, sentinel_inode, sentinel_digest, sentinel_parent_inode)
+                except Exception:
+                    cleanup_ok = False
+            if base_instance_snapshot is not None:
+                try:
+                    if instance_data_snapshot() != base_instance_snapshot:
+                        cleanup_ok = False
+                except Exception:
+                    cleanup_ok = False
         for signal_number, handler in prior_signal_handlers.items():
             signal.signal(signal_number, handler)
 
