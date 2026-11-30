@@ -14,8 +14,12 @@ if SPEC is None or SPEC.loader is None:
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+checks = 0
+
 
 def check(condition: bool, message: str) -> None:
+    global checks
+    checks += 1
     if not condition:
         raise AssertionError(message)
 
@@ -39,4 +43,62 @@ for invalid in ("", "cpsess123456789", "cpsess12345678901", "token1234567890"):
     else:
         raise AssertionError("invalid SSO token must not produce a mismatch route")
 
-print("cPanel and WHM session-token smoke helper checks passed: 10")
+
+class FakeResponse:
+    def __init__(self, code: int, body: bytes, url: str) -> None:
+        self.code = code
+        self.body = body
+        self.url = url
+        self.headers: dict[str, str] = {}
+
+    def read(self, limit: int) -> bytes:
+        return self.body[:limit]
+
+    def geturl(self) -> str:
+        return self.url
+
+    def close(self) -> None:
+        pass
+
+
+class FakeOpener:
+    def __init__(self, response: FakeResponse) -> None:
+        self.response = response
+        self.request = None
+        self.timeout = None
+
+    def open(self, request, timeout: int) -> FakeResponse:
+        self.request = request
+        self.timeout = timeout
+        return self.response
+
+
+origin = "cpanel.example.invalid"
+valid_path = "/cpsess0123456789/frontend/jupiter/orm/index.live.php"
+valid_url = f"https://{origin}{valid_path}"
+plugin_body = b'<h1 id="orm-title">Open Redis Manager</h1>'
+accepted_opener = FakeOpener(FakeResponse(200, plugin_body, valid_url))
+check(
+    MODULE.session_post_accepted(accepted_opener, origin, valid_path) == "http-200-orm-page",
+    "accept only the expected ORM page as a valid-token POST positive control",
+)
+check(
+    accepted_opener.request is not None
+    and accepted_opener.request.method == "POST"
+    and accepted_opener.request.full_url == valid_url
+    and accepted_opener.request.data == b"orm_action=orm-csrf-probe-unsupported"
+    and accepted_opener.timeout == MODULE.TIMEOUT_SECONDS,
+    "send only the fixed unsupported no-op action through the supplied session route",
+)
+for response in (
+    FakeResponse(403, plugin_body, valid_url),
+    FakeResponse(200, b"<html>login</html>", valid_url),
+    FakeResponse(200, plugin_body, f"https://other.example.invalid{valid_path}"),
+    FakeResponse(200, plugin_body, f"https://{origin}/cpsess9999999999/frontend/jupiter/orm/index.live.php"),
+):
+    check(
+        MODULE.session_post_accepted(FakeOpener(response), origin, valid_path) is None,
+        "reject a denied, non-ORM, cross-origin, or redirected valid-token response",
+    )
+
+print(f"cPanel and WHM session-token smoke helper checks passed: {checks}")

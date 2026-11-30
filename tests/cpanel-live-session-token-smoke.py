@@ -4,8 +4,9 @@
 Run as root on a disposable cPanel & WHM host. The harness first checks the
 installed plugin sources against the expected repository hashes, opens fresh
 SSO sessions, and loads each plugin through its valid cpsess route. It then
-sends an unsupported no-op action over the same session cookies both without
-the cpsess path token and with a syntactically valid but mismatched token.
+sends an unsupported no-op action over the same session cookies through a
+valid cpsess route, without the cpsess path token, and with a syntactically
+valid but mismatched token.
 Session URLs, cookies, account names, and response bodies are kept in memory
 and never printed or written to disk.
 """
@@ -125,6 +126,36 @@ def session_post_denied(
         return None
 
 
+def session_post_accepted(
+    opener: urllib.request.OpenerDirector, origin: str, path: str
+) -> str | None:
+    url = urllib.parse.urlunsplit(("https", origin, path, "", ""))
+    request = urllib.request.Request(
+        url,
+        data=urllib.parse.urlencode({"orm_action": INVALID_ACTION}).encode("ascii"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        response = opener.open(request, timeout=TIMEOUT_SECONDS)
+    except urllib.error.HTTPError as error:
+        response = error
+    with closing(response):
+        body = response.read(MAX_BODY_BYTES + 1)
+        if len(body) > MAX_BODY_BYTES:
+            raise RuntimeError("accept-response-too-large")
+        final = urllib.parse.urlsplit(response.geturl())
+        if (
+            response.code == 200
+            and final.scheme == "https"
+            and final.netloc == origin
+            and final.path == path
+            and b'id="orm-title"' in body
+        ):
+            return "http-200-orm-page"
+        return None
+
+
 def mismatched_session_path(session_token: str, plugin_path: str) -> str:
     if re.fullmatch(r"cpsess[0-9]{10}", session_token) is None:
         raise RuntimeError("sso-session-token-invalid")
@@ -135,7 +166,7 @@ def mismatched_session_path(session_token: str, plugin_path: str) -> str:
 
 def validate_service(
     username: str, service: str, plugin_path: str, no_token_path: str
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     landing_url = create_session_url(username, service)
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -156,6 +187,9 @@ def validate_service(
     no_redirect = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(jar), NoRedirect()
     )
+    valid_token_acceptance = session_post_accepted(no_redirect, parts.netloc, tokenized_path)
+    if valid_token_acceptance is None:
+        raise RuntimeError("valid-token-post-not-accepted")
     no_token_denial = session_post_denied(no_redirect, parts.netloc, no_token_path)
     if no_token_denial is None:
         raise RuntimeError("no-token-post-not-denied")
@@ -163,7 +197,7 @@ def validate_service(
     mismatched_denial = session_post_denied(no_redirect, parts.netloc, mismatched_path)
     if mismatched_denial is None:
         raise RuntimeError("mismatched-token-post-not-denied")
-    return no_token_denial, mismatched_denial
+    return valid_token_acceptance, no_token_denial, mismatched_denial
 
 
 def run(args: argparse.Namespace) -> int:
@@ -190,9 +224,9 @@ def run(args: argparse.Namespace) -> int:
     )
     print(
         "Source-matched cPanel and WHM sessions accepted valid cpsess routes; "
-        "unsupported no-op POSTs were rejected ("
-        f"cPanel no-token={cpanel_denials[0]}, mismatched-token={cpanel_denials[1]}; "
-        f"WHM no-token={whm_denials[0]}, mismatched-token={whm_denials[1]})."
+        "valid-token unsupported no-op POSTs returned the ORM page, while missing and mismatched-token POSTs were rejected ("
+        f"cPanel valid={cpanel_denials[0]}, no-token={cpanel_denials[1]}, mismatched-token={cpanel_denials[2]}; "
+        f"WHM valid={whm_denials[0]}, no-token={whm_denials[1]}, mismatched-token={whm_denials[2]})."
     )
     return 0
 

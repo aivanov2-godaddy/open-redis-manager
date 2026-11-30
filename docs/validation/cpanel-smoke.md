@@ -36,7 +36,7 @@ After installing one of the fixed packages using the account-scoped command disp
 
 ## cPanel and WHM session-token enforcement
 
-`tests/cpanel-live-session-token-smoke.py` checks both missing and mismatched cPanel session tokens on cPanel and WHM. It opens fresh SSO sessions, loads the source-matched plugin pages through their valid routes, then submits only an unsupported no-op action with the same session cookies: once without a `cpsess` path token and once with a different, syntactically valid ten-digit token. The latter distinguishes platform validation of the actual session token from the plugin's format-only guard. It does not exercise a supported ORM action, service, policy, or Redis/Valkey data.
+`tests/cpanel-live-session-token-smoke.py` checks valid, missing, and mismatched cPanel session tokens on cPanel and WHM. It opens fresh SSO sessions and loads the source-matched plugin pages through their valid routes. It then submits only an unsupported no-op action with the same session cookies: the valid `cpsess` route must return the ORM page as a positive control, while a request without the path token and one with a different, syntactically valid ten-digit token must be rejected. The latter distinguishes platform validation of the actual session token from the plugin's format-only guard. This control shows that valid-token POSTs are accepted at the plugin route; it does not exercise a supported ORM action, service, policy, or Redis/Valkey data.
 
 Run as root on a disposable cPanel & WHM host. Pass SHA-256 values for the installed entry points and guard, obtained from the exact source checkout being validated:
 
@@ -51,7 +51,7 @@ python3 tests/cpanel-live-session-token-smoke.py --cpanel-user TEST_ACCOUNT \
   --guard-sha256 GUARD_SHA256
 ```
 
-The harness refuses to run when any installed file differs from the supplied source hashes. SSO URLs, cookies, account identity, and response bodies remain in memory; output is limited to sanitized rejection statuses. A passing check is evidence for that host and installed source only; it does not establish valid-token behavior for any supported ORM action or a broader host matrix.
+The harness refuses to run when any installed file differs from the supplied source hashes. SSO URLs, cookies, account identity, and response bodies remain in memory; output is limited to sanitized route-acceptance and rejection statuses. A passing check is evidence for that host and installed source only; it does not establish valid-token behavior for any supported ORM action or a broader host matrix.
 
 ## Authenticated EA Podman lifecycle form
 

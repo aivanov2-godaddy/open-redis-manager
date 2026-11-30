@@ -171,11 +171,13 @@ $assert($auditActions === ['export', 'search']
 $liveHarness = file_get_contents(__DIR__ . '/cpanel-live-session-token-smoke.py');
 $assert(is_string($liveHarness)
     && str_contains($liveHarness, 'INVALID_ACTION = "orm-csrf-probe-unsupported"')
+    && str_contains($liveHarness, 'session_post_accepted')
+    && str_contains($liveHarness, 'valid-token-post-not-accepted')
     && str_contains($liveHarness, 'session_post_denied')
     && str_contains($liveHarness, 'mismatched_session_path')
     && str_contains($liveHarness, 'mismatched-token-post-not-denied')
     && str_contains($liveHarness, 'verify_source('),
-    'The source-matched live harness checks missing and mismatched cpsess tokens with only an unsupported no-op action.');
+    'The source-matched live harness uses an unsupported no-op POST as a valid-token positive control and checks missing and mismatched cpsess tokens.');
 $assert(is_string($liveHarness)
     && str_contains($liveHarness, 'never printed or written to disk.'),
     'The live harness keeps session data and response bodies out of logs and files.');
