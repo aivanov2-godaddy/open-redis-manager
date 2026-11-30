@@ -729,6 +729,20 @@ is($batchResult->{results}[1]->{error}, 'account_unavailable', 'report a per-acc
 my $batchRequest = '{"operation":"fleet.backup.batch.create","targets":["acct01","acct02"],"version":1}' . "\n";
 like(Orm::Broker::Handler->handle_frame($batchRequest, 10001, undef, undef, $batchInventory),
     qr/"error":"not_authorized"/, 'deny a batch snapshot request from non-root');
+my $batchRestoreRequest = '{"operation":"fleet.backup.batch.restore","targets":[{"backup_id":"snapshot-1794760000-a1b2c3d4.rdb","username":"acct01"},{"backup_id":"snapshot-1794760000-a1b2c3d4.rdb","username":"acct02"}],"version":1}' . "\n";
+my $parsedBatchRestoreRequest = parse_request($batchRestoreRequest);
+ok(ref($parsedBatchRestoreRequest) eq 'HASH'
+    && $parsedBatchRestoreRequest->{operation} eq 'fleet.backup.batch.restore',
+    'accept the fixed account-scoped batch restore request before testing its authorization');
+my $backup_calls_before_non_root_batch_restore = scalar @Local::FleetManager::BACKUP_CALLS;
+my $nonRootBatchRestore = Orm::Broker::Handler->handle_frame($batchRestoreRequest, 10001, undef, undef, $batchInventory);
+like($nonRootBatchRestore, qr/"error":"not_authorized"/, 'deny batch snapshot restore from non-root peers');
+is(scalar @Local::FleetManager::BACKUP_CALLS, $backup_calls_before_non_root_batch_restore,
+    'do not invoke any account snapshot restore for a non-root batch request');
+is_deeply([@audit[-2, -1]], [
+    [10001, 'acct01', 'backup.batch.restore', 'not_authorized', 'unavailable'],
+    [10001, 'acct02', 'backup.batch.restore', 'not_authorized', 'unavailable'],
+], 'audit each denied batch restore target with the kernel peer UID');
 my $rateNow = 3000;
 my $rateBatchInventory = Orm::Broker::FleetInventory->new(
     instance_root => $instance_root, expected_owner_uid => $<,
