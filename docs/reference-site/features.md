@@ -1,0 +1,39 @@
+# Reference site: feature inventory
+
+**Sources:** [product home](https://cpanelredismanager.com/index.php) and [public documentation](https://cpanelredismanager.com/documentation.php)
+**Observed:** 2026-11-30. This is a paraphrased catalog of public claims and does not imply feature parity or independently verified behavior in ORM.
+
+## cPanel account features
+
+- Guided setup and preflight checks for the selected Redis or Valkey backend.
+- Service lifecycle and health information, connection details, and application-ready snippets.
+- Presets and bounded advanced configuration for memory, limits, and service settings.
+- Instance monitoring, graphs, diagnostics, and cache management.
+- Backup creation and restore workflows.
+- Application-oriented help, including WordPress/WooCommerce and common PHP framework integrations. The site also links examples for Node.js and Python.
+- A diagnostics export intended to omit or mask connection credentials.
+
+## WHM administrator features
+
+- Server-wide status and account-level instance oversight.
+- Per-account start, stop, restart, configuration, authentication, and file-recovery operations.
+- A Redis command interface for administrators, plus maintenance and diagnostics tools.
+- Backup management and recovery. The documentation describes scanning plugin session storage and repairing affected session files.
+- Backend discovery and selection, global defaults, and policy controls.
+- Package tiers, reseller quotas, and interface branding.
+- Update availability and an in-panel update workflow, followed by a verification checklist.
+
+## Backends, applications, and platform claims
+
+- Redis and Valkey are both presented as supported engines. The site says existing Redis installations remain on Redis until an administrator chooses migration.
+- CloudLinux is covered in a separate compatibility section.
+- The advertised application use cases include WordPress object cache, WooCommerce, Laravel cache/session/queue workloads, Magento, and custom application integrations.
+- Connection guidance is linked for PHP, Node.js, Python, WordPress, Laravel, Magento, and LiteSpeed Cache.
+
+## Roadmap claims shown on the site
+
+The home page places security, Redis authentication, and licensing work in the next release family. It also lists REST/webhooks, slow-log and observability tools, background workers, cross-server backups, clustering/Sentinel, and DirectAdmin among future themes. See [roadmap.md](roadmap.md) for the version labels captured from the site.
+
+## ORM parity and safety notes
+
+The [ORM feature catalog](../features/catalog.md) is the source of truth for implementation status. ORM currently documents fixed read-only WHM probes rather than an unrestricted command console. The public site's session-file scan/repair description is a discovery item; do not infer that ORM implements it until code and tests demonstrate the behavior. Security features that inspect user passwords require a separate threat model and must not be inferred from marketing language.
