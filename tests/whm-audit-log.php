@@ -274,7 +274,18 @@ if (PHP_OS_FAMILY !== 'Windows' && function_exists('posix_geteuid')) {
             && $wrongOwnerRead['status'] === 'unavailable'
             && $symbolicLinkCreated && $symbolicLinkRead['status'] === 'unavailable'
             && $oversizedRead['status'] === 'truncated' && $oversizedRead['lines'] === [],
-            'Enforce owner, parent and file modes, regular single-link files, and the size limit for updater audit reads.');
+            'Enforce updater file safety: ' . json_encode([
+                'safe' => $safeRead['status'] ?? null,
+                'parent' => $unsafeParentRead['status'] ?? null,
+                'file_mode' => $unsafeFileRead['status'] ?? null,
+                'hard_link_created' => $hardLinkCreated,
+                'hard_link' => $linkedFileRead['status'] ?? null,
+                'owner' => $wrongOwnerRead['status'] ?? null,
+                'symlink_created' => $symbolicLinkCreated,
+                'symlink' => $symbolicLinkRead['status'] ?? null,
+                'oversized' => $oversizedRead['status'] ?? null,
+                'oversized_rows' => count($oversizedRead['lines'] ?? []),
+            ], JSON_UNESCAPED_SLASHES));
     } else {
         if (is_file($auditFile)) {
             unlink($auditFile);
