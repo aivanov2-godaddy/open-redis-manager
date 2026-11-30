@@ -105,6 +105,10 @@ MOCK
     cat >"$test_root/bin/register_appconfig" <<'MOCK'
 #!/usr/bin/env bash
 printf 'register_appconfig %s\n' "$*" >>"$TEST_LOG"
+if [[ "${TEST_FAIL_REGISTER_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/register-failure-used" ]]; then
+    : >"$TEST_ROOT/register-failure-used"
+    exit 63
+fi
 cp -- "$1" "$ORM_APPCONFIG"
 printf '\nname=open_redis_manager\n' >>"$ORM_APPCONFIG"
 chmod 0600 "$ORM_APPCONFIG"
@@ -747,7 +751,7 @@ assert_instance_data_preserved \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
     || { printf 'repeated populated-data uninstall changed removed package state.\n' >&2; exit 1; }
-if TEST_FAIL_REGISTER=1 bash "$install_runner" \
+if TEST_FAIL_REGISTER_ONCE=1 bash "$install_runner" \
     >"$TEST_ROOT/install-reuse-failure.log" 2>&1; then
     printf 'install unexpectedly succeeded after injected registration failure with preserved data roots.\n' >&2
     exit 1
