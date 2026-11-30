@@ -426,6 +426,12 @@ MOCK
         tail -n +4 "$repo_root/packaging/upgrade.sh"
     } >"$runner"
     chmod 0755 "$runner"
+    install_runner="$test_root/install-test.sh"
+    {
+        sed '/^# ORM_SCRIPT_BODY$/,$d' "$runner"
+        tail -n +4 "$repo_root/packaging/install.sh"
+    } >"$install_runner"
+    chmod 0755 "$install_runner"
     uninstall_runner="$test_root/uninstall-test.sh"
     {
         sed '/^# ORM_SCRIPT_BODY$/,$d' "$runner"
@@ -741,7 +747,7 @@ assert_instance_data_preserved \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
     || { printf 'repeated populated-data uninstall changed removed package state.\n' >&2; exit 1; }
-if TEST_FAIL_REGISTER=1 bash "$ORM_PACKAGE_ROOT/install.sh" \
+if TEST_FAIL_REGISTER=1 bash "$install_runner" \
     >"$TEST_ROOT/install-reuse-failure.log" 2>&1; then
     printf 'install unexpectedly succeeded after injected registration failure with preserved data roots.\n' >&2
     exit 1
@@ -760,14 +766,14 @@ assert_instance_data_preserved \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
     && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
     || { printf 'failed reinstall left partial ORM package state behind.\n' >&2; exit 1; }
-install_output="$(bash "$ORM_PACKAGE_ROOT/install.sh")"
+install_output="$(bash "$install_runner")"
 [[ "$install_output" == *'Open Redis Manager installed.'* ]] \
     || { printf 'fresh install did not reattach to the preserved instance roots.\n' >&2; exit 1; }
 orm_installation_matches_current_package \
     || { printf 'reinstall did not produce a verifiable current package.\n' >&2; exit 1; }
 assert_instance_data_preserved \
     || { printf 'reinstall changed or removed preserved instance data.\n' >&2; exit 1; }
-install_output="$(bash "$ORM_PACKAGE_ROOT/install.sh")"
+install_output="$(bash "$install_runner")"
 [[ "$install_output" == *'already matches this package'* ]] \
     || { printf 'repeated install did not take its verified no-op path.\n' >&2; exit 1; }
 assert_instance_data_preserved \
