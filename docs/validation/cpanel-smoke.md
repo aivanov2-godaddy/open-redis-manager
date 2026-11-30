@@ -34,6 +34,8 @@ For a newly created, unconfigured disposable cPanel account with verified empty 
 
 After installing one of the fixed packages using the account-scoped command displayed by the wizard, run the `--require-podman-cache` mode. It confirms that the account's new socket is reachable and that the first-run choice is suppressed, without submitting a lifecycle mutation.
 
+The [2026-11-30 installed-package identity and query-spoof record](records/2026-11-30-cpanel-installed-identity-live.md) documents a passing read-only check against the installed RC18 cPanel entry point. It does not verify installed-file parity or cover wizard routes or supported ORM actions.
+
 ## cPanel and WHM session-token enforcement
 
 `tests/cpanel-live-session-token-smoke.py` checks valid, missing, and mismatched cPanel session tokens on cPanel and WHM. It opens fresh SSO sessions and loads the source-matched plugin pages through their valid routes. It then submits only an unsupported no-op action with the same session cookies: the valid `cpsess` route must return the ORM page as a positive control, while a request without the path token and one with a different, syntactically valid ten-digit token must be rejected. The latter distinguishes platform validation of the actual session token from the plugin's format-only guard. This control shows that valid-token POSTs are accepted at the plugin route; it does not exercise a supported ORM action, service, policy, or Redis/Valkey data.
