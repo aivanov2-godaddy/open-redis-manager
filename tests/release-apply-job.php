@@ -173,11 +173,16 @@ $assert(($notConfirmed['ok'] ?? true) === false && !$runnerCalled, 'an unconfirm
 if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $assert(function_exists('posix_geteuid') && posix_geteuid() === 0, 'fixed-path queue integration runs as root');
     $jobFilesBefore = glob('/var/cpanel/orm/updates/jobs/*.json') ?: [];
-    $activeLaunchCalled = false;
-    $activeSubmission = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview = array_replace_recursive(
+    $queuePreview = array_replace_recursive(
         $preview,
         ['fileActions' => [['key' => 'broker_handler', 'action' => 'replace']]]
-    ), static function (array $argv, array $environment) use (&$activeLaunchCalled): array {
+    );
+    $queueRequest = $request;
+    $queueRequest['preview_plan_sha256'] = ReleaseApplyJob::previewPlanDigest($queuePreview);
+    $assert(is_string($queueRequest['preview_plan_sha256']), 'the maintenance queue fixture binds its exact displayed plan');
+    $activeLaunchCalled = false;
+    $activeSubmission = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
+        static function (array $argv, array $environment) use (&$activeLaunchCalled): array {
         if (end($argv) === 'orm-broker.service') {
             return ['exit_code' => 0, 'stdout' => "active\n"];
         }
@@ -218,7 +223,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         $capturedArgv = $argv;
         return ['exit_code' => 0, 'stdout' => ''];
     };
-    $queued = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview, $launchRunner);
+    $queued = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview, $launchRunner);
     $assert(($queued['ok'] ?? false) === true,
         'a confirmed preview creates an asynchronous job record: ' . (string) ($queued['message'] ?? 'unknown queue error'));
     $assert(is_array($capturedArgv) && in_array('--no-block', $capturedArgv, true)
@@ -231,7 +236,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         'the durable queue record binds the accepted release identity');
 
     $secondLaunchCalled = false;
-    $second = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview,
+    $second = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
         static function (array $argv, array $environment) use (&$secondLaunchCalled): array {
             $secondLaunchCalled = true;
             return ['exit_code' => 0, 'stdout' => ''];
