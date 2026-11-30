@@ -194,6 +194,50 @@ if ($fleetDiagnosticsRequest) {
         ];
     }
 }
+$fleetCommandMessage = null;
+$fleetCommandResult = null;
+$fleetCommandRequest = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.command';
+if ($fleetCommandRequest) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $username = $_POST['username'] ?? null;
+    $commandLine = $_POST['redis_command'] ?? null;
+    $confirmed = ($_POST['confirm_command'] ?? null) === '1';
+    $arguments = is_string($commandLine) ? \Orm\Cpanel\BrokerClient::parseRedisCommandLine($commandLine) : null;
+    if (!is_string($username) || $arguments === null || !$confirmed) {
+        $fleetCommandMessage = ['type' => 'error', 'text' => 'Enter one valid command and acknowledge its possible effects before running it.'];
+    } else {
+        $result = $fleetClient->executeFleetCommand($username, $arguments, $confirmed);
+        if ($result === null) {
+            $fleetCommandMessage = ['type' => 'error', 'text' => 'The command request could not be verified. Refresh the page and try again.'];
+        } elseif ($result['success']) {
+            $fleetCommandResult = $result;
+            $fleetCommandMessage = [
+                'type' => 'success',
+                'text' => 'The command completed for ' . $result['username'] . '.'
+                    . ($result['audit_logged'] ? ' The action was recorded in the system authentication log.'
+                        : ' Warning: its audit record could not be confirmed.'),
+            ];
+        } else {
+            $commandMessages = [
+                'account_unavailable' => 'The selected cPanel account could not be verified.',
+                'not_configured' => 'The selected account does not have an ORM instance.',
+                'not_running' => 'Start the selected cache before running a command.',
+                'command_unavailable' => 'The command could not complete within the safety limits or its response was invalid or too large.',
+                'rate_limited' => 'Wait a few seconds before running another command for this account.',
+            ];
+            $fleetCommandMessage = [
+                'type' => 'error',
+                'text' => ($commandMessages[$result['error'] ?? ''] ?? 'The command request was rejected.')
+                    . (array_key_exists('audit_logged', $result) && !$result['audit_logged']
+                        ? ' The denial could not be confirmed in the audit log.' : ''),
+            ];
+        }
+    }
+}
 $fleetRecoveryMessage = null;
 $fleetRecoveryResult = null;
 $fleetRecoveryCredentialResult = null;
@@ -1044,6 +1088,16 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($fleetDiagnosticsMessage !== null): ?>
         <p role="<?= $fleetDiagnosticsMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetDiagnosticsMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
+      <?php if ($fleetCommandMessage !== null): ?>
+        <p role="<?= $fleetCommandMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetCommandMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
+      <?php if ($fleetCommandResult !== null): ?>
+        <section aria-labelledby="orm-command-result-title">
+          <h3 id="orm-command-result-title">Redis/Valkey command output for <code><?= htmlspecialchars($fleetCommandResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></h3>
+          <pre class="orm-command-output"><?= htmlspecialchars($fleetCommandResult['output'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></pre>
+          <p>Output is shown once in this private response and is not stored in the ORM audit log. Timed-out commands may already have been accepted by Redis/Valkey.</p>
+        </section>
+      <?php endif; ?>
       <?php if ($fleetRecoveryMessage !== null): ?>
         <p role="<?= $fleetRecoveryMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetRecoveryMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
@@ -1194,7 +1248,7 @@ WHM::header('Open Redis Manager', 0, 0);
           <p>Batch operations apply only to this visible page and at most two running accounts per request. Each outcome is reported independently and recorded in the system authentication log.</p>
         </div>
         <table>
-            <thead><tr><th scope="col">cPanel account</th><th scope="col">Backend</th><th scope="col">Instance state</th><th scope="col">Usage from snapshot</th><th scope="col">Service actions</th><th scope="col">Read-only diagnostics</th><th scope="col">Recovery and AUTH</th><th scope="col">Migration</th><th scope="col">Backups and restore</th></tr></thead>
+            <thead><tr><th scope="col">cPanel account</th><th scope="col">Backend</th><th scope="col">Instance state</th><th scope="col">Usage from snapshot</th><th scope="col">Service actions</th><th scope="col">Diagnostics and command console</th><th scope="col">Recovery and AUTH</th><th scope="col">Migration</th><th scope="col">Backups and restore</th></tr></thead>
           <tbody id="orm-fleet-rows">
             <?php foreach ($fleetPage['entries'] as $entry): ?>
               <tr data-account="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" data-state="<?= htmlspecialchars($entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
@@ -1247,6 +1301,18 @@ WHM::header('Open Redis Manager', 0, 0);
                     </label>
                     <button type="submit"<?= $entry['state'] === 'running' ? '' : ' disabled' ?>>Run read-only probe</button>
                   </form>
+                  <details class="orm-command-console">
+                    <summary><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="m4 5 4 5-4 5m6 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Redis/Valkey command console</summary>
+                    <p>Run one command against this ORM-managed instance. Commands may expose, change, or delete cache data. This console does not target cPanel EA Podman containers or run operating-system commands.</p>
+                    <form method="post" class="orm-fleet-actions">
+                      <input type="hidden" name="orm_action" value="fleet.command">
+                      <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <label for="orm-command-<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">Redis/Valkey command</label>
+                      <textarea id="orm-command-<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" name="redis_command" rows="2" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="INFO server or GET cache:key" required></textarea>
+                      <label><input type="checkbox" name="confirm_command" value="1" required> I confirm this command may expose, change, or delete data in this account’s cache.</label>
+                      <button type="submit"<?= $entry['state'] === 'running' ? '' : ' disabled' ?>><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="m4 5 4 5-4 5m6 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Run command</button>
+                    </form>
+                  </details>
                 </td>
                 <td>
                   <form method="post" class="orm-fleet-actions">
@@ -1783,7 +1849,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','migration.preflight','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>

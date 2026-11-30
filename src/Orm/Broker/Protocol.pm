@@ -3,9 +3,10 @@ use strict;
 use warnings;
 use Exporter qw(import);
 use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
 
 our @EXPORT_OK = qw(parse_request encode_response max_frame_bytes);
-my $MAX_FRAME_BYTES = 4096;
+my $MAX_FRAME_BYTES = 16384;
 my $MAX_RESPONSE_BYTES = 262144;
 my $JSON = JSON::PP->new->canonical(1)->utf8(1)->allow_nonref(0);
 
@@ -26,6 +27,38 @@ sub parse_request {
     }
     if ($frame =~ /\A\{"command_class":"(ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)","operation":"fleet\.diagnostics","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { command_class => $1, operation => 'fleet.diagnostics', username => $2, version => 1 };
+    }
+    if ($frame =~ /\A\{"command_b64":/) {
+        my $request = eval { $JSON->decode($frame) };
+        return undef if ref($request) ne 'HASH'
+            || join(',', sort keys %{$request}) ne 'command_b64,confirmed,operation,username,version'
+            || ($request->{operation} // '') ne 'fleet.command'
+            || !defined($request->{username}) || ref($request->{username})
+            || $request->{username} !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+            || !JSON::PP::is_bool($request->{confirmed}) || !$request->{confirmed}
+            || ref($request->{command_b64}) ne 'ARRAY' || !@{$request->{command_b64}}
+            || @{$request->{command_b64}} > 64
+            || $JSON->encode($request) . "\n" ne $frame;
+        my @command;
+        my $total_bytes = 0;
+        for my $encoded (@{$request->{command_b64}}) {
+            return undef if !defined($encoded) || ref($encoded)
+                || $encoded !~ /\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/
+                || length($encoded) > 5464;
+            my $argument = decode_base64($encoded);
+            return undef if encode_base64($argument, '') ne $encoded || length($argument) > 4096;
+            $total_bytes += length($argument);
+            return undef if $total_bytes > 8192;
+            push @command, $argument;
+        }
+        return undef if $command[0] !~ /\A[A-Za-z][A-Za-z0-9_.:-]{0,63}\z/;
+        return {
+            command => \@command,
+            confirmed => 1,
+            operation => 'fleet.command',
+            username => $request->{username},
+            version => 1,
+        };
     }
     if ($frame =~ /\A\{"operation":"fleet\.recovery\.scan","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.recovery.scan', username => $1, version => 1 };

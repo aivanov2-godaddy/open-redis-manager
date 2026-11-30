@@ -71,6 +71,18 @@ is(parse_request('{"operation":"fleet.backup.create","username":"acct01","versio
 my $fleet_diagnostics_request = '{"command_class":"info_memory","operation":"fleet.diagnostics","username":"acct01","version":1}' . "\n";
 is(parse_request($fleet_diagnostics_request)->{command_class}, 'info_memory',
     'accept a canonical fixed read-only diagnostics command class');
+my $fleet_command_arguments = ['SET', 'cache key', "line\none", "binary\0value"];
+my $fleet_command_frame = '{"command_b64":['
+    . join(',', map { '"' . encode_base64($_, '') . '"' } @{$fleet_command_arguments})
+    . '],"confirmed":true,"operation":"fleet.command","username":"acct01","version":1}' . "\n";
+is_deeply(parse_request($fleet_command_frame)->{command}, $fleet_command_arguments,
+    'accept bounded base64 Redis argv without shell parsing');
+ok(!parse_request($fleet_command_frame =~ s/"confirmed":true/"confirmed":false/r)
+    && !parse_request($fleet_command_frame =~ s/"confirmed":true/"confirmed":true,"extra":1/r),
+    'require an explicit confirmation and exact command request schema');
+ok(!parse_request('{"command_b64":["MWJhZA=="],"confirmed":true,"operation":"fleet.command","username":"acct01","version":1}' . "\n")
+    && !parse_request('{"command_b64":["%%%="],"confirmed":true,"operation":"fleet.command","username":"acct01","version":1}' . "\n"),
+    'reject invalid command tokens and noncanonical base64 arguments');
 for my $command_class (qw(ping info_server info_memory info_clients info_stats info_commandstats slowlog dbsize)) {
     is(parse_request('{"command_class":"' . $command_class . '","operation":"fleet.diagnostics","username":"acct01","version":1}' . "\n")
         ->{command_class}, $command_class, "accept the fixed $command_class diagnostic class");
@@ -1026,6 +1038,28 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
         'reject nonnumeric output from a selected diagnostic class');
     is(Orm::Broker::InstanceManager::_parse_info_fields("counter:9000000000000001\n", { counter => 'integer' }), undef,
         'reject counters above the numeric response boundary shared with PHP');
+    my @command_calls;
+    local $manager->{redis_command_call} = sub {
+        push @command_calls, [ @_ ];
+        return "OK\n";
+    };
+    my $command_result = $manager->execute_command($account, ['SET', 'cache key', "line\nvalue"]);
+    ok($command_result->{success} && $command_result->{state} eq 'running'
+        && MIME::Base64::decode_base64($command_result->{output_base64}) eq "OK\n",
+        'execute one bounded argv request for a running, verified ORM account');
+    is_deeply($command_calls[-1], ['redis', "$data_instances/ormtest/redis.sock", 'SET', 'cache key', "line\nvalue"],
+        'dispatch argv through the trusted manifest backend and Unix socket without a shell');
+    local $manager->{redis_command_call} = sub { return 'x' x 65537; };
+    is($manager->execute_command($account, ['GET', 'key'])->{error}, 'command_unavailable',
+        'reject command output above the 64 KiB response bound');
+    is($manager->execute_command($account, ['bad command'])->{error}, 'invalid_request',
+        'reject a noncanonical command verb before dispatch');
+    is(Orm::Broker::SlowLogReader->read_command_output(do {
+        pipe(my $reader, my $writer) or die "create RESP test pipe: $!";
+        print {$writer} "*2\r\n\$2\r\nOK\r\n\$3\r\na\nb\r\n";
+        close($writer) or die "close RESP test writer: $!";
+        $reader;
+    }), "OK\na\nb\n", 'normalize a bounded RESP array without losing embedded line breaks');
     my $valkey_info = Orm::Broker::InstanceManager::_parse_info_fields(
         "valkey_version:8.1.3\nuptime_in_seconds:3600\n",
         { valkey_version => 'version', uptime_in_seconds => 'integer' },

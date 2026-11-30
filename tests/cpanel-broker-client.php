@@ -528,6 +528,32 @@ $assert($diagnosticClient->diagnoseFleetAccount('../root', 'ping') === null
     && $diagnosticClient->diagnoseFleetAccount('demo', 'flushall') === null
     && count($diagnosticRequests) === $requestCountBeforeInvalid,
     'Reject unsafe diagnostics targets before broker I/O.');
+$commandLine = BrokerClient::parseRedisCommandLine('SET "cache key" "line\\nvalue"');
+$assert($commandLine === ['SET', 'cache key', "line\nvalue"]
+    && BrokerClient::parseRedisCommandLine('GET "unterminated') === null
+    && BrokerClient::parseRedisCommandLine('FLUSHALL') === ['FLUSHALL']
+    && BrokerClient::parseRedisCommandLine("GET bad\0key") === null,
+    'Parse one bounded Redis command line with quoting and escaped binary-safe arguments.');
+$commandRequests = [];
+$commandClient = new BrokerClient(static function (string $request) use (&$commandRequests): string {
+    $commandRequests[] = $request;
+    return "{\"action\":\"cli.execute\",\"audit_logged\":true,\"output_base64\":\"T0sK\",\"state\":\"running\",\"success\":true,\"username\":\"demo\",\"version\":1}\n";
+});
+$commandResult = $commandClient->executeFleetCommand('demo', ['SET', 'cache key', "line\nvalue"], true);
+$assert(($commandResult['output'] ?? null) === "OK\n"
+    && $commandRequests[0] === "{\"command_b64\":[\"U0VU\",\"Y2FjaGUga2V5\",\"bGluZQp2YWx1ZQ==\"],\"confirmed\":true,\"operation\":\"fleet.command\",\"username\":\"demo\",\"version\":1}\n",
+    'Send argv as canonical base64 and decode a bounded, audited command result.');
+$beforeCommandDenials = count($commandRequests);
+$assert($commandClient->executeFleetCommand('../root', ['PING'], true) === null
+    && $commandClient->executeFleetCommand('demo', ['PING'], false) === null
+    && count($commandRequests) === $beforeCommandDenials,
+    'Reject unsafe command targets and missing mutation confirmation before broker I/O.');
+$secretCommandClient = new BrokerClient(static function (string $request): string {
+    return "{\"action\":\"cli.execute\",\"audit_logged\":true,\"output_base64\":\"" . base64_encode(str_repeat('a', 65537))
+        . "\",\"state\":\"running\",\"success\":true,\"username\":\"demo\",\"version\":1}\n";
+});
+$assert($secretCommandClient->executeFleetCommand('demo', ['GET', 'private-key'], true) === null,
+    'Reject oversized raw command output before exposing it to WHM.');
 $badDiagnosticClient = new BrokerClient(static fn (string $request): string => json_encode([
     'action' => 'diagnostics.dbsize', 'audit_logged' => true, 'command_class' => 'dbsize',
     'result' => ['database_keys' => 42, 'raw_output' => 'private data'],

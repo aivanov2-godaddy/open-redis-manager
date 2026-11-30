@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 15,
+$assert($actionReadCount($whmPage) === 16,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -127,7 +127,7 @@ $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\Sess
 
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
-    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.control', 'fleet.diagnostics',
+    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
     'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
@@ -157,6 +157,10 @@ foreach ($guardedActions as $guardedAction => $guardedRequest) {
 $assert(str_contains($whmPage, '$fleetDiagnosticsRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.diagnostics'"),
     'require root authorization and the WHM session guard for fleet.diagnostics');
+$assert(str_contains($whmPage, '$fleetCommandRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
+    && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.command'")
+    && str_contains($whmPage, 'executeFleetCommand($username, $arguments, $confirmed)'),
+    'require root authorization and the WHM session guard for fleet.command');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$updateAction = \$_POST['orm_action'] ?? null;")
     && str_contains($whmPage, "in_array(\$updateAction, ['update.preview', 'update.apply', 'update.status'], true)"),
     'guard every signed-update action behind root authorization and the WHM session guard');

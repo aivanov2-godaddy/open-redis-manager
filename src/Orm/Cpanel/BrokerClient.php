@@ -1377,6 +1377,170 @@ final class BrokerClient
         ];
     }
 
+    /** @param list<string> $arguments
+     *  @return array{success:bool,version:int,username?:string,audit_logged?:bool,output?:string,error?:string}|null
+     */
+    public function executeFleetCommand(string $username, array $arguments, bool $confirmed): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1 || !$confirmed
+            || $arguments === [] || count($arguments) > 64) {
+            return null;
+        }
+        $encodedArguments = [];
+        $totalBytes = 0;
+        foreach ($arguments as $argument) {
+            if (!is_string($argument) || strlen($argument) > 4096) {
+                return null;
+            }
+            $totalBytes += strlen($argument);
+            if ($totalBytes > 8192) {
+                return null;
+            }
+            $encodedArguments[] = base64_encode($argument);
+        }
+        if (preg_match('/\A[A-Za-z][A-Za-z0-9_.:-]{0,63}\z/', $arguments[0]) !== 1) {
+            return null;
+        }
+        $request = json_encode(
+            ['command_b64' => $encodedArguments, 'confirmed' => true, 'operation' => 'fleet.command', 'username' => $username, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ) . "\n";
+        if (strlen($request) > 16384) {
+            return null;
+        }
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 10)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 8, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1 || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($decoded['success']) {
+            if ($keys !== ['action', 'audit_logged', 'output_base64', 'state', 'success', 'username', 'version']
+                || ($decoded['action'] ?? null) !== 'cli.execute' || ($decoded['username'] ?? null) !== $username
+                || ($decoded['state'] ?? null) !== 'running' || !is_bool($decoded['audit_logged'] ?? null)
+                || !is_string($decoded['output_base64'] ?? null) || strlen($decoded['output_base64']) > 87384
+                || preg_match('/\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/', $decoded['output_base64']) !== 1) {
+                return null;
+            }
+            $output = base64_decode($decoded['output_base64'], true);
+            if (!is_string($output) || strlen($output) > 65536 || base64_encode($output) !== $decoded['output_base64']) {
+                return null;
+            }
+            return [
+                'audit_logged' => $decoded['audit_logged'],
+                'output' => $output,
+                'success' => true,
+                'username' => $username,
+                'version' => 1,
+            ];
+        }
+        if (!in_array($keys, [
+            ['action', 'audit_logged', 'error', 'success', 'username', 'version'],
+            ['error', 'success', 'version'],
+        ], true) || ($decoded['error'] ?? null) === null
+            || !in_array($decoded['error'], ['account_unavailable', 'not_configured', 'not_running', 'command_unavailable', 'rate_limited', 'operation_failed'], true)) {
+            return null;
+        }
+        if (isset($decoded['action']) && ($decoded['action'] !== 'cli.execute' || ($decoded['username'] ?? null) !== $username
+            || !is_bool($decoded['audit_logged'] ?? null))) {
+            return null;
+        }
+        return [
+            'audit_logged' => $decoded['audit_logged'] ?? false,
+            'error' => $decoded['error'],
+            'success' => false,
+            'username' => $username,
+            'version' => 1,
+        ];
+    }
+
+    /** @return list<string>|null */
+    public static function parseRedisCommandLine(string $line): ?array
+    {
+        if (strlen($line) > 4096 || str_contains($line, "\0") || str_contains($line, "\r") || str_contains($line, "\n")) {
+            return null;
+        }
+        $arguments = [];
+        $argument = '';
+        $quote = null;
+        $started = false;
+        $totalBytes = 0;
+        $length = strlen($line);
+        for ($index = 0; $index < $length; $index++) {
+            $character = $line[$index];
+            if (ord($character) < 0x20 && $character !== "\t") {
+                return null;
+            }
+            if ($character === '\\') {
+                if ($index + 1 >= $length) {
+                    return null;
+                }
+                $next = $line[++$index];
+                if ($next === 'x') {
+                    if ($index + 2 >= $length || preg_match('/\A[0-9a-fA-F]{2}\z/', $line[$index + 1] . $line[$index + 2]) !== 1) {
+                        return null;
+                    }
+                    $argument .= chr(hexdec($line[$index + 1] . $line[$index + 2]));
+                    $index += 2;
+                } else {
+                    $escapes = ['n' => "\n", 'r' => "\r", 't' => "\t", '\\' => '\\', '"' => '"', "'" => "'", ' ' => ' '];
+                    if (!array_key_exists($next, $escapes)) {
+                        return null;
+                    }
+                    $argument .= $escapes[$next];
+                }
+                $started = true;
+            } elseif ($quote !== null) {
+                if ($character === $quote) {
+                    $quote = null;
+                } else {
+                    $argument .= $character;
+                }
+                $started = true;
+            } elseif ($character === '"' || $character === "'") {
+                $quote = $character;
+                $started = true;
+            } elseif ($character === ' ' || $character === "\t") {
+                if ($started) {
+                    $arguments[] = $argument;
+                    $totalBytes += strlen($argument);
+                    if (count($arguments) > 64 || $totalBytes > 8192) {
+                        return null;
+                    }
+                    $argument = '';
+                    $started = false;
+                }
+            } else {
+                $argument .= $character;
+                $started = true;
+            }
+            if (strlen($argument) > 4096) {
+                return null;
+            }
+        }
+        if ($quote !== null) {
+            return null;
+        }
+        if ($started) {
+            $arguments[] = $argument;
+            $totalBytes += strlen($argument);
+        }
+        return $arguments !== [] && count($arguments) <= 64 && $totalBytes <= 8192
+            && preg_match('/\A[A-Za-z][A-Za-z0-9_.:-]{0,63}\z/', $arguments[0]) === 1
+            ? $arguments : null;
+    }
+
     /** @return array{success:bool,version:int,username?:string,action?:string,audit_logged?:bool,finding?:string,state?:string,repair?:string,error?:string}|null */
     public function scanFleetRecovery(string $username): ?array
     {

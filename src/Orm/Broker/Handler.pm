@@ -147,6 +147,19 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.command') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'cli.execute') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $command_response = eval { $fleet_inventory->execute_command($request->{username}, $request->{command}) };
+                $response = ref($command_response) eq 'HASH' ? $command_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.recovery.scan'
             || $request->{operation} eq 'fleet.recovery.repair') {
             my $action = $request->{operation} eq 'fleet.recovery.scan' ? 'recovery.scan'

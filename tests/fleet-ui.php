@@ -39,6 +39,17 @@ $assert(str_contains($whm, "'info_memory' => ['label' => 'INFO memory'")
     && str_contains($whm, 'name="command_class"') && str_contains($whm, 'Run read-only probe')
     && str_contains($whm, 'diagnoseFleetAccount($username, $commandClass)'),
     'offer an accessible fixed diagnostic-class selector and execute only the selected class');
+$assert(str_contains($whm, 'parseRedisCommandLine($commandLine)')
+    && str_contains($whm, 'executeFleetCommand($username, $arguments, $confirmed)')
+    && str_contains($whm, 'value="fleet.command"')
+    && str_contains($whm, 'I confirm this command may expose, change, or delete data')
+    && str_contains($whm, 'htmlspecialchars($fleetCommandResult[\'output\'], ENT_QUOTES | ENT_SUBSTITUTE, \'UTF-8\')'),
+    'offer root WHM one-command execution with explicit acknowledgement and escaped output');
+$assert(str_contains($whm, 'Cache-Control: private, no-store, max-age=0')
+    && str_contains($whm, 'Referrer-Policy: no-referrer')
+    && str_contains($whm, 'Timed-out commands may already have been accepted')
+    && str_contains($whm, 'does not target cPanel EA Podman containers'),
+    'mark command output private and explain timeout and backend scope limits');
 $assert(str_contains($whm, "'slowlog' => ['label' => 'SLOWLOG GET'")
     && str_contains($whm, "\$fleetDiagnosticsResult['command_class'] === 'slowlog'")
     && str_contains($whm, 'command arguments, client addresses, client names, and raw replies are discarded by the broker')
