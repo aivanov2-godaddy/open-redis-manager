@@ -1466,9 +1466,14 @@ is($migration_unit_state, 'active', 'leave the verified Valkey service running')
 
 my $backup_root_path = "$data_instances/.orm-backups";
 my $account_backup_path = "$backup_root_path/ormtest";
-my $created_backup = $manager->dispatch('backup.create', $account);
+my $backup_create_frame = JSON::PP->new->canonical(1)->encode({ operation => 'backup.create', version => 1 }) . "\n";
+my $created_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $backup_create_frame, $account->{uid}, $resolver, $manager,
+));
 ok($created_backup->{success} && $created_backup->{backup}->{size_bytes} > 0,
     'create an account-scoped RDB snapshot for a running instance');
+is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'backup.create', 'success', 'running'],
+    'audit cPanel backup creation with the kernel peer UID and normalized outcome only');
 like($created_backup->{backup}->{id}, qr/\Asnapshot-[0-9]{10}-[a-f0-9]{8}[.]rdb\z/, 'return only the generated snapshot identifier');
 my @backup_root_stat = stat($backup_root_path);
 is($backup_root_stat[4], $<, 'shared backup root is controlled by the privileged manager');
@@ -1497,8 +1502,13 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
 ok(!(grep { $_->{id} eq $created_backup->{backup}->{id} } @{$listed_backups->{backups}}),
     'remove the oldest snapshot only after its replacements complete');
 $fail_backup_once = 1;
-is($manager->dispatch('backup.create', $account)->{error}, 'backup_failed',
+my $failed_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $backup_create_frame, $account->{uid}, $resolver, $manager,
+));
+is($failed_backup->{error}, 'backup_failed',
     'reject a failed RDB transfer and remove its partial temporary file');
+is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'backup.create', 'failure', 'running'],
+    'audit failed backup creation without recording snapshot identifiers or raw errors');
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'preserve existing snapshots after a failed backup');
