@@ -623,7 +623,7 @@ sub _auth_audit {
 sub audit_account_operation {
     my ($self, $actor_uid, $account, $operation, $response) = @_;
     my %actions = map { $_ => 1 } qw(
-        instance.provision instance.configure instance.start instance.stop
+        instance.provision instance.configure instance.start instance.stop backup.create
     );
     return 0 if ref($account) ne 'HASH' || !_valid_account($account)
         || !defined($actor_uid) || ref($actor_uid) || $actor_uid !~ /\A[0-9]{1,10}\z/

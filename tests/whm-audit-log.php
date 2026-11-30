@@ -79,6 +79,18 @@ $restoreAudit = $reader->read($now - 3600, $now, ['account' => 'acct01', 'action
 $assert($restoreAudit['record_count'] === 1 && $restoreAudit['records'][0]['source'] === 'orm-broker'
     && $restoreAudit['records'][0]['state'] === 'running',
     'Recognize and filter successful cPanel backup restore audit events.');
+$backupCreateReader = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => 'ok',
+    'lines' => $identifier === 'orm-broker' ? [
+        $journal('orm-broker', 'account_operation actor_uid=1000 account=acct01 action=backup.create result=success state=running', $now - 4),
+        $journal('orm-broker', 'account_operation actor_uid=1000 account=acct01 action=backup.create result=failure state=running', $now - 5),
+    ] : [],
+]);
+$backupCreateAudit = $backupCreateReader->read($now - 60, $now, ['account' => 'acct01', 'action' => 'backup.create']);
+$assert($backupCreateAudit['record_count'] === 2 && $backupCreateAudit['records'][0]['result'] === 'success'
+    && $backupCreateAudit['records'][1]['result'] === 'failure'
+    && $backupCreateAudit['records'][0]['actor'] === '1000',
+    'Recognize successful and failed metadata-only cPanel backup creation events.');
 $assert($result['sources'][0]['status'] === 'partial' && $result['sources'][0]['unrecognized_rows'] === 3, 'Mark sources partial when rows cannot be safely recognized.');
 $filtered = $reader->read($now - 3600, $now, ['account' => 'acct01', 'action' => 'auth.rotate', 'result' => 'success']);
 $assert($filtered['record_count'] === 1 && $filtered['records'][0]['actor'] === '1000', 'Filter normalized records by account, action, and result.');
