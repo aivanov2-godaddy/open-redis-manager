@@ -367,7 +367,30 @@ if (function_exists('posix_geteuid')) {
     $unsafe = WhmSecurityReport::consumeRateLimit($now, $unsafeDirectory . '/report-rate');
     $assert(!$unsafe['allowed'], 'fail closed when the report rate-limit directory is group/world writable');
 
+    $canaryPath = $directory . '/canary';
+    $canaryContents = 'rate-limit target must remain unchanged';
+    $assert(file_put_contents($canaryPath, $canaryContents) === strlen($canaryContents)
+        && chmod($canaryPath, 0600), 'prepare a private rate-limit path canary');
+    $canaryHash = hash_file('sha256', $canaryPath);
+
+    $symlinkPath = $directory . '/report-rate-symlink';
+    $assert(symlink($canaryPath, $symlinkPath), 'create a symlink rate-limit fixture');
+    $symlinkResult = WhmSecurityReport::consumeRateLimit($now, $symlinkPath);
+    $assert(!$symlinkResult['allowed'] && hash_file('sha256', $canaryPath) === $canaryHash,
+        'reject a symlink rate-limit path without changing its target');
+
+    $hardlinkPath = $directory . '/report-rate-hardlink';
+    $assert(link($canaryPath, $hardlinkPath), 'create a hard-link rate-limit fixture');
+    $hardlinkResult = WhmSecurityReport::consumeRateLimit($now, $hardlinkPath);
+    clearstatcache(true, $canaryPath);
+    $assert(!$hardlinkResult['allowed'] && hash_file('sha256', $canaryPath) === $canaryHash
+        && (fileperms($canaryPath) & 0777) === 0600,
+        'reject a hard-linked rate-limit path without changing its target');
+
     @unlink($ratePath);
+    @unlink($symlinkPath);
+    @unlink($hardlinkPath);
+    @unlink($canaryPath);
     @rmdir($unsafeDirectory);
     @rmdir($directory);
 } else {
