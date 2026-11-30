@@ -168,6 +168,24 @@ $assert($auditActions === ['export', 'search']
     && str_contains($whmPage, "\$auditRequest = \$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && in_array(\$_POST['orm_audit_action'] ?? null, ['search', 'export'], true)"),
     'guard the fixed WHM audit search/export actions behind root authorization and the WHM session guard');
 
+$templatePhpBlocks = static function (string $page, int $templateStart): string {
+    preg_match_all('/<\?(?:php|=)(.*?)\?>/s', substr($page, $templateStart), $blocks);
+    return implode("\n", $blocks[1] ?? []);
+};
+$cpanelTemplateStart = strpos($cpanelPage, '?>');
+$whmHeaderStart = strpos($whmPage, "WHM::header('Open Redis Manager'");
+$whmTemplateStart = is_int($whmHeaderStart) ? strpos($whmPage, '?>', $whmHeaderStart) : false;
+$assert(is_int($cpanelTemplateStart) && is_int($whmTemplateStart),
+    'identify the start of the cPanel and WHM rendered templates');
+if (is_int($cpanelTemplateStart) && is_int($whmTemplateStart)) {
+    $privilegedTemplatePattern = '/\b(?:BrokerClient|PodmanLifecycleManager|shell_exec|exec|passthru|fpassthru|proc_open|popen|system|file_put_contents|unlink|rename|chmod|chown|mkdir)\s*(?:\(|::)|\$(?:instanceClient|fleetClient)\s*->/i';
+    $cpanelTemplatePhp = $templatePhpBlocks($cpanelPage, $cpanelTemplateStart);
+    $whmTemplatePhp = $templatePhpBlocks($whmPage, $whmTemplateStart);
+    $assert(preg_match($privilegedTemplatePattern, $cpanelTemplatePhp) === 0
+        && preg_match($privilegedTemplatePattern, $whmTemplatePhp) === 0,
+        'keep privileged broker, Podman, process, and filesystem operations out of rendered templates');
+}
+
 $liveHarness = file_get_contents(__DIR__ . '/cpanel-live-session-token-smoke.py');
 $assert(is_string($liveHarness)
     && str_contains($liveHarness, 'INVALID_ACTION = "orm-csrf-probe-unsupported"')
