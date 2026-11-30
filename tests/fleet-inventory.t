@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use MIME::Base64 qw(encode_base64);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use JSON::PP ();
@@ -67,6 +68,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     our @MIGRATION_CALLS;
     our @MIGRATION_PREFLIGHT_CALLS;
     our @DIAGNOSTICS_CALLS;
+    our @COMMAND_CALLS;
     our @AUTH_ROTATE_CALLS;
     our @RECOVERY_HEALTH_CALLS;
     our @RECOVERY_CALLS;
@@ -206,6 +208,12 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             command_class => $command_class,
             result => $results{$command_class},
         };
+    }
+    sub execute_command {
+        my ($self, $account, $arguments) = @_;
+        push @COMMAND_CALLS, [$account->{name}, [@{$arguments}]];
+        return { success => 0, error => 'not_running' } if $account->{name} ne 'acct01';
+        return { success => 1, state => 'running', output_base64 => MIME::Base64::encode_base64("OK\n", '') };
     }
     sub recovery_health_check {
         my ($self, $account) = @_;
@@ -364,6 +372,30 @@ ok($diagnostics->{success} && $diagnostics->{command_class} eq 'dbsize'
 is_deeply($Local::FleetManager::DIAGNOSTICS_CALLS[-1], ['acct01', 'dbsize'], 'route diagnostics only to the trusted selected account and class');
 is_deeply($audit[-1], [0, 'acct01', 'diagnostics.dbsize', 'success', 'running'],
     'audit the selected command class without storing command output or values');
+my @command_arguments = ('SET', 'cache key', 'secret-value');
+my $command_request = '{"command_b64":[' . join(',', map { '"' . encode_base64($_, '') . '"' } @command_arguments)
+    . '],"confirmed":true,"operation":"fleet.command","username":"acct01","version":1}' . "\n";
+my $command_response = $inventory->execute_command('acct01', \@command_arguments);
+ok($command_response->{success} && $command_response->{output_base64} eq encode_base64("OK\n", ''),
+    'return a bounded command result for the resolved managed account');
+is_deeply($Local::FleetManager::COMMAND_CALLS[-1], ['acct01', \@command_arguments],
+    'send only parsed argv to the manager for the trusted account identity');
+is_deeply($audit[-1], [0, 'acct01', 'cli.execute', 'success', 'running'],
+    'audit command execution using fixed metadata only');
+unlike(JSON::PP->new->canonical->encode($audit[-1]), qr/secret-value|cache key|SET|OK/,
+    'never include command arguments or output in the audit event');
+like(Orm::Broker::Handler->handle_frame($command_request, 0, undef, undef, $inventory),
+    qr/"success":true/, 'allow a root peer to execute the confirmed bounded command');
+my $command_call_count = scalar @Local::FleetManager::COMMAND_CALLS;
+like(Orm::Broker::Handler->handle_frame($command_request, 10001, undef, undef, $inventory),
+    qr/"error":"not_authorized"/, 'deny non-root peers before command execution');
+is(scalar @Local::FleetManager::COMMAND_CALLS, $command_call_count,
+    'non-root command requests never reach the instance manager');
+is_deeply($audit[-1], [10001, 'acct01', 'cli.execute', 'not_authorized', 'unavailable'],
+    'record denied command attempts without argv or output');
+$inventory->audit_rate_limited(0, 'acct01', 'cli.execute');
+is_deeply($audit[-1], [0, 'acct01', 'cli.execute', 'rate_limited', 'unavailable'],
+    'audit command rate limits using a fixed action label');
 ok(!Orm::Broker::FleetInventory::_valid_diagnostic_result('dbsize', { database_keys => 9_000_000_000_000_001 }),
     'reject selected diagnostic integers above the shared PHP-safe boundary');
 my $commandstats_request = '{"command_class":"info_commandstats","operation":"fleet.diagnostics","username":"acct01","version":1}' . "\n";

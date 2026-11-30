@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Fcntl qw(:mode);
 use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
 use Sys::Syslog qw(:standard :macros);
 use Orm::Broker::PodmanMetricsCollector;
 
@@ -281,6 +282,50 @@ sub diagnostics {
     my $error = defined($result->{error}) && !ref($result->{error})
         && $result->{error} =~ /\A(?:not_configured|not_running|diagnostics_unavailable|rate_limited)\z/
         ? $result->{error} : 'operation_failed';
+    my $audited = _audit_event($self, 0, $username, $action, $error, 'unavailable');
+    return _fleet_failure($error, $username, $action, $audited);
+}
+
+sub execute_command {
+    my ($self, $username, $arguments) = @_;
+    my $action = 'cli.execute';
+    return _fleet_failure('invalid_request', $username, $action, 0)
+        if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+        || ref($arguments) ne 'ARRAY' || !@{$arguments} || @{$arguments} > 64;
+
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    if (ref($account) ne 'HASH' || $account->{name} ne $username) {
+        my $audited = _audit_event($self, 0, $username, $action, 'account_unavailable', 'unavailable');
+        return _fleet_failure('account_unavailable', $username, $action, $audited);
+    }
+
+    my $result = eval { $self->{instance_manager}->execute_command($account, $arguments) }
+        if defined($self->{instance_manager}) && eval { $self->{instance_manager}->can('execute_command') };
+    if (ref($result) eq 'HASH' && $result->{success}) {
+        my $encoded = $result->{output_base64};
+        my $output = defined($encoded) && !ref($encoded) && length($encoded) <= 87384
+            && $encoded =~ /\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/
+            ? decode_base64($encoded) : undef;
+        if (!defined($output) || length($output) > 65536 || encode_base64($output, '') ne $encoded
+            || ($result->{state} // '') ne 'running') {
+            my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
+            return _fleet_failure('operation_failed', $username, $action, $audited);
+        }
+        my $audited = _audit_event($self, 0, $username, $action, 'success', 'running');
+        return {
+            action => $action,
+            audit_logged => $audited ? JSON::PP::true : JSON::PP::false,
+            output_base64 => $encoded,
+            state => 'running',
+            success => JSON::PP::true,
+            username => $username,
+            version => 1,
+        };
+    }
+
+    my $error = ref($result) eq 'HASH' && defined($result->{error}) && !ref($result->{error})
+        && $result->{error} =~ /\A(?:not_configured|not_running|command_unavailable|rate_limited)\z/
+        ? $result->{error} : 'command_unavailable';
     my $audited = _audit_event($self, 0, $username, $action, $error, 'unavailable');
     return _fleet_failure($error, $username, $action, $audited);
 }
@@ -882,7 +927,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 
@@ -891,7 +936,7 @@ sub audit_rate_limited {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'recovery.scan' if !defined($action) || ref($action)
-        || $action !~ /\A(?:auth\.rotate|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:auth\.rotate|cli\.execute|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'rate_limited', 'unavailable');
 }
 

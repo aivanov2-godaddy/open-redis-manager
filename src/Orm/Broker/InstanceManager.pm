@@ -91,6 +91,7 @@ sub new {
         restore_state_timeout => defined($args{restore_state_timeout}) ? $args{restore_state_timeout} : 20,
         metrics_probe => $args{metrics_probe},
         redis_cli_call => $args{redis_cli_call},
+        redis_command_call => $args{redis_command_call},
         slowlog_reply_call => $args{slowlog_reply_call},
         config_get => $args{config_get},
         config_set => $args{config_set},
@@ -885,6 +886,37 @@ sub read_diagnostic_command {
     return {
         command_class => $command_class,
         result => $result,
+        state => 'running',
+        success => JSON::PP::true,
+        version => 1,
+    };
+}
+
+sub execute_command {
+    my ($self, $account, $arguments) = @_;
+    return _failure('invalid_request') if !_valid_account($account) || ref($arguments) ne 'ARRAY'
+        || !@{$arguments} || @{$arguments} > 64;
+    my $total_bytes = 0;
+    for my $argument (@{$arguments}) {
+        return _failure('invalid_request') if !defined($argument) || ref($argument) || length($argument) > 4096;
+        $total_bytes += length($argument);
+        return _failure('invalid_request') if $total_bytes > 8192;
+    }
+    return _failure('invalid_request') if $arguments->[0] !~ /\A[A-Za-z][A-Za-z0-9_.:-]{0,63}\z/;
+
+    my $status = $self->status($account);
+    return $status if ref($status) ne 'HASH' || !$status->{success};
+    return _failure('not_configured') if $status->{state} eq 'not_configured';
+    return _failure('not_running') if $status->{state} ne 'running';
+
+    my $manifest = $self->_read_manifest($account);
+    return _failure('command_unavailable') if ref($manifest) ne 'HASH'
+        || ($manifest->{backend} // '') !~ /\A(?:redis|valkey)\z/;
+    my $output = $self->_run_redis_command($manifest->{backend}, $manifest->{socket}, @{$arguments});
+    return _failure('command_unavailable') if !defined($output) || ref($output) || length($output) > 65536;
+
+    return {
+        output_base64 => encode_base64($output, ''),
         state => 'running',
         success => JSON::PP::true,
         version => 1,
@@ -1996,6 +2028,46 @@ sub _redis_config_set {
     return 0 if $socket !~ m{\A/var/lib/orm-instances/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
     my $output = _run_redis_cli($self, $backend, $socket, 'CONFIG', 'SET', $parameter, $value);
     return defined($output) && $output eq "OK\n" ? 1 : 0;
+}
+
+sub _run_redis_command {
+    my ($self, $backend, $socket, @arguments) = @_;
+    return undef if !defined($backend) || $backend !~ /\A(?:redis|valkey)\z/
+        || !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/[a-zA-Z0-9_-]{1,16}/redis\.sock\z}
+        || !@arguments || @arguments > 64;
+    if (ref($self->{redis_command_call}) eq 'CODE') {
+        my $output = eval { $self->{redis_command_call}->($backend, $socket, @arguments) };
+        return undef if !defined($output) || ref($output) || length($output) > 65536;
+        return $output;
+    }
+
+    my ($auth_valid, $auth_secret) = $self->_auth_secret_for_socket($socket);
+    return undef if !$auth_valid;
+    my $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+    return undef if !$client;
+    binmode($client);
+
+    my ($output, $completed) = (undef, 0);
+    eval {
+        local $SIG{ALRM} = sub { die "command_timeout\n" };
+        alarm(5);
+        if (defined($auth_secret)) {
+            my $auth_request = _redis_resp_command('AUTH', $auth_secret);
+            die "command_auth_write_failed\n" if !print {$client} $auth_request;
+            die "command_auth_failed\n" if !Orm::Broker::SlowLogReader->expect_simple_ok($client);
+        }
+        my $request = _redis_resp_command(@arguments);
+        die "command_write_failed\n" if !print {$client} $request;
+        $output = Orm::Broker::SlowLogReader->read_command_output($client);
+        die "command_response_invalid\n" if !defined($output);
+        $completed = 1;
+        alarm(0);
+    };
+    alarm(0);
+    close($client);
+    return undef if !$completed;
+    return $output;
 }
 
 sub _run_redis_cli {
@@ -3774,6 +3846,91 @@ sub expect_simple_ok {
     my $marker = _read_bytes($state, 1);
     my $line = _read_line($state);
     return defined($marker) && $marker eq '+' && defined($line) && $line eq 'OK';
+}
+
+sub read_command_output {
+    my ($class, $handle) = @_;
+    return undef if !defined($handle);
+    my $state = { handle => $handle, bytes => 0, elements => 0 };
+    return _read_command_reply($state, 0);
+}
+
+sub _read_command_reply {
+    my ($state, $depth) = @_;
+    return undef if $depth > 16;
+    my $marker = _read_bytes($state, 1);
+    return undef if !defined($marker);
+
+    if ($marker eq '+' || $marker eq '-' || $marker eq ':' || $marker eq ','
+        || $marker eq '#' || $marker eq '(') {
+        my $line = _read_command_line($state);
+        return undef if !defined($line);
+        return $line . "\n" if $marker eq '+' || $marker eq ':' || $marker eq ','
+            || $marker eq '#' || $marker eq '(';
+        return '(error) ' . $line . "\n";
+    }
+    if ($marker eq '_' ) {
+        my $line = _read_command_line($state);
+        return defined($line) && $line eq '' ? "(nil)\n" : undef;
+    }
+    if ($marker eq '$' || $marker eq '!' || $marker eq '=') {
+        my $line = _read_command_line($state);
+        return undef if !defined($line);
+        if ($line eq '-1' && $marker eq '$') {
+            return "(nil)\n";
+        }
+        return undef if $line !~ /\A(?:0|[1-9][0-9]{0,5})\z/ || $line > $MAX_REPLY_BYTES;
+        my $payload = _read_bytes($state, 0 + $line);
+        my $terminator = _read_bytes($state, 2);
+        return undef if !defined($payload) || !defined($terminator) || $terminator ne "\r\n";
+        my $prefix = $marker eq '!' ? '(error) ' : '';
+        my $output = $prefix . $payload;
+        $output .= "\n" if $output !~ /\n\z/;
+        return $output;
+    }
+    if ($marker eq '*' || $marker eq '~' || $marker eq '>' || $marker eq '%') {
+        my $line = _read_command_line($state);
+        return undef if !defined($line) || $line !~ /\A(?:-1|0|[1-9][0-9]{0,4})\z/;
+        return "(nil)\n" if $line eq '-1';
+        my $count = 0 + $line;
+        my $width = $marker eq '%' ? 2 : 1;
+        $state->{elements} += $count * $width;
+        return undef if $state->{elements} > 4096;
+        return $marker eq '%' ? "(empty map)\n" : "(empty array)\n" if $count == 0;
+        my $output = '';
+        for (1 .. $count) {
+            my $key = _read_command_reply($state, $depth + 1);
+            return undef if !defined($key);
+            if ($marker eq '%') {
+                my $value = _read_command_reply($state, $depth + 1);
+                return undef if !defined($value);
+                $key =~ s/\n\z//;
+                $value =~ s/\n\z//;
+                $output .= $key . ' => ' . $value . "\n";
+            } else {
+                $output .= $key;
+            }
+            return undef if length($output) > $MAX_REPLY_BYTES;
+        }
+        return $output;
+    }
+    return undef;
+}
+
+sub _read_command_line {
+    my ($state) = @_;
+    my $line = '';
+    while (length($line) < 65536) {
+        my $byte = _read_bytes($state, 1);
+        return undef if !defined($byte);
+        if ($byte eq "\r") {
+            my $lf = _read_bytes($state, 1);
+            return defined($lf) && $lf eq "\n" ? $line : undef;
+        }
+        return undef if $byte eq "\n";
+        $line .= $byte;
+    }
+    return undef;
 }
 
 sub _read_array_length {
