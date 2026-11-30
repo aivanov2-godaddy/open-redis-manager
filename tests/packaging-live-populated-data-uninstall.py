@@ -5,8 +5,9 @@ Run as root on a disposable cPanel & WHM host from an exact ORM source tree:
   python3 tests/packaging-live-populated-data-uninstall.py --preflight
   python3 tests/packaging-live-populated-data-uninstall.py --confirm-live-operation
 
-The check requires one stopped ORM-managed test instance and an already-correct
-account-create hook. It creates one small, uniquely named sentinel, checks
+The check requires one stopped ORM-managed test instance, inactive per-account
+metrics units, and an already-correct account-create hook. It creates one small,
+uniquely named sentinel, checks
 idempotent install, uninstalls the ORM control plane, verifies the instance
 metadata and data remain byte-for-byte unchanged, then reinstalls the exact
 source package and restores the captured broker/timer states. It removes only
@@ -28,6 +29,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,17 @@ SENTINEL_CONTENT = b"ORM live data-preservation check; synthetic data only.\n"
 IDEMPOTENT_INSTALL_MARKER = "already matches this package; account-create hook registration is verified."
 RESTORABLE_ACTIVE_STATES = {"active", "inactive"}
 RESTORABLE_ENABLED_STATES = {"enabled", "enabled-runtime", "disabled"}
+OBSERVED_ENABLED_STATES = {
+    "enabled",
+    "enabled-runtime",
+    "disabled",
+    "static",
+    "indirect",
+    "masked",
+    "generated",
+    "transient",
+    "not-found",
+}
 INSTALL_MANAGED_UNITS = (
     "orm-broker.service",
     "orm-provider-events.timer",
@@ -63,6 +76,27 @@ class LiveCheckError(RuntimeError):
 
 class LifecycleCommandTimeout(LiveCheckError):
     """An install or uninstall exceeded its deadline and was interrupted."""
+
+
+class LifecycleCommandInterrupted(LiveCheckError):
+    """An install or uninstall was interrupted and its process group was reaped."""
+
+
+def stop_lifecycle_process_group(process: subprocess.Popen[str]) -> tuple[str, str]:
+    """Give shell rollback traps time to run before escalating termination."""
+    for timeout_signal, grace in ((signal.SIGINT, 60), (signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(process.pid, timeout_signal)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            process.kill()
+        try:
+            return process.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+    process.kill()
+    return process.communicate()
 
 
 def run_command(argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
@@ -104,27 +138,21 @@ def run_lifecycle_command(argv: list[str], timeout: int) -> subprocess.Completed
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        for timeout_signal, grace in ((signal.SIGINT, 15), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-            try:
-                os.killpg(process.pid, timeout_signal)
-            except ProcessLookupError:
-                pass
-            except OSError:
-                process.kill()
-            try:
-                stdout, stderr = process.communicate(timeout=grace)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        else:
-            process.kill()
-            stdout, stderr = process.communicate()
+        stdout, stderr = stop_lifecycle_process_group(process)
         if len(stdout.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT \
                 or len(stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
             raise LiveCheckError("a lifecycle command exceeded its bounded output limit")
         raise LifecycleCommandTimeout(
             "a lifecycle command timed out; its process group received graceful interrupt and bounded termination"
         )
+    except (KeyboardInterrupt, LifecycleCommandInterrupted) as error:
+        stdout, stderr = stop_lifecycle_process_group(process)
+        if len(stdout.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT \
+                or len(stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
+            raise LiveCheckError("a lifecycle command exceeded its bounded output limit") from error
+        raise LifecycleCommandInterrupted(
+            "a lifecycle command was interrupted; its process group received graceful interrupt and bounded termination"
+        ) from error
     if len(stdout.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT \
             or len(stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
         raise LiveCheckError("a lifecycle command exceeded its bounded output limit")
@@ -269,6 +297,8 @@ def restore_unit_state(unit: str, active_before: str, enabled_before: str, runne
         if enabled_before == "enabled":
             command = ["systemctl", "enable", unit]
         elif enabled_before == "enabled-runtime":
+            if runner(["systemctl", "disable", unit]).returncode != 0:
+                raise LiveCheckError("persistent unit enablement could not be removed before runtime restoration")
             command = ["systemctl", "enable", "--runtime", unit]
         else:
             command = ["systemctl", "disable", unit]
@@ -321,6 +351,34 @@ def restore_install_service_states(previous: dict[str, str], runner=run_command)
         if current != "inactive":
             raise LiveCheckError("an ORM one-shot service did not return to its prior inactive state")
 
+    metrics_timers = [key.removeprefix("active:") for key in previous if key.startswith("active:orm-metrics-collect@") and key.endswith(".timer")]
+    metrics_services = [key.removeprefix("active:") for key in previous if key.startswith("active:orm-metrics-collect@") and key.endswith(".service")]
+    if len(metrics_timers) != 1 or len(metrics_services) != 1:
+        raise LiveCheckError("the per-account metrics unit state was not captured exactly once")
+    metrics_timer = metrics_timers[0]
+    metrics_service = metrics_services[0]
+    for unit in (metrics_timer, metrics_service):
+        if previous[f"active:{unit}"] != "inactive":
+            raise LiveCheckError("a per-account metrics unit was active before the test")
+        current = command_state(
+            ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}, runner
+        )
+        if current == "active":
+            if runner(["systemctl", "stop", unit]).returncode != 0:
+                raise LiveCheckError("a per-account metrics unit could not be returned to its prior idle state")
+    timer_enabled_before = previous[f"enabled:{metrics_timer}"]
+    if timer_enabled_before in RESTORABLE_ENABLED_STATES:
+        restore_unit_state(metrics_timer, "inactive", timer_enabled_before, runner)
+    else:
+        current_enabled = command_state(["systemctl", "is-enabled", metrics_timer], OBSERVED_ENABLED_STATES, runner)
+        current_active = command_state(["systemctl", "is-active", metrics_timer], {"active", "inactive", "failed", "unknown"}, runner)
+        if current_enabled != timer_enabled_before or current_active != "inactive":
+            raise LiveCheckError("the per-account metrics timer did not return to its captured state")
+    service_enabled = command_state(["systemctl", "is-enabled", metrics_service], OBSERVED_ENABLED_STATES, runner)
+    service_active = command_state(["systemctl", "is-active", metrics_service], {"active", "inactive", "failed", "unknown"}, runner)
+    if service_enabled != previous[f"enabled:{metrics_service}"] or service_active != "inactive":
+        raise LiveCheckError("the per-account metrics service did not return to its captured state")
+
 
 def validate_restorable_service_states(services: dict[str, str]) -> None:
     for unit in INSTALL_MANAGED_UNITS:
@@ -333,6 +391,15 @@ def validate_restorable_service_states(services: dict[str, str]) -> None:
     for unit in ("orm-provider-events.service", "orm-podman-metrics.service"):
         if services.get(f"active:{unit}") != "inactive":
             raise LiveCheckError("an ORM one-shot service must be inactive during the uninstall test")
+    metrics_timers = [key.removeprefix("active:") for key in services if key.startswith("active:orm-metrics-collect@") and key.endswith(".timer")]
+    metrics_services = [key.removeprefix("active:") for key in services if key.startswith("active:orm-metrics-collect@") and key.endswith(".service")]
+    if len(metrics_timers) != 1 or len(metrics_services) != 1:
+        raise LiveCheckError("the per-account metrics unit state could not be captured")
+    for unit in (*metrics_timers, *metrics_services):
+        if services.get(f"active:{unit}") != "inactive":
+            raise LiveCheckError("per-account metrics timers and services must be inactive during uninstall")
+        if services.get(f"enabled:{unit}") not in OBSERVED_ENABLED_STATES:
+            raise LiveCheckError("per-account metrics unit enablement could not be verified")
 
 
 def self_test() -> None:
@@ -397,6 +464,40 @@ def self_test() -> None:
         rejected = False
     assert_check(rejected and not unsupported.commands, "reject unsupported prior state before systemd I/O")
 
+    runtime = FakeSystemd()
+    restore_unit_state("orm-test.timer", "active", "enabled-runtime", runtime)
+    assert_check(
+        runtime.enabled == "enabled-runtime"
+        and ["systemctl", "disable", "orm-test.timer"] in runtime.commands
+        and ["systemctl", "enable", "--runtime", "orm-test.timer"] in runtime.commands,
+        "remove persistent enablement before restoring runtime-only enablement",
+    )
+
+    captured = {
+        "active:orm-broker.service": "inactive",
+        "enabled:orm-broker.service": "disabled",
+        "active:orm-provider-events.timer": "inactive",
+        "enabled:orm-provider-events.timer": "disabled",
+        "active:orm-podman-metrics.timer": "inactive",
+        "enabled:orm-podman-metrics.timer": "disabled",
+        "active:orm-instance@test.service": "inactive",
+        "enabled:orm-instance@test.service": "static",
+        "active:orm-provider-events.service": "inactive",
+        "active:orm-podman-metrics.service": "inactive",
+        "active:orm-metrics-collect@test.service": "inactive",
+        "enabled:orm-metrics-collect@test.service": "static",
+        "active:orm-metrics-collect@test.timer": "inactive",
+        "enabled:orm-metrics-collect@test.timer": "static",
+    }
+    try:
+        validate_restorable_service_states(captured)
+        metrics_timer_rejected = False
+        captured["active:orm-metrics-collect@test.timer"] = "active"
+        validate_restorable_service_states(captured)
+    except LiveCheckError:
+        metrics_timer_rejected = True
+    assert_check(metrics_timer_rejected, "reject active per-account metrics timers before uninstall")
+
     if os.name == "posix":
         try:
             run_lifecycle_command(
@@ -409,6 +510,46 @@ def self_test() -> None:
             interrupted = False
         assert_check(interrupted, "interrupt and reap a timed-out lifecycle process group")
 
+        class InterruptibleProcess:
+            pid = 12345
+            returncode = 0
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+                self.calls += 1
+                if self.calls == 1:
+                    raise KeyboardInterrupt
+                return "", ""
+
+        fake_process = InterruptibleProcess()
+        sent_signals: list[int] = []
+        original_popen = subprocess.Popen
+        original_killpg = os.killpg
+        try:
+            subprocess.Popen = lambda *args, **kwargs: fake_process  # type: ignore[assignment]
+            os.killpg = lambda pid, sent_signal: sent_signals.append(sent_signal)  # type: ignore[assignment]
+            try:
+                run_lifecycle_command(["fake-lifecycle"], timeout=1)
+                cancelled = False
+            except LifecycleCommandInterrupted:
+                cancelled = True
+        finally:
+            subprocess.Popen = original_popen
+            os.killpg = original_killpg
+        assert_check(
+            cancelled and sent_signals == [signal.SIGINT] and fake_process.calls == 2,
+            "reap the lifecycle process group before handling a parent Ctrl-C",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="orm-live-sentinel-test.") as temporary_directory:
+            identity = pwd.getpwuid(os.getuid())
+            sentinel, inode, digest, parent_inode = create_sentinel(Path(temporary_directory), identity)
+            verify_sentinel(sentinel, identity, inode, digest)
+            remove_sentinel(sentinel, identity, inode, digest, parent_inode)
+            assert_check(not sentinel.exists(), "remove only the inode-verified sentinel through its pinned directory")
+
     print(f"PASS: live populated-data uninstall state-restoration checks ({checks} assertions)")
 
 
@@ -418,6 +559,8 @@ def system_state(instance_account: str) -> dict[str, str]:
         "orm-provider-events.timer",
         "orm-podman-metrics.timer",
         f"orm-instance@{instance_account}.service",
+        f"orm-metrics-collect@{instance_account}.service",
+        f"orm-metrics-collect@{instance_account}.timer",
     )
     state: dict[str, str] = {}
     for unit in units:
@@ -426,7 +569,7 @@ def system_state(instance_account: str) -> dict[str, str]:
         )
         state[f"enabled:{unit}"] = command_state(
             ["systemctl", "is-enabled", unit],
-            {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "generated", "transient", "not-found"},
+            OBSERVED_ENABLED_STATES,
         )
     for unit in ("orm-provider-events.service", "orm-podman-metrics.service"):
         state[f"active:{unit}"] = command_state(
@@ -492,9 +635,15 @@ fi
     return result.stdout.strip()
 
 
-def create_sentinel(directory: Path, identity: pwd.struct_passwd) -> tuple[Path, tuple[int, int], str]:
+def create_sentinel(
+    directory: Path,
+    identity: pwd.struct_passwd,
+) -> tuple[Path, tuple[int, int], str, tuple[int, int]]:
     token = secrets.token_hex(12)
     sentinel = directory / f"{SENTINEL_PREFIX}{token}"
+    directory_info = directory.lstat()
+    if not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != identity.pw_uid:
+        raise LiveCheckError("the test data directory changed before sentinel creation")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     created_inode: tuple[int, int] | None = None
     try:
@@ -515,14 +664,29 @@ def create_sentinel(directory: Path, identity: pwd.struct_passwd) -> tuple[Path,
         # The file may already exist if a later ownership/mode/write operation
         # failed. Remove it only when this process can still prove it is the
         # regular file created by the exclusive open above.
+        cleanup_directory_fd = -1
         try:
-            info = sentinel.lstat()
-            if created_inode == (info.st_dev, info.st_ino) and stat.S_ISREG(info.st_mode):
-                sentinel.unlink()
+            cleanup_directory_fd = os.open(
+                directory,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+            )
+            parent = os.fstat(cleanup_directory_fd)
+            entry = os.stat(sentinel.name, dir_fd=cleanup_directory_fd, follow_symlinks=False)
+            if (parent.st_dev, parent.st_ino) == (directory_info.st_dev, directory_info.st_ino) \
+                    and created_inode == (entry.st_dev, entry.st_ino) and stat.S_ISREG(entry.st_mode):
+                os.unlink(sentinel.name, dir_fd=cleanup_directory_fd)
         except OSError:
             pass
+        finally:
+            if cleanup_directory_fd >= 0:
+                os.close(cleanup_directory_fd)
         raise LiveCheckError("the synthetic data sentinel could not be created safely") from error
-    return sentinel, (info.st_dev, info.st_ino), hashlib.sha256(SENTINEL_CONTENT).hexdigest()
+    return (
+        sentinel,
+        (info.st_dev, info.st_ino),
+        hashlib.sha256(SENTINEL_CONTENT).hexdigest(),
+        (directory_info.st_dev, directory_info.st_ino),
+    )
 
 
 def verify_sentinel(
@@ -542,6 +706,53 @@ def verify_sentinel(
         raise LiveCheckError("the synthetic sentinel could not be verified") from error
     if content_digest != expected_digest:
         raise LiveCheckError("the synthetic sentinel contents changed")
+
+
+def remove_sentinel(
+    sentinel: Path,
+    identity: pwd.struct_passwd,
+    inode: tuple[int, int],
+    expected_digest: str,
+    parent_inode: tuple[int, int],
+) -> None:
+    """Remove only the verified file through a pinned, no-follow directory fd."""
+    directory_fd = -1
+    file_fd = -1
+    try:
+        directory_fd = os.open(
+            sentinel.parent,
+            os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
+        parent_info = os.fstat(directory_fd)
+        if not stat.S_ISDIR(parent_info.st_mode) or (parent_info.st_dev, parent_info.st_ino) != parent_inode:
+            raise LiveCheckError("the test data directory changed before sentinel cleanup")
+        file_fd = os.open(
+            sentinel.name,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+            dir_fd=directory_fd,
+        )
+        file_info = os.fstat(file_fd)
+        if not stat.S_ISREG(file_info.st_mode) or stat.S_IMODE(file_info.st_mode) != 0o600 \
+                or file_info.st_uid != identity.pw_uid or file_info.st_gid != identity.pw_gid \
+                or (file_info.st_dev, file_info.st_ino) != inode:
+            raise LiveCheckError("the synthetic sentinel identity or permissions changed")
+        digest = hashlib.sha256()
+        with os.fdopen(file_fd, "rb", closefd=False) as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != expected_digest:
+            raise LiveCheckError("the synthetic sentinel contents changed")
+        current = os.stat(sentinel.name, dir_fd=directory_fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != inode or not stat.S_ISREG(current.st_mode):
+            raise LiveCheckError("the synthetic sentinel path changed before removal")
+        os.unlink(sentinel.name, dir_fd=directory_fd)
+    except OSError as error:
+        raise LiveCheckError("the synthetic sentinel could not be removed safely") from error
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        if directory_fd >= 0:
+            os.close(directory_fd)
 
 
 def main() -> int:
@@ -592,9 +803,20 @@ def main() -> int:
         print("PASS: exact source parity, one stopped ORM instance, and restorable service states; no changes made")
         return 0
 
+    def handle_parent_termination(signum: int, _frame: Any) -> None:
+        raise LifecycleCommandInterrupted(f"live check received termination signal {signum}")
+
+    prior_signal_handlers: dict[int, Any] = {}
+    for signal_name in ("SIGTERM", "SIGHUP"):
+        signal_number = getattr(signal, signal_name, None)
+        if signal_number is not None:
+            prior_signal_handlers[signal_number] = signal.getsignal(signal_number)
+            signal.signal(signal_number, handle_parent_termination)
+
     sentinel: Path | None = None
     sentinel_inode: tuple[int, int] | None = None
     sentinel_digest: str | None = None
+    sentinel_parent_inode: tuple[int, int] | None = None
     expected_sentinel_snapshot: dict[str, Any] | None = None
     base_instance_snapshot: dict[str, tuple[str, int, int]] | None = None
     expected_instance_snapshot: dict[str, tuple[str, int, int]] | None = None
@@ -609,7 +831,7 @@ def main() -> int:
         base_instance_snapshot = instance_data_snapshot()
         before = snapshot(test_account)
         validate_restorable_service_states(before["services"])
-        sentinel, sentinel_inode, sentinel_digest = create_sentinel(data_directory, identity)
+        sentinel, sentinel_inode, sentinel_digest, sentinel_parent_inode = create_sentinel(data_directory, identity)
         verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
         expected_sentinel_snapshot = snapshot(test_account)
         validate_restorable_service_states(expected_sentinel_snapshot["services"])
@@ -632,6 +854,8 @@ def main() -> int:
         outcome = "passed"
     except LiveCheckError as error:
         print(f"Live package data preservation check failed: {error}.", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("Live package data preservation check was interrupted; recovery was attempted.", file=sys.stderr)
     except Exception as error:  # Never echo raw host paths, account data, or command output.
         print(f"Live package data preservation check failed ({type(error).__name__}).", file=sys.stderr)
     finally:
@@ -651,10 +875,10 @@ def main() -> int:
             except Exception:
                 cleanup_ok = False
                 print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
-        if sentinel is not None and identity is not None and sentinel_inode is not None and sentinel_digest is not None:
+        if sentinel is not None and identity is not None and sentinel_inode is not None \
+                and sentinel_digest is not None and sentinel_parent_inode is not None:
             try:
-                verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
-                sentinel.unlink()
+                remove_sentinel(sentinel, identity, sentinel_inode, sentinel_digest, sentinel_parent_inode)
             except Exception:
                 cleanup_ok = False
         if base_instance_snapshot is not None:
@@ -663,6 +887,8 @@ def main() -> int:
                     cleanup_ok = False
             except Exception:
                 cleanup_ok = False
+        for signal_number, handler in prior_signal_handlers.items():
+            signal.signal(signal_number, handler)
 
     if not cleanup_ok:
         print("Live package data guard cleanup or original-state verification failed; manual review is required.", file=sys.stderr)
