@@ -23,7 +23,7 @@ The public gallery has three cPanel and nine WHM screenshots. Its cards open an 
 | [WHM branding](../../screenshots/whm-provider-branding.png) | Provider identity, four honestly labelled theme colors, brand palettes, and a synthetic cPanel preview. |
 | [ORM fleet inventory](../../screenshots/whm-fleet.png) | Synthetic root-only account table with service controls and per-account snapshot/restore UI. |
 | [WHM account action preview](../../screenshots/previews/whm-fleet.html) | Synthetic account table with service controls, snapshot states, restore confirmation and per-account result messaging. |
-| [ORM stale metrics preview](../../screenshots/previews/cpanel-monitoring-stale.html) | Synthetic stopped-service view with last-known values, stale marker and sample age guidance; image capture is pending. |
+| [ORM stale metrics preview](../../screenshots/cpanel-monitoring-stale.png) | Synthetic stopped-service view with last-known values, a neutral stopped state, stale marker and sample-age guidance; [HTML source](../../screenshots/previews/cpanel-monitoring-stale.html). |
 | [cPanel connection helpers](../../screenshots/cpanel-connection-details.png) | Synthetic account page with seven socket-based client and application settings, per-example copy controls, and security/runtime notes. |
 | [ORM health guidance](../../screenshots/cpanel-health-guidance.png) | Synthetic account-scoped 25/100 advisory score with 4/4 evidence coverage and actionable memory/client/hit-ratio findings; unknown checks are not passes. |
 | [ORM diagnostics preview](../../screenshots/orm-diagnostics.png) | Synthetic cPanel support panel with a credential-redacted JSON preview and explicit download action. |
