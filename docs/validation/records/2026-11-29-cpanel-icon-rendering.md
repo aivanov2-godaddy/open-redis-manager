@@ -17,10 +17,20 @@ The owner reported that the cPanel group and launcher appeared as solid red bloc
 - Host version: cPanel & WHM 138.0 build 29; installed ORM package: 0.1.0-rc.17.
 - Confirmed the live sprite contains view entries for both ORM icons and renders them using the exact live stylesheet rules. The sanitized [sprite capture](../../../screenshots/validation/cpanel-jupiter-live-sprite-icons-2026-11-29.png) shows the red tile and white cube in both the group and launcher sizes.
 - Confirmed the CSS sprite cache key matches the generated SVG hash after regeneration.
-- The screenshot is a local browser render of the live sprite and CSS, not a fresh authenticated cPanel home-page capture. The selected test account's launcher was not exposed in the home page during this check; its temporary feature-list assignment was restored to the default and the temporary list was removed.
+- The 2026-11-29 capture was a local browser render of the live sprite and CSS, not a fresh authenticated cPanel home-page capture. At that time the selected test account's launcher was not exposed in Tools.
 - No host address, account name, domain, credential, session URL, or private server output is included here.
 
 This verifies the artwork in the generated Jupiter sprite on one test host. It does not establish a supported cPanel/OS matrix or production readiness. See the [compatibility matrix](../compatibility-matrix.md) and [icon registration history](2026-11-20-cpanel-icon-registration.md).
+
+## Follow-up: authenticated launcher verification — 2026-11-30
+
+The missing launcher was traced to the cPanel registration files being created with mode `0600`. ORM's lifecycle lock sets `umask 077`, and `install_plugin` inherited that umask when it wrote the dynamicui entries and Feature Manager description. cPanel logged a permission error while reading the feature description as the account user.
+
+The test host's three ORM registration files were corrected to root-owned mode `0644`, and the plugin was re-registered with `umask 022`. After refreshing the cPanel service and opening a new account session, the Open Redis Manager group and launcher appeared at the bottom of Tools with the red tile and white ORM mark. The fresh, sanitized [authenticated Tools capture](../../../screenshots/validation/cpanel-jupiter-live-icon.png) shows the live result. The account's feature check returned enabled.
+
+The installer fix scopes `umask 022` to plugin registration for installs, upgrades, and rollback restoration. It does not change the lifecycle script's restrictive umask for other files. The test host's credentials, address, account name, and session URL are not included in this record.
+
+The full pre-commit suite, shell syntax checks, and root-only packaging install and upgrade integrity suites passed. The packaging suites used an executable temporary directory on the host.
 
 ## cPanel reference
 

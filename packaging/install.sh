@@ -74,7 +74,7 @@ trap cleanup_on_error EXIT
 
 orm_make_cpanel_archive "$archive"
 registered_cpanel=1
-"$ORM_INSTALL_PLUGIN" "$archive" --theme "$ORM_CPanel_THEME"
+orm_install_cpanel_plugin_registration "$archive" --theme "$ORM_CPanel_THEME"
 
 umask 022
 installed_files=1

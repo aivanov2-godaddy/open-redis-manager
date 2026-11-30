@@ -135,7 +135,7 @@ rollback_uninstall() {
         restore_uninstalled_files || rollback_failed=1
     fi
     if [[ "$cpanel_changed" -eq 1 ]]; then
-        if "$ORM_INSTALL_PLUGIN" "$archive" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
+        if orm_install_cpanel_plugin_registration "$archive" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
             orm_refresh_cpanel_icon_sprite_cache_key
         else
             rollback_failed=1
