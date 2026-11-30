@@ -361,6 +361,42 @@ if (function_exists('posix_geteuid')) {
     $assert($second === ['allowed' => false, 'retry_after' => 50], 'throttle repeated report requests and return a bounded retry delay');
     $assert($third === ['allowed' => true, 'retry_after' => 0], 'allow the next report at the end of the interval');
 
+    if (function_exists('pcntl_fork') && function_exists('pcntl_waitpid')) {
+        $burstPath = $directory . '/burst-rate';
+        $workerCount = 8;
+        $workers = [];
+        for ($worker = 0; $worker < $workerCount; $worker++) {
+            $pid = pcntl_fork();
+            if ($pid === -1) {
+                fwrite(STDERR, "Unable to fork a concurrent rate-limit worker.\n");
+                exit(1);
+            }
+            if ($pid === 0) {
+                $result = WhmSecurityReport::consumeRateLimit($now, $burstPath);
+                $written = file_put_contents($directory . '/burst-' . $worker,
+                    $result['allowed'] ? '1' : '0', LOCK_EX);
+                exit($written === 1 ? 0 : 1);
+            }
+            $workers[] = $pid;
+        }
+        $workersExited = true;
+        foreach ($workers as $pid) {
+            $waited = pcntl_waitpid($pid, $status);
+            $workersExited = $workersExited && $waited === $pid
+                && pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0;
+        }
+        $admitted = 0;
+        for ($worker = 0; $worker < $workerCount; $worker++) {
+            $result = @file_get_contents($directory . '/burst-' . $worker);
+            if ($result === '1') {
+                $admitted++;
+            }
+            @unlink($directory . '/burst-' . $worker);
+        }
+        $assert($workersExited && $admitted === 1,
+            'admit only one report generation when multiple WHM requests race the shared rate limiter');
+    }
+
     $unsafeDirectory = $directory . '/unsafe';
     mkdir($unsafeDirectory, 0777);
     chmod($unsafeDirectory, 0777);

@@ -28,4 +28,4 @@ The report remains rate-limited to one generation per minute. Changing the thres
 
 ## Validation
 
-Automated tests cover default-disabled thresholds, exact and below-threshold comparisons, malformed/unavailable policy handling, process continuity, privacy boundaries, and normalized audit records. One Redis 6.2.24 cPanel Podman cache exposed eviction and processed-command counters but not the optional authentication-failure counter; this is a single-host observation, not a compatibility guarantee. See the [compatibility matrix](../validation/compatibility-matrix.md).
+Automated tests cover default-disabled thresholds, exact and below-threshold comparisons, malformed/unavailable policy handling, process continuity, privacy boundaries, normalized audit records, and concurrent report requests racing the shared one-minute limiter (only one request may be admitted). One Redis 6.2.24 cPanel Podman cache exposed eviction and processed-command counters but not the optional authentication-failure counter; this is a single-host observation, not a compatibility guarantee. See the [compatibility matrix](../validation/compatibility-matrix.md).
