@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ORM WHM command console preview</title>
+  <style>
+    :root{font-family:Inter,"Segoe UI",Arial,sans-serif;color:#172b4d;background:#f5f7fb;font-synthesis:none}
+    *{box-sizing:border-box}
+    body{margin:0;padding:34px}
+    .shell{max-width:1360px;margin:auto}
+    .brand{display:flex;align-items:center;gap:12px;color:#6b778c;font-size:13px;font-weight:650;letter-spacing:.07em;text-transform:uppercase}
+    .mark{width:34px;height:34px;border-radius:10px;background:#d92d20;display:grid;place-items:center;color:#fff;font-size:17px;font-weight:800;letter-spacing:-.08em}
+    h1{font-size:30px;letter-spacing:-.03em;margin:24px 0 5px}
+    .subtitle{margin:0;color:#667085;font-size:15px}
+    .summary{display:flex;gap:14px;margin:24px 0}
+    .metric,.panel{background:#fff;border:1px solid #e4e7ec;border-radius:12px;box-shadow:0 4px 12px #1018280a}
+    .metric{padding:16px 20px;min-width:180px}
+    .metric small{display:block;color:#667085;font-size:12px;margin-bottom:5px}
+    .metric strong{font-size:20px}
+    .toolbar{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #eaecf0}
+    .toolbar strong{font-size:16px}
+    .tag{font-size:12px;border-radius:99px;padding:6px 10px;background:#eef4ff;color:#3538cd;font-weight:650}
+    table{width:100%;border-collapse:collapse}
+    th{text-align:left;background:#f9fafb;color:#667085;font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:13px 18px}
+    td{vertical-align:top;padding:18px;border-top:1px solid #eaecf0;font-size:14px}
+    .account{font-weight:700;font-size:15px}.muted{color:#667085;font-size:12px;margin-top:4px}
+    .backend{font-weight:650}.state{color:#027a48;background:#ecfdf3;padding:5px 9px;border-radius:99px;font-size:12px;font-weight:650}
+    button{font:inherit;border:1px solid #d0d5dd;background:#fff;border-radius:7px;padding:8px 11px;color:#344054;font-weight:600}
+    button.primary{background:#c92a1c;color:#fff;border-color:#c92a1c}
+    .actions{display:flex;gap:8px}
+    .console{width:580px;border:1px solid #fecdca;background:#fffafa;border-radius:10px;padding:14px 16px}
+    .console-title{display:flex;align-items:center;gap:9px;color:#912018;font-size:14px;font-weight:700}
+    .terminal{width:20px;height:20px;border-radius:6px;background:#fee4e2;display:grid;place-items:center;font-family:monospace;font-size:13px}
+    .help{color:#667085;font-size:12px;line-height:1.5;margin:9px 0 12px}
+    label{display:block;font-size:12px;font-weight:650;color:#344054;margin:10px 0 6px}
+    textarea{width:100%;resize:none;border:1px solid #d0d5dd;border-radius:7px;padding:11px 12px;font:13px ui-monospace,SFMono-Regular,Consolas,monospace;color:#101828;background:#fff}
+    .ack{display:flex;align-items:flex-start;gap:8px;margin:11px 0;color:#475467;font-size:12px;line-height:1.45}
+    .ack input{margin:2px 0 0;accent-color:#d92d20}
+    .console-footer{display:flex;align-items:center;justify-content:space-between}
+    .limit{font-size:11px;color:#667085}
+    .result{margin-top:14px;background:#ecfdf3;border:1px solid #abefc6;border-radius:8px;padding:12px}
+    .result strong{color:#067647;font-size:12px}
+    pre{margin:8px 0 6px;background:#fff;border:1px solid #d1fadf;border-radius:6px;padding:10px;font:13px ui-monospace,SFMono-Regular,Consolas,monospace;color:#101828}
+    .result p{font-size:11px;color:#475467;margin:0;line-height:1.45}
+    .footnote{margin:16px 20px;color:#667085;font-size:12px}
+    @media(max-width:1050px){body{padding:18px}.summary{flex-wrap:wrap}table{min-width:980px}.panel{overflow:auto}.console{width:500px}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="brand"><span class="mark">ORM</span><span>Open Redis Manager · WHM</span></div>
+    <h1>Redis &amp; Valkey accounts</h1>
+    <p class="subtitle">Manage ORM instances for verified cPanel accounts. Root access required.</p>
+    <div class="summary" aria-label="Fleet summary">
+      <div class="metric"><small>Managed instances</small><strong>12</strong></div>
+      <div class="metric"><small>Running</small><strong>9</strong></div>
+      <div class="metric"><small>Backends</small><strong>Redis 7 · Valkey 5</strong></div>
+    </div>
+    <section class="panel" aria-label="Account inventory">
+      <div class="toolbar"><strong>Account inventory</strong><span class="tag">Verified identities</span></div>
+      <table>
+        <thead><tr><th>cPanel account</th><th>Backend</th><th>State</th><th>Service actions</th><th>Diagnostics and command console</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><div class="account">demo</div><div class="muted">Starter package · 32 MiB cap</div></td>
+            <td><span class="backend">Redis 7.2</span><div class="muted">Unix socket · account scoped</div></td>
+            <td><span class="state">● Running</span></td>
+            <td><div class="actions"><button>Restart</button><button>Snapshots</button></div></td>
+            <td>
+              <div class="console">
+                <div class="console-title"><span class="terminal">&gt;_</span> Redis/Valkey command console</div>
+                <p class="help">Run one command against this ORM-managed instance. Commands may expose, change, or delete cache data. This console does not run operating-system commands or target cPanel EA Podman containers.</p>
+                <label for="command">Redis/Valkey command</label>
+                <textarea id="command" rows="2" readonly>SET cache:welcome "Hello from ORM"</textarea>
+                <div class="ack"><input type="checkbox" checked disabled><span>I confirm this command may expose, change, or delete data in this account’s cache.</span></div>
+                <div class="console-footer"><span class="limit">One request every 5 seconds · 5-second timeout · 64 KiB output limit</span><button class="primary">Run command</button></div>
+                <div class="result" role="status">
+                  <strong>Command completed · action recorded</strong>
+                  <pre>OK</pre>
+                  <p>Output appears only in this private response and is not stored in the ORM audit log. A timed-out command may already have taken effect.</p>
+                </div>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td><div class="account">storeapp</div><div class="muted">Business package · 64 MiB cap</div></td>
+            <td><span class="backend">Valkey 8.1</span><div class="muted">Unix socket · account scoped</div></td>
+            <td><span class="state">● Running</span></td>
+            <td><div class="actions"><button>Restart</button><button>Snapshots</button></div></td>
+            <td><span class="muted">Read-only diagnostics · command console collapsed</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="footnote">Preview uses synthetic account names and output. Redis/Valkey command results can contain sensitive data.</p>
+    </section>
+  </main>
+</body>
+</html>

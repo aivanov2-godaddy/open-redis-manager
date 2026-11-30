@@ -30,6 +30,7 @@ Images below include local previews, prototype captures, and explicitly labeled 
 | [WHM fleet preview](previews/whm-fleet.html) | Synthetic account list with service actions and individual snapshot/restore results | HTML preview |
 | [WHM read-only diagnostics](whm-fleet-diagnostics.png) | Synthetic root-only account row and the validated read-only metrics result with privacy boundary | 1440 × 1100; [SVG preview](previews/whm-fleet-diagnostics.svg) |
 | [WHM command visibility](whm-command-visibility.png) | Root-only command counts and cumulative CPU time without command arguments, keys, or values | Synthetic preview; [SVG source](previews/whm-command-visibility.svg) |
+| [WHM Redis/Valkey command console](whm-command-console.png) | Root-only one-command flow with impact acknowledgement, bounded execution guidance, escaped output, and privacy/timeout notice | Static synthetic UI preview; [HTML source](previews/whm-command-console.html) |
 | [WHM slow-log visibility](whm-slowlog.png) | Root-only slow-command names, UTC timestamps, and execution durations; no arguments or client metadata | Synthetic preview; [SVG source](previews/whm-slowlog.svg) |
 | [WHM overview](whm-overview.png) | Fleet summary, trend and backend state | 1500 × 1200 |
 | [WHM accounts](whm-accounts.png) | Searchable account list and health | 1500 × 1200 |
@@ -48,7 +49,7 @@ The provider package and reseller policy image is a static UI preview rendered f
 
 The WHM diagnostics image is a static synthetic UI composition. It illustrates the guarded per-account action and allowlisted result; it is not a live capture and contains no cPanel account or service data.
 
-The WHM command visibility image is a static synthetic preview of the fixed `INFO commandstats` class. Its command counters are invented; they are not read from a WHM host or Redis/Valkey service.
+The WHM command visibility image is a static synthetic preview of the fixed `INFO commandstats` class. Its command counters are invented; they are not read from a WHM host or Redis/Valkey service. The WHM command-console image is rendered from a static [synthetic HTML fixture](previews/whm-command-console.html). Its account names, Redis/Valkey output, and state are sample data; it is not connected to WHM or a cache service.
 
 The WHM security report image is rendered from a static [synthetic preview](previews/whm-security-report.html). Its rates, counts, and timestamps are invented sample values; the image is not connected to WHM or Redis/Valkey.
 
