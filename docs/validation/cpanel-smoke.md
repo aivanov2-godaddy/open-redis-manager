@@ -53,6 +53,8 @@ python3 tests/cpanel-live-session-token-smoke.py --cpanel-user TEST_ACCOUNT \
 
 The harness refuses to run when any installed file differs from the supplied source hashes. SSO URLs, cookies, account identity, and response bodies remain in memory; output is limited to sanitized route-acceptance and rejection statuses. A passing check is evidence for that host and installed source only; it does not establish valid-token behavior for any supported ORM action or a broader host matrix.
 
+The [2026-11-30 live positive-control record](records/2026-11-30-cpanel-whm-valid-token-route-live.md) confirms valid-token acceptance and missing/mismatched-token rejection on one cPanel & WHM 138.0 build 29 host. It binds the three installed entry-point/guard files to source commit `694addc77a4d7b63c1f877847dced24208e03f3f`; it does not claim the entire installed package matches current main.
+
 ## Authenticated EA Podman lifecycle form
 
 The opt-in lifecycle smoke exercises the cPanel page's actual SSO POST path for an existing account-owned EA Podman Redis/Valkey container. Run it as root on a disposable host, naming the account that owns the disposable cache:
