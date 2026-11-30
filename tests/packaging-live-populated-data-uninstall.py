@@ -862,11 +862,12 @@ def main() -> int:
         raise LifecycleCommandInterrupted(f"live check received termination signal {signum}")
 
     prior_signal_handlers: dict[int, Any] = {}
-    for signal_name in ("SIGTERM", "SIGHUP"):
+    for signal_name in ("SIGINT", "SIGTERM", "SIGHUP"):
         signal_number = getattr(signal, signal_name, None)
         if signal_number is not None:
             prior_signal_handlers[signal_number] = signal.getsignal(signal_number)
-            signal.signal(signal_number, handle_parent_termination)
+            if signal_name != "SIGINT":
+                signal.signal(signal_number, handle_parent_termination)
 
     LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED = False
     sentinel: Path | None = None
@@ -915,44 +916,48 @@ def main() -> int:
     except Exception as error:  # Never echo raw host paths, account data, or command output.
         print(f"Live package data preservation check failed ({type(error).__name__}).", file=sys.stderr)
     finally:
-        if LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED:
-            cleanup_ok = False
-            print(
-                "Lifecycle process shutdown could not be confirmed; package recovery and sentinel cleanup were skipped.",
-                file=sys.stderr,
-            )
-        else:
-            should_restore_package = uninstall_attempted and expected_sentinel_snapshot is not None \
-                and (not leave_uninstalled or outcome != "passed")
-            if should_restore_package:
-                try:
-                    state = package_state()
-                    if state == "inconsistent":
-                        raise LiveCheckError("the interrupted uninstall left an ambiguous package state")
-                    install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=120)
-                    if install_result.returncode != 0:
-                        raise LiveCheckError("the exact-source reinstall after uninstall failed")
-                    restore_install_service_states(expected_sentinel_snapshot["services"])
-                    if snapshot(test_account) != expected_sentinel_snapshot:
-                        raise LiveCheckError("reinstall did not restore the captured package, instance, and service state")
-                except Exception:
-                    cleanup_ok = False
-                    print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
-            if sentinel is not None and identity is not None and sentinel_inode is not None \
-                    and sentinel_digest is not None and sentinel_parent_inode is not None:
-                try:
-                    require_no_account_processes(identity)
-                    remove_sentinel(sentinel, identity, sentinel_inode, sentinel_digest, sentinel_parent_inode)
-                except Exception:
-                    cleanup_ok = False
-            if base_instance_snapshot is not None:
-                try:
-                    if instance_data_snapshot() != base_instance_snapshot:
+        for signal_number in prior_signal_handlers:
+            signal.signal(signal_number, signal.SIG_IGN)
+        try:
+            if LIFECYCLE_GROUP_SHUTDOWN_UNVERIFIED:
+                cleanup_ok = False
+                print(
+                    "Lifecycle process shutdown could not be confirmed; package recovery and sentinel cleanup were skipped.",
+                    file=sys.stderr,
+                )
+            else:
+                should_restore_package = uninstall_attempted and expected_sentinel_snapshot is not None \
+                    and (not leave_uninstalled or outcome != "passed")
+                if should_restore_package:
+                    try:
+                        state = package_state()
+                        if state == "inconsistent":
+                            raise LiveCheckError("the interrupted uninstall left an ambiguous package state")
+                        install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=120)
+                        if install_result.returncode != 0:
+                            raise LiveCheckError("the exact-source reinstall after uninstall failed")
+                        restore_install_service_states(expected_sentinel_snapshot["services"])
+                        if snapshot(test_account) != expected_sentinel_snapshot:
+                            raise LiveCheckError("reinstall did not restore the captured package, instance, and service state")
+                    except Exception:
                         cleanup_ok = False
-                except Exception:
-                    cleanup_ok = False
-        for signal_number, handler in prior_signal_handlers.items():
-            signal.signal(signal_number, handler)
+                        print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
+                if sentinel is not None and identity is not None and sentinel_inode is not None \
+                        and sentinel_digest is not None and sentinel_parent_inode is not None:
+                    try:
+                        require_no_account_processes(identity)
+                        remove_sentinel(sentinel, identity, sentinel_inode, sentinel_digest, sentinel_parent_inode)
+                    except Exception:
+                        cleanup_ok = False
+                if base_instance_snapshot is not None:
+                    try:
+                        if instance_data_snapshot() != base_instance_snapshot:
+                            cleanup_ok = False
+                    except Exception:
+                        cleanup_ok = False
+        finally:
+            for signal_number, handler in prior_signal_handlers.items():
+                signal.signal(signal_number, handler)
 
     if not cleanup_ok:
         print("Live package data guard cleanup or original-state verification failed; manual review is required.", file=sys.stderr)
