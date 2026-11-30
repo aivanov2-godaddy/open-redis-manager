@@ -854,6 +854,13 @@ orm_make_cpanel_archive() {
     rm -rf -- "$stage"
 }
 
+orm_install_cpanel_plugin_registration() (
+    # install_plugin creates dynamicui and Feature Manager metadata that cPanel
+    # reads as the account user. Do not inherit the lifecycle lock's 077 umask.
+    umask 022
+    "$ORM_INSTALL_PLUGIN" "$@"
+)
+
 orm_make_legacy_identity_v1_cpanel_archive() {
     local destination="$1" legacy="$ORM_PACKAGE_ROOT/legacy/identity-v1/cpanel" stage
     stage="$(mktemp -d "${TMPDIR:-/tmp}/orm-cpanel-legacy.XXXXXXXX")"

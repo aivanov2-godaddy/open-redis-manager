@@ -195,7 +195,7 @@ rollback_upgrade() {
         fi
     fi
     if [[ "$cpanel_changed" -eq 1 ]]; then
-        if "$ORM_INSTALL_PLUGIN" "$rollback_archive" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
+        if orm_install_cpanel_plugin_registration "$rollback_archive" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
             orm_refresh_cpanel_icon_sprite_cache_key
         else
             rollback_failed=1
@@ -337,7 +337,7 @@ if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
 fi
 
 cpanel_changed=1
-"$ORM_INSTALL_PLUGIN" "$current_archive" --theme "$ORM_CPanel_THEME"
+orm_install_cpanel_plugin_registration "$current_archive" --theme "$ORM_CPanel_THEME"
 files_touched=1
 while IFS='|' read -r key source target mode; do
     # register_appconfig owns this file; it was validated and is included in the manifest,

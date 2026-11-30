@@ -85,6 +85,7 @@ configure_case() {
 #!/usr/bin/env bash
 set -Eeuo pipefail
 [[ "$2" == --theme && "$3" == jupiter ]] || exit 60
+[[ "$(umask)" == 0022 ]] || exit 69
 for member in install.json orm-cpanel-group-v4.svg orm-cpanel-group-v4.png orm-cpanel-feature-v4.svg orm-cpanel-feature-v4.png; do
     tar -tzf "$1" | grep -Fxq "$member" || exit 61
 done

@@ -70,6 +70,7 @@ prepare_case() {
     : >"$test_root/cpanel/php/cpanel.php"
     cat >"$test_root/bin/install_plugin" <<'MOCK'
 #!/usr/bin/env bash
+[[ "$(umask)" == 0022 ]] || exit 70
 printf 'install_plugin %s\n' "$*" >>"$TEST_LOG"
 if tar -tzf "$1" | grep -Fxq orm-cpanel-feature-v4.png; then
     feature_sha="$(tar -xOzf "$1" orm-cpanel-feature-v4.png | sha256sum | awk '{print $1}')"
