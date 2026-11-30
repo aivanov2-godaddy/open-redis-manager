@@ -279,6 +279,7 @@ final class WhmAuditLog
         if (!self::safeUpdaterAuditDirectories($requiredDirectories, $ownerUid)) {
             return ['status' => 'unavailable', 'lines' => []];
         }
+        clearstatcache(true, $path);
         $before = @lstat($path);
         if (!is_array($before) || (($before['mode'] & 0170000) !== 0100000)
             || $before['uid'] !== $ownerUid || $before['nlink'] !== 1 || ($before['mode'] & 0777) !== 0600
@@ -293,6 +294,7 @@ final class WhmAuditLog
             return ['status' => 'unavailable', 'lines' => []];
         }
         $opened = fstat($handle);
+        clearstatcache(true, $path);
         $after = @lstat($path);
         if (!is_array($opened) || !is_array($after)
             || (($opened['mode'] & 0170000) !== 0100000) || $opened['uid'] !== $ownerUid
@@ -331,6 +333,7 @@ final class WhmAuditLog
     private static function safeUpdaterAuditDirectories(array $requiredDirectories, int $ownerUid): bool
     {
         foreach ($requiredDirectories as $directory => $requiredMode) {
+            clearstatcache(true, $directory);
             $stat = @lstat($directory);
             if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0040000)
                 || $stat['uid'] !== $ownerUid || (($stat['mode'] & 0022) !== 0)) {
