@@ -12,9 +12,11 @@
 - The signed-update UI and guide now explain that an installed fixed allowlist cannot preview later packages with new paths, and direct RC17-to-RC18 transitions through the reviewed root-only CLI bootstrap. Signature, allowlist, and manifest conflict checks remain mandatory.
 - The provider-policy broker accepts legacy empty JSON arrays for package and reseller maps as empty maps while continuing to reject non-empty arrays. Existing policy files are read compatibly without a package-update migration.
 
-**Updated:** 2026-11-29
+**Updated:** 2026-11-30
 
-**Release candidate:** `0.1.0-rc.18` packages the merged source through PR #303 for source-matched disposable-host validation. It includes backend attribution for Redis/Valkey security findings and expanded cPanel/WHM session-token verification. This candidate is not a public release; the 0.1.0 host-support, valid-token action, and compatibility gates remain open.
+**Release candidate:** `0.1.0-rc.19` packages the merged source through PR #338 for the next source-matched disposable-host validation. It is not a public release; the 0.1.0 host-support, valid-token action, and compatibility gates remain open.
+
+**Previous candidate:** `0.1.0-rc.18` packages the merged source through PR #303 for source-matched disposable-host validation. It includes backend attribution for Redis/Valkey security findings and expanded cPanel/WHM session-token verification. This candidate is not a public release; the 0.1.0 host-support, valid-token action, and compatibility gates remain open.
 
 **Previous candidate:** `0.1.0-rc.17` fixes newline-delimited updater audit appends. A signed preview and guarded RC16→RC17 update passed on one owner-designated cPanel test system; the installed updater, broker readiness, and WHM registration were verified afterward. The same visit found and refreshed a stale Jupiter icon sprite cache key. Authenticated browser rendering and the cPanel restore form remain unverified. No public artifact is published. See the [sanitized RC17 update record](validation/records/2026-11-29-rc17-signed-update-live.md).
 
