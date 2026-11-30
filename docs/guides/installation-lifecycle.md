@@ -26,7 +26,7 @@
 - Remove only paths owned by ORM and report leftover user data without deleting it.
 - Verify cPanel/WHM registrations are removed while unrelated control-panel files stay untouched.
 
-The current uninstaller refuses to proceed while any managed instance metadata remains. This prevents removal of the launcher or service template while an account service may rely on it. It does not remove Redis or Valkey data.
+The uninstaller refuses to proceed while an ORM per-account service or metrics unit is active, or when either instance root is missing, unsafe, or linked. With stopped instances, it removes the ORM control plane while leaving every metadata, configuration, backup, and Redis/Valkey data entry untouched. It removes the two root directories only when both were empty at preflight. A later install can reattach to existing roots only when both are real root-owned mode-0711 directories; it does not rewrite their contents.
 
 ## Runtime prerequisites
 

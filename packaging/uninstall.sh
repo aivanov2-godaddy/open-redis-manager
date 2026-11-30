@@ -3,7 +3,7 @@ set -Eeuo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 
 if [[ "${1:-}" == --help ]]; then
-    printf 'Usage: sudo bash packaging/uninstall.sh\nRemoves ORM panel registrations and exact ORM-owned files only when no managed instances exist.\n'
+    printf 'Usage: sudo bash packaging/uninstall.sh\nRemoves ORM panel registrations and exact ORM-owned files while preserving existing instance metadata and data. Active ORM-managed instances must be stopped first.\n'
     exit 0
 fi
 [[ $# -eq 0 ]] || orm_die 'unexpected arguments.'
@@ -22,8 +22,9 @@ if orm_installation_is_absent; then
     printf 'Open Redis Manager is already uninstalled; no managed data or service state was changed.\n'
     exit 0
 fi
+instance_roots_populated=0
 if orm_instances_exist; then
-    orm_die 'managed instance files exist; refusing uninstall to preserve their services, configuration, and data.'
+    instance_roots_populated=1
 else
     instance_check=$?
     [[ "$instance_check" -eq 1 ]] || orm_die 'could not safely verify both instance metadata and data roots; refusing uninstall.'
@@ -165,7 +166,7 @@ rollback_uninstall() {
         orm_ensure_account_create_hook || rollback_failed=1
     fi
     if [[ "$instance_roots_removed" -eq 1 ]]; then
-        orm_restore_empty_instance_directories || rollback_failed=1
+        orm_restore_instance_directories || rollback_failed=1
     fi
     if [[ "$files_touched" -eq 1 ]]; then
         "$ORM_SYSTEMCTL" daemon-reload >/dev/null 2>&1 || rollback_failed=1
@@ -316,11 +317,12 @@ if [[ -f "$ORM_PODMAN_METRICS_SERVICE" ]]; then
         || orm_die 'could not verify that the EA Podman metrics collector stopped; no files were removed.'
 fi
 
-if orm_instances_exist; then
-    orm_die 'an instance appeared during uninstall preflight; no files were removed.'
-else
-    instance_check=$?
-    [[ "$instance_check" -eq 1 ]] || orm_die 'could not safely recheck the instance roots; no files were removed.'
+instance_check=0
+orm_instances_exist || instance_check=$?
+[[ "$instance_check" -eq 0 || "$instance_check" -eq 1 ]] \
+    || orm_die 'could not safely recheck the instance roots; no files were removed.'
+if [[ "$instance_roots_populated" -eq 0 && "$instance_check" -eq 0 ]]; then
+    orm_die 'managed instance files appeared during uninstall; no files were removed.'
 fi
 if orm_active_instance_units_exist; then
     orm_die 'an ORM-managed instance or per-instance metrics unit became active during uninstall; no package files were removed.'
@@ -352,9 +354,13 @@ if [[ "$whm_registered" -eq 1 ]]; then
 fi
 
 orm_remove_empty_owned_directories
-instance_roots_removed=1
-orm_remove_empty_instance_directories \
-    || orm_die 'could not remove the empty, root-owned ORM instance directories.'
+if [[ "$instance_roots_populated" -eq 0 ]]; then
+    instance_roots_removed=1
+    orm_remove_empty_instance_directories \
+        || orm_die 'could not remove the empty, root-owned ORM instance directories.'
+else
+    printf 'ORM uninstaller: preserved the existing instance metadata and data directories.\n'
+fi
 uninstall_succeeded=1
 transaction_started=0
 podman_state_dir=/var/lib/orm-podman
@@ -375,4 +381,4 @@ if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \
         printf 'ORM uninstaller: preserved an unsafe EA Podman continuity-state path for manual review.\n' >&2
     fi
 fi
-printf 'Open Redis Manager panel files and registrations removed. Redis/Valkey services, data, configuration, and the private anonymous Podman metrics snapshot were left untouched.\n'
+printf 'Open Redis Manager panel files and registrations removed. Existing instance metadata, data, Redis/Valkey configuration, and the private anonymous Podman metrics snapshot were preserved.\n'
