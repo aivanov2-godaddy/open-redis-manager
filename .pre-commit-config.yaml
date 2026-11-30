@@ -155,6 +155,18 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: cpanel-live-podman-repeat-get-smoke
+        name: cPanel read-only repeated-GET smoke CLI
+        entry: python tests/cpanel-live-podman-repeat-get-smoke.py --help
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: cpanel-live-podman-repeat-get-smoke-checks
+        name: cPanel repeated-GET smoke safety assertions
+        entry: python tests/cpanel-live-podman-repeat-get-smoke-checks.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: cpanel-live-backup-restore-ui-smoke
         name: cPanel authenticated backup/restore UI smoke assertions
         entry: python scripts/live-cpanel-backup-restore-ui-smoke.py --self-test
