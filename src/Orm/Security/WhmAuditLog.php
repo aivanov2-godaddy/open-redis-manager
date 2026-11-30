@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Orm\Security;
 
-/** Reads a bounded set of structured ORM authpriv events and returns normalized fields only. */
+/** Reads bounded structured ORM audit sources and returns normalized fields only. */
 final class WhmAuditLog
 {
     private const MAX_RANGE_SECONDS = 604800;
@@ -11,13 +11,16 @@ final class WhmAuditLog
     private const MAX_SOURCE_BYTES = 1048576;
     private const MAX_RECORDS = 1000;
     private const COMMAND_TIMEOUT_SECONDS = 3;
-    private const IDENTIFIERS = ['orm-broker', 'orm-whm'];
+    private const JOURNAL_IDENTIFIERS = ['orm-broker', 'orm-whm'];
+    private const IDENTIFIERS = ['orm-broker', 'orm-whm', 'orm-updater'];
+    private const UPDATE_AUDIT_PATH = '/var/cpanel/orm/updates/update-audit.jsonl';
     private const LIMITATIONS = [
-        'Only retained records from the two named ORM journald identifiers are read.',
+        'Only retained records from the two named ORM journald identifiers and the protected updater audit file are read.',
         'Only recognized fixed-format events are returned; unrecognized rows are counted and omitted.',
         'The viewer does not include cPanel EA Podman commands or all host activity.',
         'Journal retention, forwarding, and persistence are controlled by the host.',
-        'Redis keys, values, passwords, raw log messages, command output, and host paths are not exported.',
+        'Updater outcomes are available only while the protected file is present and within the 1 MiB read limit.',
+        'Redis keys, values, passwords, raw log messages, command output, host paths, release versions, and artifact digests are not exported.',
     ];
     private const ACTIONS = [
         'start', 'stop', 'restart', 'backup.create', 'backup.restore', 'migration.to-valkey', 'migration.preflight',
@@ -28,12 +31,13 @@ final class WhmAuditLog
         'provider.default', 'provider.package.save', 'provider.package.remove',
         'provider.reseller.save', 'provider.reseller.remove', 'provider.branding.save',
         'backend.select', 'provider.events.configure', 'policy.violation', 'security.report', 'security.thresholds.update',
+        'update.preview', 'update.apply', 'update.status.reconcile',
     ];
 
     /** @var null|\Closure(string,int,int,int):array{status:string,lines?:list<string>} */
     private ?\Closure $runner;
 
-    /** Test seam accepts captured JSON lines; production uses the fixed journalctl command below. */
+    /** Test seam accepts captured journal or updater JSON lines; production reads fixed sources. */
     public function __construct(?callable $runner = null)
     {
         $this->runner = $runner === null ? null : \Closure::fromCallable($runner);
@@ -54,7 +58,7 @@ final class WhmAuditLog
         $records = [];
         $sources = [];
         $partial = false;
-        foreach (self::IDENTIFIERS as $identifier) {
+        foreach (self::identifiersForFilters($normalizedFilters) as $identifier) {
             $capture = $this->capture($identifier, $fromTimestamp, $toTimestamp);
             $lines = is_array($capture['lines'] ?? null) ? $capture['lines'] : [];
             $truncated = ($capture['status'] ?? null) === 'truncated' || count($lines) >= self::MAX_SOURCE_LINES;
@@ -65,24 +69,28 @@ final class WhmAuditLog
                     ++$unrecognized;
                     continue;
                 }
-                $journalRow = self::decodeJournalLine($line, $identifier);
-                if ($journalRow === null) {
+                $eventRow = $identifier === 'orm-updater'
+                    ? self::decodeUpdaterLine($line)
+                    : self::decodeJournalLine($line, $identifier);
+                if ($eventRow === null) {
                     ++$unrecognized;
                     continue;
                 }
-                $event = self::parseEvent($identifier, $journalRow['message']);
+                $event = $identifier === 'orm-updater'
+                    ? $eventRow['event']
+                    : self::parseEvent($identifier, $eventRow['message']);
                 if ($event === null) {
                     ++$unrecognized;
                     continue;
                 }
                 ++$parsedCount;
-                if ($journalRow['timestamp'] < $fromTimestamp || $journalRow['timestamp'] > $toTimestamp
+                if ($eventRow['timestamp'] < $fromTimestamp || $eventRow['timestamp'] > $toTimestamp
                     || !self::matchesFilters($event, $normalizedFilters)) {
                     continue;
                 }
                 $records[] = [
-                    'timestamp_utc' => gmdate('Y-m-d\TH:i:s\Z', $journalRow['timestamp']),
-                    'timestamp' => $journalRow['timestamp'],
+                    'timestamp_utc' => gmdate('Y-m-d\TH:i:s\Z', $eventRow['timestamp']),
+                    'timestamp' => $eventRow['timestamp'],
                     'source' => $identifier,
                     'actor' => $event['actor'],
                     'account' => $event['account'],
@@ -101,7 +109,7 @@ final class WhmAuditLog
                 'parsed_events' => $parsedCount,
                 'unrecognized_rows' => $unrecognized,
                 'truncated' => $truncated,
-                'reason' => $captureStatus === 'ok' ? null : self::sourceReason($captureStatus),
+                'reason' => $captureStatus === 'ok' ? null : self::sourceReason($captureStatus, $identifier),
             ];
         }
 
@@ -196,7 +204,7 @@ final class WhmAuditLog
                 || !is_int($source['parsed_events'] ?? null) || $source['parsed_events'] < 0
                 || !is_int($source['unrecognized_rows'] ?? null) || $source['unrecognized_rows'] < 0
                 || !is_bool($source['truncated'] ?? null)
-                || !in_array($source['reason'] ?? null, [null, 'journal query timed out', 'journal output reached a safety limit', 'journal source is unavailable'], true)) {
+                || !in_array($source['reason'] ?? null, [null, 'journal query timed out', 'journal output reached a safety limit', 'journal source is unavailable', 'updater audit file reached a safety limit', 'updater audit file is unavailable'], true)) {
                 return null;
             }
             $sources[] = [
@@ -205,8 +213,9 @@ final class WhmAuditLog
                 'truncated' => $source['truncated'], 'reason' => $source['reason'],
             ];
         }
-        if (count($sources) !== count(self::IDENTIFIERS)
-            || array_column($sources, 'identifier') !== self::IDENTIFIERS) {
+        $expectedIdentifiers = self::identifiersForFilters($result['filters']);
+        if (count($sources) !== count($expectedIdentifiers)
+            || array_column($sources, 'identifier') !== $expectedIdentifiers) {
             return null;
         }
         $export = [
@@ -241,15 +250,168 @@ final class WhmAuditLog
                 || !is_array($result['lines'] ?? null) || !array_is_list($result['lines'])) {
                 return ['status' => 'unavailable', 'lines' => []];
             }
-            return ['status' => $result['status'], 'lines' => array_slice($result['lines'], 0, self::MAX_SOURCE_LINES)];
+            $lines = $identifier === 'orm-updater'
+                ? array_slice($result['lines'], -(self::MAX_SOURCE_LINES))
+                : array_slice($result['lines'], 0, self::MAX_SOURCE_LINES);
+            return ['status' => $result['status'], 'lines' => $lines];
+        }
+        if ($identifier === 'orm-updater') {
+            return self::runUpdaterAuditFile();
         }
         return self::runJournalctl($identifier, $fromTimestamp, $toTimestamp);
     }
 
     /** @return array{status:string,lines:list<string>} */
+    private static function runUpdaterAuditFile(): array
+    {
+        return self::readProtectedJsonlFile(self::UPDATE_AUDIT_PATH, [
+            '/' => null,
+            '/var' => null,
+            '/var/cpanel' => null,
+            '/var/cpanel/orm' => 0711,
+            '/var/cpanel/orm/updates' => 0700,
+        ], 0);
+    }
+
+    /** @param array<string,int|null> $requiredDirectories @return array{status:string,lines:list<string>} */
+    private static function readProtectedJsonlFile(string $path, array $requiredDirectories, int $ownerUid): array
+    {
+        if (!self::safeUpdaterAuditDirectories($requiredDirectories, $ownerUid)) {
+            return ['status' => 'unavailable', 'lines' => []];
+        }
+        $before = @lstat($path);
+        if (!is_array($before) || (($before['mode'] & 0170000) !== 0100000)
+            || $before['uid'] !== $ownerUid || $before['nlink'] !== 1 || ($before['mode'] & 0777) !== 0600
+            || $before['size'] < 0) {
+            return ['status' => 'unavailable', 'lines' => []];
+        }
+        $handle = @fopen($path, 'rb');
+        if (!is_resource($handle) || !@flock($handle, LOCK_SH)) {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+            return ['status' => 'unavailable', 'lines' => []];
+        }
+        $opened = fstat($handle);
+        $after = @lstat($path);
+        if (!is_array($opened) || !is_array($after)
+            || (($opened['mode'] & 0170000) !== 0100000) || $opened['uid'] !== $ownerUid
+            || $opened['nlink'] !== 1 || ($opened['mode'] & 0777) !== 0600
+            || $opened['dev'] !== $before['dev'] || $opened['ino'] !== $before['ino']
+            || $after['dev'] !== $opened['dev'] || $after['ino'] !== $opened['ino']) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return ['status' => 'unavailable', 'lines' => []];
+        }
+        if ($opened['size'] > self::MAX_SOURCE_BYTES) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return ['status' => 'truncated', 'lines' => []];
+        }
+        $content = stream_get_contents($handle, self::MAX_SOURCE_BYTES + 1);
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        if (!is_string($content)) {
+            return ['status' => 'unavailable', 'lines' => []];
+        }
+        if (strlen($content) > self::MAX_SOURCE_BYTES) {
+            return ['status' => 'truncated', 'lines' => []];
+        }
+        $status = 'ok';
+        $lines = preg_split('/\r?\n/', trim($content), -1, PREG_SPLIT_NO_EMPTY);
+        $lines = is_array($lines) ? $lines : [];
+        if (count($lines) >= self::MAX_SOURCE_LINES) {
+            $status = 'truncated';
+            $lines = array_slice($lines, -(self::MAX_SOURCE_LINES - 1));
+        }
+        return ['status' => $status, 'lines' => $lines];
+    }
+
+    /** @param array<string,int|null> $requiredDirectories */
+    private static function safeUpdaterAuditDirectories(array $requiredDirectories, int $ownerUid): bool
+    {
+        foreach ($requiredDirectories as $directory => $requiredMode) {
+            $stat = @lstat($directory);
+            if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0040000)
+                || $stat['uid'] !== $ownerUid || (($stat['mode'] & 0022) !== 0)) {
+                return false;
+            }
+            if ($requiredMode !== null && ($stat['mode'] & 0777) !== $requiredMode) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param array{account:string,action:string,result:string} $filters @return list<string> */
+    private static function identifiersForFilters(array $filters): array
+    {
+        $updaterRelevant = ($filters['account'] === '' || $filters['account'] === 'global')
+            && ($filters['action'] === '' || $filters['action'] === 'update.apply');
+        return $updaterRelevant
+            ? self::IDENTIFIERS : self::JOURNAL_IDENTIFIERS;
+    }
+
+    /** @return array{timestamp:int,event:array{actor:string,account:string,action:string,result:string,state:string}}|null */
+    private static function decodeUpdaterLine(string $line): ?array
+    {
+        if (strlen($line) > 8192) {
+            return null;
+        }
+        try {
+            $row = json_decode($line, true, 12, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return null;
+        }
+        if (!is_array($row) || ($row['actor'] ?? null) !== 'root' || ($row['event'] ?? null) !== 'release.update'
+            || !is_string($row['timestamp'] ?? null)
+            || preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z/', $row['timestamp']) !== 1
+            || !is_string($row['fromVersion'] ?? null) || strlen($row['fromVersion']) > 128
+            || preg_match('/\A[0-9A-Za-z.+-]+\z/', $row['fromVersion']) !== 1
+            || !is_string($row['toVersion'] ?? null) || strlen($row['toVersion']) > 128
+            || preg_match('/\A[0-9A-Za-z.+-]+\z/', $row['toVersion']) !== 1
+            || !is_string($row['artifactSha256'] ?? null)
+            || preg_match('/\A[a-f0-9]{64}\z/', $row['artifactSha256']) !== 1
+            || !in_array($row['outcome'] ?? null, ['success', 'rejected', 'rolled_back', 'recovery_required'], true)
+            || (isset($row['transactionId']) && (!is_string($row['transactionId'])
+                || preg_match('/\Atransaction\.[A-Za-z0-9]{1,64}\z/', $row['transactionId']) !== 1))) {
+            return null;
+        }
+        $allowedKeys = ['actor', 'artifactSha256', 'event', 'fromVersion', 'outcome', 'timestamp', 'toVersion'];
+        if (isset($row['transactionId'])) {
+            $allowedKeys[] = 'transactionId';
+        }
+        $keys = array_keys($row);
+        sort($keys);
+        sort($allowedKeys);
+        if ($keys !== $allowedKeys) {
+            return null;
+        }
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d\\TH:i:s\\Z', $row['timestamp'], new \DateTimeZone('UTC'));
+        $errors = \DateTimeImmutable::getLastErrors();
+        if (!$date instanceof \DateTimeImmutable || (is_array($errors) && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))
+            || $date->format('Y-m-d\\TH:i:s\\Z') !== $row['timestamp']) {
+            return null;
+        }
+        $eventState = match ($row['outcome']) {
+            'success' => ['success', 'succeeded'],
+            'rejected' => ['failure', 'rejected'],
+            'rolled_back' => ['failure', 'rolled_back'],
+            'recovery_required' => ['failure', 'recovery_required'],
+        };
+        return [
+            'timestamp' => $date->getTimestamp(),
+            'event' => [
+                'actor' => '0', 'account' => 'global', 'action' => 'update.apply',
+                'result' => $eventState[0], 'state' => $eventState[1],
+            ],
+        ];
+    }
+
+    /** @return array{status:string,lines:list<string>} */
     private static function runJournalctl(string $identifier, int $fromTimestamp, int $toTimestamp): array
     {
-        if (!in_array($identifier, self::IDENTIFIERS, true) || !function_exists('proc_open')
+        if (!in_array($identifier, self::JOURNAL_IDENTIFIERS, true) || !function_exists('proc_open')
             || !is_executable('/usr/bin/journalctl')) {
             return ['status' => 'unavailable', 'lines' => []];
         }
@@ -373,6 +535,7 @@ final class WhmAuditLog
                 '/\Aprovider_events actor_uid=0 account=global action=(?<action>provider\.events\.configure) result=(?<result>success|failure) state=(?<state>(?:enabled|disabled)(?:,key_rotated)?|rejected)\z/',
                 '/\Asecurity_report actor_uid=0 account=global action=(?<action>security\.report) result=(?<result>success) state=(?<state>generated)\z/',
                 '/\Asecurity_report_policy actor_uid=0 account=global action=(?<action>security\.thresholds\.update) result=(?<result>success|failure) state=(?<state>updated|rejected)\z/',
+                '/\Aupdate_operation actor_uid=0 account=global action=(?<action>update\.(?:preview|apply|status\.reconcile)) result=(?<result>success|failure) state=(?<state>verified|queued|rejected|interrupted|recovery_required)\z/',
             ];
         }
         foreach ($patterns as $pattern) {
@@ -391,6 +554,12 @@ final class WhmAuditLog
                 || preg_match('/\A[a-z][a-z0-9_, -]{0,95}\z/', $event['state']) !== 1) {
                 return null;
             }
+            if (($event['action'] === 'update.preview' && !in_array([$event['result'], $event['state']], [['success', 'verified'], ['failure', 'rejected']], true))
+                || ($event['action'] === 'update.apply' && !in_array([$event['result'], $event['state']], [['success', 'queued'], ['failure', 'rejected']], true))
+                || ($event['action'] === 'update.status.reconcile' && ($event['result'] !== 'success'
+                    || !in_array($event['state'], ['interrupted', 'recovery_required'], true)))) {
+                return null;
+            }
             return $event;
         }
         return null;
@@ -406,8 +575,11 @@ final class WhmAuditLog
             && ($filters['result'] === '' || $event['result'] === $filters['result']);
     }
 
-    private static function sourceReason(string $status): string
+    private static function sourceReason(string $status, string $identifier): string
     {
+        if ($identifier === 'orm-updater') {
+            return $status === 'truncated' ? 'updater audit file reached a safety limit' : 'updater audit file is unavailable';
+        }
         return match ($status) {
             'timed_out' => 'journal query timed out',
             'truncated' => 'journal output reached a safety limit',

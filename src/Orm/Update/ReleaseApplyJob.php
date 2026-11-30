@@ -4,6 +4,9 @@ declare(strict_types=1);
 namespace Orm\Update;
 
 use Orm\Security\SessionRequestGuard;
+use Orm\Security\WhmAuditEventWriter;
+
+require_once dirname(__DIR__) . '/Security/WhmAuditEventWriter.php';
 
 /** Root-only durable queue and sanitized status API for signed WHM updates. */
 final class ReleaseApplyJob
@@ -92,7 +95,8 @@ final class ReleaseApplyJob
         array $server,
         array $request,
         array $preview,
-        ?callable $runner = null
+        ?callable $runner = null,
+        ?callable $auditLogger = null
     ): array {
         if (!self::authorized($authenticatedUser, $server)) {
             return ['ok' => false, 'message' => 'Only root may start a signed update through the WHM session.'];
@@ -114,54 +118,65 @@ final class ReleaseApplyJob
         if (!is_resource($lock)) {
             return ['ok' => false, 'message' => 'The update queue could not be locked safely.'];
         }
+        $auditWarning = false;
+        $withAuditWarning = static function (array $result) use (&$auditWarning): array {
+            if ($auditWarning) {
+                $result['auditWarning'] = true;
+            }
+            return $result;
+        };
         try {
             $jobs = self::listJobs();
             foreach ($jobs as $job) {
                 if (($job['state'] ?? null) === 'invalid') {
-                    return ['ok' => false, 'message' => 'The update queue contains an invalid or unsafe job record.'];
+                    return $withAuditWarning(['ok' => false, 'message' => 'The update queue contains an invalid or unsafe job record.']);
                 }
             }
             if (!self::pruneJobHistory($jobs)) {
-                return ['ok' => false, 'message' => 'The protected update history is full of active or recovery-required jobs. Review updater state before queueing another release.'];
+                return $withAuditWarning(['ok' => false, 'message' => 'The protected update history is full of active or recovery-required jobs. Review updater state before queueing another release.']);
             }
             foreach (self::listJobs() as $job) {
                 if (($job['state'] ?? null) === 'invalid') {
-                    return ['ok' => false, 'message' => 'The update queue contains an invalid or unsafe job record.'];
+                    return $withAuditWarning(['ok' => false, 'message' => 'The update queue contains an invalid or unsafe job record.']);
                 }
                 if (in_array($job['state'], ['queued', 'running'], true)) {
                     $created = strtotime($job['createdAt']);
                     if (($created === false || time() - $created > 60) && !self::unitIsActive($job['id'], $runner)) {
-                        $job['state'] = glob(self::STATE_ROOT . '/transaction.*') !== []
+                        $state = glob(self::STATE_ROOT . '/transaction.*') !== []
                             ? 'recovery_required' : 'interrupted';
+                        $job['state'] = $state;
                         $job['finishedAt'] = gmdate('Y-m-d\TH:i:s\Z');
-                        self::writeRecord($job['id'], $job);
+                        if (!self::writeRecord($job['id'], $job)) {
+                            return $withAuditWarning(['ok' => false, 'message' => 'A stale update job could not be reconciled safely. No new update was queued.']);
+                        }
+                        $auditWarning = !self::writeReconciliationAudit($state, $auditLogger) || $auditWarning;
                     }
                 }
                 if (in_array($job['state'], ['queued', 'running', 'recovery_required'], true)) {
-                    return [
+                    return $withAuditWarning([
                         'ok' => false,
                         'jobId' => $job['id'],
                         'candidateVersion' => $job['candidateVersion'],
                         'state' => $job['state'],
                         'message' => 'An update job is already active or needs recovery review. Check its status before starting another update.',
-                    ];
+                    ]);
                 }
             }
 
             $maintenance = self::maintenancePreflight($preview, $runner);
             if ($maintenance['required'] && !$maintenance['ready']) {
-                return [
+                return $withAuditWarning([
                     'ok' => false,
                     'requiresMaintenance' => true,
                     'brokerState' => $maintenance['state'],
                     'message' => $maintenance['message'],
-                ];
+                ]);
             }
 
             try {
                 $jobId = bin2hex(random_bytes(16));
             } catch (\Throwable) {
-                return ['ok' => false, 'message' => 'A secure update job identifier could not be generated.'];
+                return $withAuditWarning(['ok' => false, 'message' => 'A secure update job identifier could not be generated.']);
             }
             $record = [
                 'schema' => 'orm-update-job-v1',
@@ -173,7 +188,7 @@ final class ReleaseApplyJob
                 'artifactSha256' => $preview['release']['artifactSha256'],
             ];
             if (!self::writeRecord($jobId, $record)) {
-                return ['ok' => false, 'message' => 'The update job could not be persisted safely.'];
+                return $withAuditWarning(['ok' => false, 'message' => 'The update job could not be persisted safely.']);
             }
 
             $unit = 'orm-release-apply-' . $jobId . '.service';
@@ -193,19 +208,19 @@ final class ReleaseApplyJob
                 || !is_int($launched['exit_code']) || !is_string($launched['stdout'])
                 || strlen($launched['stdout']) > self::MAX_OUTPUT_BYTES) {
                 self::transitionIfQueued($jobId, 'failed');
-                return ['ok' => false, 'jobId' => $jobId, 'message' => 'The update launch could not be confirmed. Check this job status before retrying.'];
+                return $withAuditWarning(['ok' => false, 'jobId' => $jobId, 'message' => 'The update launch could not be confirmed. Check this job status before retrying.']);
             }
             if ($launched['exit_code'] !== 0) {
                 self::transitionIfQueued($jobId, 'failed');
-                return ['ok' => false, 'jobId' => $jobId, 'message' => 'The update worker launch failed or could not be confirmed. Check this job status before retrying.'];
+                return $withAuditWarning(['ok' => false, 'jobId' => $jobId, 'message' => 'The update worker launch failed or could not be confirmed. Check this job status before retrying.']);
             }
-            return [
+            return $withAuditWarning([
                 'ok' => true,
                 'jobId' => $jobId,
                 'candidateVersion' => $record['candidateVersion'],
                 'state' => 'queued',
                 'message' => 'The signed update was queued. You can check its status from this page.',
-            ];
+            ]);
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -213,7 +228,13 @@ final class ReleaseApplyJob
     }
 
     /** @param array<string,mixed> $request @return array<string,mixed> */
-    public static function status(string $authenticatedUser, array $server, array $request, ?callable $runner = null): array
+    public static function status(
+        string $authenticatedUser,
+        array $server,
+        array $request,
+        ?callable $runner = null,
+        ?callable $auditLogger = null
+    ): array
     {
         if (!self::authorized($authenticatedUser, $server)) {
             return ['ok' => false, 'message' => 'Only root may view signed update status through the WHM session.'];
@@ -232,6 +253,7 @@ final class ReleaseApplyJob
         if (!is_resource($lock)) {
             return ['ok' => false, 'message' => 'The update queue could not be locked safely.'];
         }
+        $auditWarning = false;
         try {
             $record = self::readRecord($jobId);
             if ($record === null) {
@@ -244,10 +266,13 @@ final class ReleaseApplyJob
                     $hasTransaction = glob(self::STATE_ROOT . '/transaction.*') !== [];
                     $record['state'] = $hasTransaction ? 'recovery_required' : 'interrupted';
                     $record['finishedAt'] = gmdate('Y-m-d\TH:i:s\Z');
-                    self::writeRecord($jobId, $record);
+                    if (!self::writeRecord($jobId, $record)) {
+                        return ['ok' => false, 'message' => 'The stale update job state could not be persisted safely.'];
+                    }
+                    $auditWarning = !self::writeReconciliationAudit($record['state'], $auditLogger);
                 }
             }
-            return [
+            $result = [
                 'ok' => true,
                 'jobId' => $record['id'],
                 'state' => $record['state'],
@@ -256,6 +281,10 @@ final class ReleaseApplyJob
                 'startedAt' => $record['startedAt'] ?? null,
                 'finishedAt' => $record['finishedAt'] ?? null,
             ];
+            if ($auditWarning) {
+                $result['auditWarning'] = true;
+            }
+            return $result;
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -271,11 +300,51 @@ final class ReleaseApplyJob
             || !is_string($request['candidate_version'] ?? null)
             || strlen($request['candidate_version']) > 128
             || !is_string($request['artifact_sha256'] ?? null)
-            || !preg_match('/\A[a-f0-9]{64}\z/D', $request['artifact_sha256'])) {
+            || !preg_match('/\A[a-f0-9]{64}\z/D', $request['artifact_sha256'])
+            || !is_string($request['preview_plan_sha256'] ?? null)
+            || !preg_match('/\A[a-f0-9]{64}\z/D', $request['preview_plan_sha256'])) {
             return false;
         }
-        return hash_equals($preview['candidateVersion'], $request['candidate_version'])
-            && hash_equals($preview['release']['artifactSha256'], $request['artifact_sha256']);
+        $planDigest = self::previewPlanDigest($preview);
+        return is_string($planDigest)
+            && hash_equals($preview['candidateVersion'], $request['candidate_version'])
+            && hash_equals($preview['release']['artifactSha256'], $request['artifact_sha256'])
+            && hash_equals($planDigest, $request['preview_plan_sha256']);
+    }
+
+    /** @param array<string,mixed> $preview */
+    public static function previewPlanDigest(array $preview): ?string
+    {
+        if (($preview['ok'] ?? null) !== true || !self::previewIsConflictFree($preview)
+            || !is_array($preview['release'] ?? null)) {
+            return null;
+        }
+        $plan = [
+            'installedVersion' => $preview['installedVersion'],
+            'candidateVersion' => $preview['candidateVersion'],
+            'release' => $preview['release'],
+            'summary' => $preview['summary'],
+            'fileActions' => $preview['fileActions'],
+        ];
+        $canonicalize = static function (mixed $value) use (&$canonicalize): mixed {
+            if (!is_array($value)) {
+                return $value;
+            }
+            if (array_is_list($value)) {
+                return array_map($canonicalize, $value);
+            }
+            ksort($value, SORT_STRING);
+            foreach ($value as $key => $entry) {
+                $value[$key] = $canonicalize($entry);
+            }
+            return $value;
+        };
+        try {
+            $encoded = json_encode($canonicalize($plan), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            return hash('sha256', $encoded);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** @param array<string,mixed> $preview */
@@ -560,6 +629,21 @@ final class ReleaseApplyJob
             $record['state'] = $state;
             $record['finishedAt'] = gmdate('Y-m-d\TH:i:s\Z');
             self::writeRecord($id, $record);
+        }
+    }
+
+    private static function writeReconciliationAudit(string $state, ?callable $auditLogger): bool
+    {
+        if (!in_array($state, ['interrupted', 'recovery_required'], true)) {
+            return false;
+        }
+        if ($auditLogger === null) {
+            return WhmAuditEventWriter::updateStatusReconciled($state);
+        }
+        try {
+            return $auditLogger($state) === true;
+        } catch (\Throwable) {
+            return false;
         }
     }
 

@@ -54,6 +54,7 @@ $updatePreview = null;
 $updateApplyMessage = null;
 $updateJobStatus = null;
 $updateMaintenancePreflight = null;
+$updateAuditWarning = false;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
     $updateAction = $_POST['orm_action'] ?? null;
     if (in_array($updateAction, ['update.preview', 'update.apply', 'update.status'], true)) {
@@ -62,17 +63,21 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     }
     if ($updateAction === 'update.preview') {
         $updatePreview = \Orm\Update\ReleasePreview::run($authenticatedUser ?? '', $_SERVER);
+        $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updatePreview(($updatePreview['ok'] ?? false) === true);
         $updateMaintenancePreflight = \Orm\Update\ReleaseApplyJob::maintenancePreflight($updatePreview);
     } elseif ($updateAction === 'update.apply') {
         $updatePreview = \Orm\Update\ReleasePreview::run($authenticatedUser ?? '', $_SERVER);
         $updateApplyMessage = \Orm\Update\ReleaseApplyJob::submit(
             $authenticatedUser ?? '', $_SERVER, $_POST, $updatePreview
         );
+        $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updateApplyRequest(($updateApplyMessage['ok'] ?? false) === true)
+            || ($updateApplyMessage['auditWarning'] ?? false) === true;
         $updateMaintenancePreflight = \Orm\Update\ReleaseApplyJob::maintenancePreflight($updatePreview);
     } elseif ($updateAction === 'update.status') {
         $updateJobStatus = \Orm\Update\ReleaseApplyJob::status(
             $authenticatedUser ?? '', $_SERVER, $_POST
         );
+        $updateAuditWarning = ($updateJobStatus['auditWarning'] ?? false) === true;
     }
 }
 $securityReport = null;
@@ -912,6 +917,9 @@ WHM::header('Open Redis Manager', 0, 0);
     <section aria-labelledby="orm-update-preview-title">
       <h2 id="orm-update-preview-title">Signed update preview</h2>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
+      <?php if ($updateAuditWarning): ?>
+        <p role="alert">The updater action completed with the result shown above, but ORM could not confirm that its audit event was recorded. Check the host audit journal before proceeding.</p>
+      <?php endif; ?>
       <p role="note">Some older signed-update verifiers cannot preview a later release that adds file paths outside their fixed allowlist (for example, the RC17 to RC18 package layout). Before applying such a release, use the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md">reviewed root-only CLI bootstrap path</a>. Its preview independently verifies the signature and compares the candidate with the installed manifest. Continue only when it verifies and reports zero conflicts; never bypass the verifier or allowlist.</p>
       <?php if (is_array($updateApplyMessage)): ?>
         <p role="<?= ($updateApplyMessage['ok'] ?? false) === true ? 'status' : 'alert' ?>"><?= htmlspecialchars((string) ($updateApplyMessage['message'] ?? 'The update request could not be confirmed.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
@@ -988,7 +996,8 @@ WHM::header('Open Redis Manager', 0, 0);
               <input type="hidden" name="orm_action" value="update.apply">
               <input type="hidden" name="candidate_version" value="<?= htmlspecialchars($updatePreview['candidateVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
               <input type="hidden" name="artifact_sha256" value="<?= htmlspecialchars($updatePreview['release']['artifactSha256'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
-              <label><input type="checkbox" name="confirm_update" value="1" required> I reviewed this signed release and confirm the update.</label>
+              <input type="hidden" name="preview_plan_sha256" value="<?= htmlspecialchars((string) (\Orm\Update\ReleaseApplyJob::previewPlanDigest($updatePreview) ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+              <label><input type="checkbox" name="confirm_update" value="1" required> I reviewed this signed release and its exact file plan and confirm the update.</label>
               <button type="submit">Queue signed update</button>
             </form>
           <?php elseif (!\Orm\Update\ReleaseApplyJob::previewIsConflictFree($updatePreview)): ?>
@@ -1774,7 +1783,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','migration.preflight','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','backup.create','backup.restore','migration.to-valkey','migration.preflight','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>
@@ -1834,7 +1843,7 @@ WHM::header('Open Redis Manager', 0, 0);
           <?php endif; ?>
         <?php endif; ?>
         <h3>Coverage and retention</h3>
-        <p>Only recognized events retained by <code>orm-broker</code> and <code>orm-whm</code> are shown. ORM-managed cPanel provisioning, configuration, start, and stop requests are included from the version that introduced account-operation auditing; cPanel EA Podman commands and other host activity are not. Host journal retention and forwarding determine how far back records exist. Raw messages, command output, Redis keys/values, passwords, host paths, and other journal identifiers are never shown or exported.</p>
+        <p>Recognized events from <code>orm-broker</code>, <code>orm-whm</code>, and the protected updater audit file are shown. ORM-managed cPanel provisioning, configuration, start, and stop requests are included from the version that introduced account-operation auditing; signed updater outcomes are normalized to omit release versions, artifact digests, transaction IDs, and other private metadata. cPanel EA Podman commands and other host activity are not included. Host journal retention and forwarding determine how far back journal records exist. Raw messages, command output, Redis keys/values, passwords, host paths, and other journal identifiers are never shown or exported.</p>
       <?php endif; ?>
     </section>
   <?php endif; ?>

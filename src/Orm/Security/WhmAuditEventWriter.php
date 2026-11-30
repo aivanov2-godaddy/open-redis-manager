@@ -48,8 +48,36 @@ final class WhmAuditEventWriter
             . ($success ? 'success' : 'failure') . ' state=' . ($success ? 'updated' : 'rejected'));
     }
 
-    private static function write(string $message): bool
+    public static function updatePreview(bool $verified, ?callable $testWriter = null): bool
     {
+        return self::write('update_operation actor_uid=0 account=global action=update.preview result='
+            . ($verified ? 'success' : 'failure') . ' state=' . ($verified ? 'verified' : 'rejected'), $testWriter);
+    }
+
+    public static function updateApplyRequest(bool $queued, ?callable $testWriter = null): bool
+    {
+        return self::write('update_operation actor_uid=0 account=global action=update.apply result='
+            . ($queued ? 'success' : 'failure') . ' state=' . ($queued ? 'queued' : 'rejected'), $testWriter);
+    }
+
+    public static function updateStatusReconciled(string $state, ?callable $testWriter = null): bool
+    {
+        if (!in_array($state, ['interrupted', 'recovery_required'], true)) {
+            return false;
+        }
+        return self::write('update_operation actor_uid=0 account=global action=update.status.reconcile result=success state='
+            . $state, $testWriter);
+    }
+
+    private static function write(string $message, ?callable $testWriter = null): bool
+    {
+        if ($testWriter !== null) {
+            try {
+                return $testWriter('orm-whm', $message) === true;
+            } catch (\Throwable) {
+                return false;
+            }
+        }
         if (!function_exists('openlog') || !function_exists('syslog') || !function_exists('closelog')
             || !defined('LOG_PID') || !defined('LOG_AUTHPRIV') || !defined('LOG_NOTICE')) {
             return false;
