@@ -10,6 +10,8 @@ The public reference documentation says WHM Recovery Tools can scan account plug
 
 ORM currently has root-only scan/repair for its own managed Redis instance files. It does not scan or repair cPanel/plugin session-storage paths. The public documentation does not identify the exact session path, the expected owner/group/mode for each component, or the supported cPanel/PHP/CageFS layouts. Do not guess those values or apply recursive `chmod`/`chown`.
 
+Platform research confirms that cPanel's **global EasyApache 4 PHP session store** defaults to `/var/cpanel/php/sessions`, with a subdirectory for each installed PHP version; cPanel documents mode `1733` for a configured session directory that it manages. PHP's files handler creates session files as mode `0600` by default. See the [cPanel MultiPHP INI Editor documentation](https://docs.cpanel.net/whm/software/multiphp-ini-editor/) and the [PHP session configuration reference](https://www.php.net/manual/en/session.configuration.php). These generic defaults do not establish the reference product's account-scoped plugin session path or repair policy. The global PHP session tree must not be treated as the target without further product-specific evidence.
+
 ## Acceptance criteria
 
 - Verify the exact session-storage path and expected metadata on supported cPanel/WHM hosts before implementing repair.
