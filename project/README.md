@@ -59,3 +59,4 @@ Open a feature branch and pull request for each coherent implementation incremen
 - [#205 — Audit cPanel account lifecycle operations](https://github.com/aivanov2-godaddy/open-redis-manager/issues/205) ([draft](issues/21-cpanel-lifecycle-audit.md))
 - [#242 — Add safe WHM ownership recovery](https://github.com/aivanov2-godaddy/open-redis-manager/issues/242) ([draft](issues/22-whm-ownership-recovery.md))
 - [#297 — Harden the live cPanel configuration smoke preflight](https://github.com/aivanov2-godaddy/open-redis-manager/issues/297) ([draft](issues/23-cpanel-config-smoke.md))
+- [#333 — Add bounded WHM session-storage scan and repair](https://github.com/aivanov2-godaddy/open-redis-manager/issues/333) ([draft](issues/24-whm-session-storage-recovery.md))

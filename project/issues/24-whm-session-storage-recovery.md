@@ -1,0 +1,29 @@
+# Add bounded WHM session-storage scan and repair
+
+## Goal
+
+Implement the reference product's WHM recovery workflow for account-scoped plugin session-storage permission problems, without exposing session data or changing healthy accounts.
+
+## Evidence and current gap
+
+The public reference documentation says WHM Recovery Tools can scan account plugin session storage, identify affected accounts, and repair permissions for selected affected accounts. It specifically calls out root-owned parent directories, preserving ACLs/immutable attributes, and avoiding a global reset. See [reference feature inventory](../../docs/reference-site/features.md) and the [public WHM Recovery Tools section](https://cpanelredismanager.com/documentation.php).
+
+ORM currently has root-only scan/repair for its own managed Redis instance files. It does not scan or repair cPanel/plugin session-storage paths. The public documentation does not identify the exact session path, the expected owner/group/mode for each component, or the supported cPanel/PHP/CageFS layouts. Do not guess those values or apply recursive `chmod`/`chown`.
+
+## Acceptance criteria
+
+- Verify the exact session-storage path and expected metadata on supported cPanel/WHM hosts before implementing repair.
+- Scan is read-only and bounded; report affected account identifiers and fixed reason codes, never session filenames, contents, tokens, or raw paths.
+- Resolve account UID/GID and home directory from trusted cPanel account metadata; reject path traversal, symlinks, hard links, special files, cross-device paths, and excessive depth/count.
+- Offer repairs only for selected accounts the scan marked affected; never reset all accounts or touch healthy accounts.
+- Repair only the verified directory components and permission metadata; preserve file bytes, existing POSIX ACLs, and immutable attributes unless exact supported behavior proves a safe update.
+- Re-validate identity and filesystem state under a per-account lock immediately before mutation; make partial failures explicit and attempt bounded rollback.
+- Enforce root WHM ACL, cpsess/POST guard, CSRF, per-account/global rate limits, metadata-only audit, and no-store responses.
+- Cover owner/group/mode drift, root-owned parents, ACL/immutable preservation, symlink/race/path escape, missing accounts, partial failures, limits, CageFS variants, and cleanup using disposable fixture trees.
+- Add one sanitized source-matched live record only after the supported path and permission policy are independently verified.
+
+## Non-goals
+
+- Reading, listing, copying, deleting, or repairing session file contents.
+- Changing global cPanel PHP/session configuration or running a broad all-user reset.
+- Claiming production support from one host result.
