@@ -102,6 +102,8 @@ The selection of the fixture owner must be based on prior disposable-host invent
 
 ## Current evidence
 
+On 2026-11-30, the current-source native Valkey AUTH/lifecycle smoke passed, followed by the two-account broker isolation check on one disposable AlmaLinux 10.3 / cPanel & WHM 138.0 build 29 system. The installed cPanel page, broker manager/client, session guard, and backend-policy store matched the checked-out source by SHA-256. The test accounts, stopped instance, account-scoped ORM data, temporary backend selector, and staging files were removed. See [`records/2026-11-30-cpanel-two-account-current-source.md`](records/2026-11-30-cpanel-two-account-current-source.md). This verifies the current broker boundary on one host; it does not cover cPanel web authorization against another account's EA Podman container or establish broader support.
+
 ## Live AUTH lifecycle
 
 `tests/cpanel-live-auth-smoke.py` is a root-only live test for an explicitly named, fresh cPanel account. It verifies the installed page, broker manager/client, and session guard against supplied SHA-256 values, then checks that the account has no ORM instance or EA Podman cache. Run `--preflight-only` before any service changes. The WHM-selected native backend must be installed and selected before `--execute` can provision the test instance.
