@@ -1050,16 +1050,39 @@ orm_restore_empty_instance_directories() {
 }
 
 orm_verify_installed_files() {
-    local source target mode key
+    local source target mode key owner installed_mode
     while IFS='|' read -r key source target mode; do
         [[ ! -e "$target" && ! -L "$target" ]] && continue
+        orm_safe_root_owned_parent_chain "$target" \
+            || orm_die "refusing to inspect or remove a path with an unsafe parent: $target"
+        [[ -f "$target" && ! -L "$target" ]] || orm_die "refusing to remove an unexpected ORM path: $target"
+        owner="$(stat -c '%u' -- "$target")" || orm_die "could not inspect ownership for an ORM path: $target"
+        installed_mode="$(stat -c '%a' -- "$target")" || orm_die "could not inspect permissions for an ORM path: $target"
+        [[ "$owner" == 0 && "$installed_mode" == "$mode" ]] \
+            || orm_die "refusing to remove an ORM path with unexpected ownership or permissions: $target"
         if [[ "$key" == whm_appconfig ]]; then
             orm_appconfig_matches_package "$target" || orm_die 'the registered WHM AppConfig file differs from this package; refusing removal.'
             continue
         fi
-        [[ -f "$target" && -f "$source" ]] || orm_die "refusing to remove an unexpected ORM path: $target"
+        [[ -f "$source" && ! -L "$source" ]] || orm_die "the package source is missing or unsafe: $source"
         cmp -s -- "$source" "$target" || orm_die "installed file differs from this package; refusing removal: $target"
     done < <(orm_package_file_map)
+}
+
+orm_active_instance_units_exist() {
+    local listing
+    listing="$("$ORM_SYSTEMCTL" list-units --type=service,timer --state=active,activating,deactivating \
+        --no-legend --no-pager 'orm-instance@*.service' 'orm-metrics-collect@*.service' 'orm-metrics-collect@*.timer' \
+        2>/dev/null)" || return 2
+    if printf '%s\n' "$listing" | awk '
+        $1 ~ /^orm-instance@[[:alnum:]_-]+[.]service$/ && $3 ~ /^(active|activating|deactivating)$/ { found=1 }
+        $1 ~ /^orm-metrics-collect@[[:alnum:]_-]+[.]service$/ && $3 ~ /^(active|activating|deactivating)$/ { found=1 }
+        $1 ~ /^orm-metrics-collect@[[:alnum:]_-]+[.]timer$/ && $3 ~ /^(active|activating|deactivating)$/ { found=1 }
+        END { exit found ? 0 : 1 }
+    '; then
+        return 0
+    fi
+    return 1
 }
 
 orm_instances_exist() {

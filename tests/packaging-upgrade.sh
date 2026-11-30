@@ -137,28 +137,37 @@ case "${1:-}" in
         else cat "$enabled_file"; fi
         ;;
     is-active)
-        if [[ "${2:-}" == orm-provider-events.timer || "${2:-}" == orm-provider-events.service ]]; then cat "$TEST_SYSTEMCTL_STATE.events-active"
-        elif [[ "${2:-}" == orm-podman-metrics.timer || "${2:-}" == orm-podman-metrics.service ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-active"
+        if [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-active"
+        elif [[ "${2:-}" == orm-provider-events.service ]]; then cat "$TEST_SYSTEMCTL_STATE.events-service-active"
+        elif [[ "${2:-}" == orm-podman-metrics.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-active"
+        elif [[ "${2:-}" == orm-podman-metrics.service ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-service-active"
         else cat "$active_file"; fi
         ;;
+    list-units)
+        cat "$TEST_SYSTEMCTL_STATE.active-instance-units"
+        ;;
     enable)
-        if [[ "${2:-}" == --now && "${3:-}" == orm-provider-events.timer ]]; then
-            printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
-            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.events-active"
-        elif [[ "${2:-}" == --now && "${3:-}" == orm-podman-metrics.timer ]]; then
-            printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
-            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+        unit="${@: -1}"
+        if [[ "$unit" == orm-provider-events.timer ]]; then
+            if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
+            else printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"; fi
+            [[ "${2:-}" != --now ]] || printf 'active\n' >"$TEST_SYSTEMCTL_STATE.events-active"
+        elif [[ "$unit" == orm-podman-metrics.timer ]]; then
+            if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
+            else printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"; fi
+            [[ "${2:-}" != --now ]] || printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
         else
             printf 'enabled\n' >"$enabled_file"
         fi
         ;;
     disable)
-        if [[ "${3:-}" == orm-provider-events.timer ]]; then
+        unit="${@: -1}"
+        if [[ "$unit" == orm-provider-events.timer ]]; then
             printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
-            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
-        elif [[ "${3:-}" == orm-podman-metrics.timer ]]; then
+            [[ "${2:-}" != --now ]] || printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
+        elif [[ "$unit" == orm-podman-metrics.timer ]]; then
             printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
-            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+            [[ "${2:-}" != --now ]] || printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
         else
             printf 'disabled\n' >"$enabled_file"
         fi
@@ -180,10 +189,18 @@ case "${1:-}" in
     stop)
         printf 'stop\n' >>"$TEST_LOG"
         if [[ "${2:-}" == orm-provider-events.service ]]; then
+            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-provider-events.timer ]]; then
             printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
             exit 0
         fi
         if [[ "${2:-}" == orm-podman-metrics.service ]]; then
+            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-podman-metrics.timer ]]; then
             printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
             exit 0
         fi
@@ -201,6 +218,22 @@ case "${1:-}" in
         ;;
     start)
         printf 'start\n' >>"$TEST_LOG"
+        if [[ "${2:-}" == orm-provider-events.service ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.events-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-provider-events.timer ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.events-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-podman-metrics.service ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-podman-metrics.timer ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+            exit 0
+        fi
         if [[ "${TEST_FAIL_START_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/start-failure-used" ]]; then
             : >"$TEST_ROOT/start-failure-used"
             printf 'failed\n' >"$active_file"
@@ -295,8 +328,11 @@ MOCK
     mkdir -p -- "$test_root/etc/systemd/system" "$test_root/var/lib"
     printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
+    printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-service-active"
     printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+    printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-service-active"
+    : >"$TEST_SYSTEMCTL_STATE.active-instance-units"
     cat >"$ORM_MANAGE_HOOKS" <<'MOCK'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -439,6 +475,12 @@ prepare_empty_instance_roots() {
 }
 
 assert_current_install_restored() {
+    local expected_events_enabled="${EXPECTED_EVENTS_ENABLED:-enabled}"
+    local expected_events_active="${EXPECTED_EVENTS_ACTIVE:-active}"
+    local expected_podman_enabled="${EXPECTED_PODMAN_ENABLED:-enabled}"
+    local expected_podman_active="${EXPECTED_PODMAN_ACTIVE:-active}"
+    local expected_events_service_active="${EXPECTED_EVENTS_SERVICE_ACTIVE:-inactive}"
+    local expected_podman_service_active="${EXPECTED_PODMAN_SERVICE_ACTIVE:-inactive}"
     orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
         || { printf 'uninstall rollback did not restore the installed-file manifest.\n' >&2; exit 1; }
     [[ "$(cat "$TEST_APPCONFIG_STATE")" == 1 && -f "$ORM_APPCONFIG" ]] \
@@ -449,8 +491,14 @@ assert_current_install_restored() {
         || { printf 'uninstall rollback did not restore the cPanel plugin.\n' >&2; exit 1; }
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.enabled")" == enabled && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == active && -S "$TEST_SOCKET" ]] \
         || { printf 'uninstall rollback did not restore broker state.\n' >&2; exit 1; }
-    [[ "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == enabled && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == active ]] \
-        || { printf 'uninstall rollback did not restore the EA Podman metrics timer.\n' >&2; exit 1; }
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == "$expected_events_enabled" \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.events-active")" == "$expected_events_active" \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == "$expected_podman_enabled" \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == "$expected_podman_active" ]] \
+        || { printf 'uninstall rollback did not restore exact provider/Podman timer states.\n' >&2; exit 1; }
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == "$expected_events_service_active" \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == "$expected_podman_service_active" ]] \
+        || { printf 'uninstall rollback did not restore package collector service states.\n' >&2; exit 1; }
     [[ -d "$ORM_INSTANCE_ROOT" && -d "$ORM_INSTANCE_DATA" \
         && -z "$(find "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" -mindepth 1 -print -quit)" ]] \
         || { printf 'uninstall rollback changed empty instance roots.\n' >&2; exit 1; }
@@ -527,7 +575,10 @@ managed_preflight_snapshot() {
         find "${roots[@]}" -print0
         printf '%s\0' "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" "$TEST_SOCKET" \
             "$TEST_CPANEL_MARKER" "$TEST_APPCONFIG_STATE" "$TEST_SYSTEMCTL_STATE.enabled" \
-            "$TEST_SYSTEMCTL_STATE.active" "$TEST_LOG"
+            "$TEST_SYSTEMCTL_STATE.active" "$TEST_SYSTEMCTL_STATE.events-enabled" \
+            "$TEST_SYSTEMCTL_STATE.events-active" "$TEST_SYSTEMCTL_STATE.events-service-active" \
+            "$TEST_SYSTEMCTL_STATE.podman-enabled" "$TEST_SYSTEMCTL_STATE.podman-active" \
+            "$TEST_SYSTEMCTL_STATE.podman-service-active" "$TEST_SYSTEMCTL_STATE.active-instance-units" "$TEST_LOG"
     } | LC_ALL=C sort -zu | while IFS= read -r -d '' path; do
         if [[ ! -e "$path" && ! -L "$path" ]]; then
             printf 'missing|%s\n' "$path"
@@ -590,6 +641,25 @@ orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || { printf 'new install m
 [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
     || { printf 'successful upgrade left a transaction temporary file behind.\n' >&2; exit 1; }
 
+cp -- "$ORM_INSTALL_MANIFEST" "$TEST_ROOT/install-manifest-before-parent-check"
+rm -f -- "$ORM_INSTALL_MANIFEST"
+mv -- "$ORM_CPanel_LIVE" "$TEST_ROOT/cpanel-orm-redirect"
+ln -s -- "$TEST_ROOT/cpanel-orm-redirect" "$ORM_CPanel_LIVE"
+: >"$TEST_LOG"
+if bash "$test_root/uninstall-test.sh"; then
+    printf 'manifestless uninstall accepted a symlinked package parent.\n' >&2
+    exit 1
+fi
+[[ -L "$ORM_CPanel_LIVE" && -f "$TEST_ROOT/cpanel-orm-redirect/index.live.php" \
+    && "$(cat "$TEST_CPANEL_MARKER")" == current && "$(cat "$TEST_APPCONFIG_STATE")" == 1 \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == active && ! -s "$TEST_LOG" ]] \
+    || { printf 'manifestless parent-path refusal changed installed package state.\n' >&2; exit 1; }
+rm -f -- "$ORM_CPanel_LIVE"
+mv -- "$TEST_ROOT/cpanel-orm-redirect" "$ORM_CPanel_LIVE"
+mv -- "$TEST_ROOT/install-manifest-before-parent-check" "$ORM_INSTALL_MANIFEST"
+orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
+    || { printf 'parent-path refusal did not leave the original manifest valid.\n' >&2; exit 1; }
+
 prepare_empty_instance_roots
 bash "$test_root/uninstall-test.sh"
 [[ ! -e "$ORM_3RDPARTY" && ! -e "$ORM_BROKER_UNIT" && ! -e "$ORM_APPCONFIG" \
@@ -609,6 +679,23 @@ bash "$test_root/uninstall-test.sh"
     || { printf 'repeated uninstall changed service or registration state.\n' >&2; exit 1; }
 [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
     || { printf 'repeated uninstall left temporary files behind.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
+prepare_case active-instance-unit
+run_upgrade_expect_success
+prepare_empty_instance_roots
+printf 'orm-instance@orphan.service loaded active running Test instance\n' \
+    >"$TEST_SYSTEMCTL_STATE.active-instance-units"
+: >"$TEST_LOG"
+before="$(managed_preflight_snapshot)"
+if bash "$test_root/uninstall-test.sh"; then
+    printf 'uninstall accepted an active ORM instance unit with empty metadata roots.\n' >&2
+    exit 1
+fi
+after="$(managed_preflight_snapshot)"
+[[ "$before" == "$after" && ! -s "$TEST_LOG" ]] \
+    || { printf 'active-instance refusal changed package, data, registration, or service state.\n' >&2; exit 1; }
 cleanup_test_root
 trap - EXIT
 
@@ -632,8 +719,24 @@ for failure in uninstall-plugin unregister-appconfig; do
     run_upgrade_expect_success
     prepare_empty_instance_roots
     case "$failure" in
-        uninstall-plugin) export TEST_FAIL_UNINSTALL_PLUGIN_ONCE=1 ;;
-        unregister-appconfig) export TEST_FAIL_UNREGISTER_ONCE=1 ;;
+        uninstall-plugin)
+            export TEST_FAIL_UNINSTALL_PLUGIN_ONCE=1
+            printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
+            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.events-service-active"
+            EXPECTED_EVENTS_ENABLED=enabled
+            EXPECTED_EVENTS_ACTIVE=inactive
+            EXPECTED_EVENTS_SERVICE_ACTIVE=active
+            ;;
+        unregister-appconfig)
+            export TEST_FAIL_UNREGISTER_ONCE=1
+            printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-service-active"
+            EXPECTED_PODMAN_ENABLED=disabled
+            EXPECTED_PODMAN_ACTIVE=active
+            EXPECTED_PODMAN_SERVICE_ACTIVE=active
+            ;;
     esac
     if bash "$test_root/uninstall-test.sh"; then
         printf 'expected injected uninstall failure at %s.\n' "$failure" >&2
@@ -643,6 +746,8 @@ for failure in uninstall-plugin unregister-appconfig; do
     cleanup_test_root
     trap - EXIT
     unset TEST_FAIL_UNINSTALL_PLUGIN_ONCE TEST_FAIL_UNREGISTER_ONCE
+    unset EXPECTED_EVENTS_ENABLED EXPECTED_EVENTS_ACTIVE EXPECTED_EVENTS_SERVICE_ACTIVE
+    unset EXPECTED_PODMAN_ENABLED EXPECTED_PODMAN_ACTIVE EXPECTED_PODMAN_SERVICE_ACTIVE
 done
 
 prepare_case draining

@@ -28,6 +28,12 @@ else
     instance_check=$?
     [[ "$instance_check" -eq 1 ]] || orm_die 'could not safely verify both instance metadata and data roots; refusing uninstall.'
 fi
+if orm_active_instance_units_exist; then
+    orm_die 'an ORM-managed instance or per-instance metrics unit is active; refusing uninstall.'
+else
+    unit_check=$?
+    [[ "$unit_check" -eq 1 ]] || orm_die 'could not safely verify active ORM-managed instance units; refusing uninstall.'
+fi
 
 archive="$(mktemp "${TMPDIR:-/tmp}/orm-cpanel-plugin.XXXXXXXX.tar.gz")"
 backup_root=''
@@ -41,6 +47,58 @@ broker_stopped=0
 instance_roots_removed=0
 provider_events_timer_stopped=0
 podman_metrics_timer_stopped=0
+provider_events_service_stopped=0
+podman_metrics_service_stopped=0
+provider_events_timer_enabled_before=''
+provider_events_timer_active_before=''
+podman_metrics_timer_enabled_before=''
+podman_metrics_timer_active_before=''
+provider_events_service_active_before='inactive'
+podman_metrics_service_active_before='inactive'
+
+capture_timer_state() {
+    local unit="$1" prefix="$2" enabled active
+    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    case "$enabled" in enabled|disabled|enabled-runtime) ;; *) return 1 ;; esac
+    case "$active" in active|inactive) ;; *) return 1 ;; esac
+    printf -v "${prefix}_enabled_before" '%s' "$enabled"
+    printf -v "${prefix}_active_before" '%s' "$active"
+}
+
+capture_service_activity() {
+    local unit="$1" prefix="$2" active
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    case "$active" in active|inactive) ;; *) return 1 ;; esac
+    printf -v "${prefix}_active_before" '%s' "$active"
+}
+
+restore_timer_state() {
+    local unit="$1" enabled_before="$2" active_before="$3" enabled active
+    "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1
+    case "$enabled_before" in
+        enabled) "$ORM_SYSTEMCTL" enable "$unit" >/dev/null 2>&1 || return 1 ;;
+        enabled-runtime) "$ORM_SYSTEMCTL" enable --runtime "$unit" >/dev/null 2>&1 || return 1 ;;
+        disabled) "$ORM_SYSTEMCTL" disable "$unit" >/dev/null 2>&1 || return 1 ;;
+        *) return 1 ;;
+    esac
+    if [[ "$active_before" == active ]]; then
+        "$ORM_SYSTEMCTL" start "$unit" >/dev/null 2>&1 || return 1
+    fi
+    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    [[ "$enabled" == "$enabled_before" && "$active" == "$active_before" ]]
+}
+
+restore_service_activity() {
+    local unit="$1" active_before="$2" active
+    "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1
+    if [[ "$active_before" == active ]]; then
+        "$ORM_SYSTEMCTL" start "$unit" >/dev/null 2>&1 || return 1
+    fi
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    [[ "$active" == "$active_before" ]]
+}
 
 restore_uninstalled_files() {
     local key source target mode saved rollback_failed=0
@@ -112,11 +170,19 @@ rollback_uninstall() {
     if [[ "$files_touched" -eq 1 ]]; then
         "$ORM_SYSTEMCTL" daemon-reload >/dev/null 2>&1 || rollback_failed=1
     fi
+    if [[ "$provider_events_service_stopped" -eq 1 ]]; then
+        restore_service_activity orm-provider-events.service "$provider_events_service_active_before" || rollback_failed=1
+    fi
     if [[ "$provider_events_timer_stopped" -eq 1 ]]; then
-        "$ORM_SYSTEMCTL" enable --now orm-provider-events.timer >/dev/null 2>&1 || rollback_failed=1
+        restore_timer_state orm-provider-events.timer "$provider_events_timer_enabled_before" \
+            "$provider_events_timer_active_before" || rollback_failed=1
+    fi
+    if [[ "$podman_metrics_service_stopped" -eq 1 ]]; then
+        restore_service_activity orm-podman-metrics.service "$podman_metrics_service_active_before" || rollback_failed=1
     fi
     if [[ "$podman_metrics_timer_stopped" -eq 1 ]]; then
-        "$ORM_SYSTEMCTL" enable --now orm-podman-metrics.timer >/dev/null 2>&1 || rollback_failed=1
+        restore_timer_state orm-podman-metrics.timer "$podman_metrics_timer_enabled_before" \
+            "$podman_metrics_timer_active_before" || rollback_failed=1
     fi
     if [[ "$rollback_failed" -eq 0 ]]; then
         if [[ "$broker_stopped" -eq 1 ]] || ! orm_broker_state_matches_initial; then
@@ -170,6 +236,22 @@ else
 fi
 
 orm_capture_broker_state || orm_die 'could not determine the broker state; refusing uninstall.'
+if [[ -f "$ORM_PROVIDER_EVENTS_TIMER" ]]; then
+    capture_timer_state orm-provider-events.timer provider_events_timer \
+        || orm_die 'could not safely capture the provider event timer state; refusing uninstall.'
+fi
+if [[ -f "$ORM_PODMAN_METRICS_TIMER" ]]; then
+    capture_timer_state orm-podman-metrics.timer podman_metrics_timer \
+        || orm_die 'could not safely capture the EA Podman metrics timer state; refusing uninstall.'
+fi
+if [[ -f "$ORM_PROVIDER_EVENTS_SERVICE" ]]; then
+    capture_service_activity orm-provider-events.service provider_events_service \
+        || orm_die 'could not safely capture the provider event service state; refusing uninstall.'
+fi
+if [[ -f "$ORM_PODMAN_METRICS_SERVICE" ]]; then
+    capture_service_activity orm-podman-metrics.service podman_metrics_service \
+        || orm_die 'could not safely capture the EA Podman metrics collector state; refusing uninstall.'
+fi
 backup_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-uninstall.XXXXXXXX")"
 chmod 0700 -- "$backup_root"
 while IFS='|' read -r key source target mode; do
@@ -197,28 +279,39 @@ if [[ -f "$ORM_BROKER_UNIT" ]]; then
 fi
 
 if [[ -f "$ORM_PROVIDER_EVENTS_TIMER" ]]; then
-    timer_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-provider-events.timer 2>/dev/null || true)"
-    timer_active="$("$ORM_SYSTEMCTL" is-active orm-provider-events.timer 2>/dev/null || true)"
-    case "$timer_enabled" in enabled|disabled|enabled-runtime) ;; *) orm_die 'could not determine provider event timer state; refusing uninstall.' ;; esac
-    case "$timer_active" in active|inactive|failed) ;; *) orm_die 'could not determine provider event timer activity; refusing uninstall.' ;; esac
-    if [[ "$timer_enabled" == enabled || "$timer_enabled" == enabled-runtime || "$timer_active" == active ]]; then
-        "$ORM_SYSTEMCTL" disable --now orm-provider-events.timer || orm_die 'could not stop the provider event timer; no files were removed.'
-        "$ORM_SYSTEMCTL" stop orm-provider-events.service >/dev/null 2>&1 || true
+    if [[ "$provider_events_timer_enabled_before" == enabled \
+        || "$provider_events_timer_enabled_before" == enabled-runtime \
+        || "$provider_events_timer_active_before" == active ]]; then
         provider_events_timer_stopped=1
+        "$ORM_SYSTEMCTL" disable --now orm-provider-events.timer || orm_die 'could not stop the provider event timer; no files were removed.'
     fi
+fi
+if [[ "$provider_events_service_active_before" == active ]]; then
+    provider_events_service_stopped=1
+    "$ORM_SYSTEMCTL" stop orm-provider-events.service >/dev/null \
+        || orm_die 'could not stop the provider event service; no package files were removed.'
+fi
+if [[ -f "$ORM_PROVIDER_EVENTS_SERVICE" ]]; then
+    provider_service_active="$("$ORM_SYSTEMCTL" is-active orm-provider-events.service 2>/dev/null || true)"
+    [[ "$provider_service_active" == inactive || "$provider_service_active" == failed ]] \
+        || orm_die 'could not verify that the provider event service stopped; no package files were removed.'
 fi
 
 if [[ -f "$ORM_PODMAN_METRICS_TIMER" ]]; then
-    podman_timer_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-podman-metrics.timer 2>/dev/null || true)"
-    podman_timer_active="$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.timer 2>/dev/null || true)"
-    case "$podman_timer_enabled" in enabled|disabled|enabled-runtime) ;; *) orm_die 'could not determine EA Podman metrics timer state; refusing uninstall.' ;; esac
-    case "$podman_timer_active" in active|inactive|failed) ;; *) orm_die 'could not determine EA Podman metrics timer activity; refusing uninstall.' ;; esac
-    if [[ "$podman_timer_enabled" == enabled || "$podman_timer_enabled" == enabled-runtime || "$podman_timer_active" == active ]]; then
-        "$ORM_SYSTEMCTL" disable --now orm-podman-metrics.timer || orm_die 'could not stop the EA Podman metrics timer; no files were removed.'
-        "$ORM_SYSTEMCTL" stop orm-podman-metrics.service >/dev/null 2>&1 || orm_die 'could not stop the EA Podman metrics collector; no files were removed.'
+    if [[ "$podman_metrics_timer_enabled_before" == enabled \
+        || "$podman_metrics_timer_enabled_before" == enabled-runtime \
+        || "$podman_metrics_timer_active_before" == active ]]; then
         podman_metrics_timer_stopped=1
+        "$ORM_SYSTEMCTL" disable --now orm-podman-metrics.timer || orm_die 'could not stop the EA Podman metrics timer; no files were removed.'
     fi
-    podman_service_active="$($ORM_SYSTEMCTL is-active orm-podman-metrics.service 2>/dev/null || true)"
+fi
+if [[ "$podman_metrics_service_active_before" == active ]]; then
+    podman_metrics_service_stopped=1
+    "$ORM_SYSTEMCTL" stop orm-podman-metrics.service >/dev/null \
+        || orm_die 'could not stop the EA Podman metrics collector; no files were removed.'
+fi
+if [[ -f "$ORM_PODMAN_METRICS_SERVICE" ]]; then
+    podman_service_active="$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.service 2>/dev/null || true)"
     [[ "$podman_service_active" == inactive || "$podman_service_active" == failed ]] \
         || orm_die 'could not verify that the EA Podman metrics collector stopped; no files were removed.'
 fi
@@ -228,6 +321,12 @@ if orm_instances_exist; then
 else
     instance_check=$?
     [[ "$instance_check" -eq 1 ]] || orm_die 'could not safely recheck the instance roots; no files were removed.'
+fi
+if orm_active_instance_units_exist; then
+    orm_die 'an ORM-managed instance or per-instance metrics unit became active during uninstall; no package files were removed.'
+else
+    unit_check=$?
+    [[ "$unit_check" -eq 1 ]] || orm_die 'could not safely recheck active ORM-managed instance units; no files were removed.'
 fi
 
 cpanel_changed=1
