@@ -8,6 +8,52 @@ permissions:
   contents: read
 
 jobs:
+  php-runtime-compatibility:
+    name: PHP ${{ matrix.php-version }} compatibility
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.1', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Lint every tracked PHP file
+        run: |
+          mapfile -d '' php_files < <(git ls-files -z -- '*.php')
+          python bin/lint-php.py "${php_files[@]}"
+      - name: Run deterministic PHP contract tests
+        run: |
+          set -euo pipefail
+          php tests/account-create-hook.php
+          php tests/backend-discovery.php
+          php tests/cpanel-account-context.php
+          php tests/cpanel-application-discovery.php
+          php tests/cpanel-broker-client.php
+          php tests/cpanel-connection-details.php
+          php tests/cpanel-diagnostic-report.php
+          php tests/cpanel-first-run-setup-policy.php
+          php tests/cpanel-health-guidance.php
+          php tests/cpanel-podman-cache-discovery.php
+          php tests/cpanel-podman-lifecycle.php
+          php tests/cpanel-podman-metrics.php
+          php tests/fleet-ui.php
+          php tests/provider-policy-store.php
+          php tests/provider-policy-ui.php
+          php tests/release-apply-job.php
+          php tests/release-preview.php
+          php tests/session-request-guard.php
+          php tests/whm-acl.php
+          php tests/whm-audit-log.php
+          php tests/whm-security-report.php
+          php tests/whm-security-report-policy.php
+          php scripts/live-cpanel-backup-restore-smoke.php --self-test
+
   quality:
     runs-on: ubuntu-latest
     steps:
