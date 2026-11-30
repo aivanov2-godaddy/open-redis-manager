@@ -36,3 +36,9 @@ The full pre-commit suite, shell syntax checks, and root-only packaging install 
 
 - [Jupiter sprite generator source and target directories](https://support.cpanel.net/hc/en-us/articles/4971413409303-Added-feature-images-icons-for-the-Jupiter-theme-aren-t-loading-after-running-sprite_generator)
 - [cPanel plugin icon requirements](https://api.docs.cpanel.net/guides/guide-to-cpanel-plugins/guide-to-cpanel-plugins-add-plugins)
+
+## Follow-up: stale sprite cache key — 2026-11-30
+
+After a later red-only rendering report, a read-only check found the repository-matched v4 group SVG, launcher SVG, and PNG in Jupiter's icon source directory, while the stylesheet's sprite URL hash no longer matched the generated sprite. The cPanel sprite generator was rerun with the explicit Jupiter source and target directories, and the stylesheet cache key was synchronized to the resulting sprite SHA-256. A hard reload of the authenticated Tools page then rendered the white ORM mark in both the group and launcher. The sanitized [authenticated Tools capture](../../../screenshots/validation/cpanel-jupiter-live-icon.png) shows the same rendered result. No ORM service, instance data, or account configuration was changed.
+
+This confirms a stale cPanel sprite cache key on one test system and its repair. It does not establish a broader cPanel theme/version support matrix.
