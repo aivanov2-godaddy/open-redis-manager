@@ -19,7 +19,10 @@ $preview = [
     'ok' => true,
     'installedVersion' => '0.1.0-dev',
     'candidateVersion' => '0.2.0',
-    'release' => ['artifactSha256' => str_repeat('a', 64)],
+    'release' => [
+        'channel' => 'stable', 'stateMigrations' => 'none', 'sourceCommit' => str_repeat('b', 40),
+        'keyId' => 'orm-release-2026', 'artifactSha256' => str_repeat('a', 64),
+    ],
     'summary' => ['add' => 1, 'adopt' => 1, 'normalize' => 0, 'replace' => 2, 'unchanged' => 3, 'move' => 0, 'conflict' => 0, 'retire' => 0],
     'fileActions' => [
         ['key' => 'whm_cgi', 'action' => 'replace', 'target' => '/usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php'],
@@ -28,15 +31,27 @@ $preview = [
         ['key' => 'theme_css', 'action' => 'unchanged', 'target' => '/usr/local/cpanel/base/frontend/jupiter/orm/index.live.php'],
     ],
 ];
-$request = ['confirm_update' => '1', 'candidate_version' => '0.2.0', 'artifact_sha256' => str_repeat('a', 64)];
+$request = [
+    'confirm_update' => '1', 'candidate_version' => '0.2.0', 'artifact_sha256' => str_repeat('a', 64),
+    'preview_plan_sha256' => ReleaseApplyJob::previewPlanDigest($preview),
+];
 $assert(ReleaseApplyJob::previewIsConflictFree($preview), 'a verified preview with only supported file actions is applicable');
-$assert(ReleaseApplyJob::submissionMatchesPreview($request, $preview), 'explicit confirmation binds to candidate version, digest, and reviewed adopt action');
+$assert(ReleaseApplyJob::submissionMatchesPreview($request, $preview), 'explicit confirmation binds to candidate version, digest, and the reviewed file plan');
+$assert(is_string($request['preview_plan_sha256']) && preg_match('/\A[a-f0-9]{64}\z/D', $request['preview_plan_sha256']) === 1,
+    'the reviewed file plan has a fixed SHA-256 confirmation token');
+$changedPlan = $preview;
+$changedPlan['summary']['add']++;
+$assert(!ReleaseApplyJob::submissionMatchesPreview($request, $changedPlan),
+    'a changed file plan is rejected even when release version and artifact digest remain the same');
 $mismatch = $request;
 $mismatch['confirm_update'] = '0';
 $assert(!ReleaseApplyJob::submissionMatchesPreview($mismatch, $preview), 'missing explicit confirmation is rejected');
 $mismatch = $request;
 $mismatch['artifact_sha256'] = str_repeat('b', 64);
 $assert(!ReleaseApplyJob::submissionMatchesPreview($mismatch, $preview), 'a mismatched artifact digest is rejected');
+$mismatch = $request;
+unset($mismatch['preview_plan_sha256']);
+$assert(!ReleaseApplyJob::submissionMatchesPreview($mismatch, $preview), 'a confirmation without the displayed file-plan fingerprint is rejected');
 $mismatch = $request;
 $mismatch['candidate_version'] = '0.3.0';
 $assert(!ReleaseApplyJob::submissionMatchesPreview($mismatch, $preview), 'a mismatched candidate version is rejected');
@@ -104,6 +119,9 @@ $whmPage = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_r
 $assert(is_string($whmPage)
     && str_contains($whmPage, 'ReleaseApplyJob::maintenancePreflight($updatePreview)'),
     'the WHM preview queries maintenance readiness');
+$assert(is_string($whmPage) && str_contains($whmPage, 'name="preview_plan_sha256"')
+    && str_contains($whmPage, 'ReleaseApplyJob::previewPlanDigest($updatePreview)'),
+    'the WHM confirmation form binds to the displayed release file plan');
 $assert(is_string($whmPage)
     && str_contains($whmPage, 'This change set changes ORM broker or systemd service files and requires a maintenance window.')
     && str_contains($whmPage, 'The update was not queued.'),
@@ -155,11 +173,16 @@ $assert(($notConfirmed['ok'] ?? true) === false && !$runnerCalled, 'an unconfirm
 if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $assert(function_exists('posix_geteuid') && posix_geteuid() === 0, 'fixed-path queue integration runs as root');
     $jobFilesBefore = glob('/var/cpanel/orm/updates/jobs/*.json') ?: [];
-    $activeLaunchCalled = false;
-    $activeSubmission = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview = array_replace_recursive(
+    $queuePreview = array_replace_recursive(
         $preview,
         ['fileActions' => [['key' => 'broker_handler', 'action' => 'replace']]]
-    ), static function (array $argv, array $environment) use (&$activeLaunchCalled): array {
+    );
+    $queueRequest = $request;
+    $queueRequest['preview_plan_sha256'] = ReleaseApplyJob::previewPlanDigest($queuePreview);
+    $assert(is_string($queueRequest['preview_plan_sha256']), 'the maintenance queue fixture binds its exact displayed plan');
+    $activeLaunchCalled = false;
+    $activeSubmission = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
+        static function (array $argv, array $environment) use (&$activeLaunchCalled): array {
         if (end($argv) === 'orm-broker.service') {
             return ['exit_code' => 0, 'stdout' => "active\n"];
         }
@@ -200,7 +223,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         $capturedArgv = $argv;
         return ['exit_code' => 0, 'stdout' => ''];
     };
-    $queued = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview, $launchRunner);
+    $queued = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview, $launchRunner);
     $assert(($queued['ok'] ?? false) === true,
         'a confirmed preview creates an asynchronous job record: ' . (string) ($queued['message'] ?? 'unknown queue error'));
     $assert(is_array($capturedArgv) && in_array('--no-block', $capturedArgv, true)
@@ -213,7 +236,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         'the durable queue record binds the accepted release identity');
 
     $secondLaunchCalled = false;
-    $second = ReleaseApplyJob::submit('root', $session, $request, $maintenancePreview,
+    $second = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
         static function (array $argv, array $environment) use (&$secondLaunchCalled): array {
             $secondLaunchCalled = true;
             return ['exit_code' => 0, 'stdout' => ''];
@@ -221,10 +244,56 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $assert(($second['ok'] ?? true) === false && ($second['jobId'] ?? null) === $queued['jobId'] && !$secondLaunchCalled,
         'duplicate submissions are blocked and return the existing job ID');
 
+    $reconciliationAudits = [];
     $status = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
-        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => '']);
+        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => ''],
+        static function (string $state) use (&$reconciliationAudits): bool {
+            $reconciliationAudits[] = $state;
+            return true;
+        });
     $assert(($status['ok'] ?? false) === true && $status['state'] === 'queued',
         'status reads a bounded job record while its transient unit is active');
+    $assert($reconciliationAudits === [], 'routine status reads do not write reconciliation audit events');
+
+    $queuedRecord = json_decode((string) file_get_contents($jobFile), true);
+    $queuedRecord['createdAt'] = gmdate('Y-m-d\TH:i:s\Z', time() - 120);
+    $assert(file_put_contents($jobFile, json_encode($queuedRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false
+        && chmod($jobFile, 0600), 'prepare a protected stale-job fixture for reconciliation');
+    $reconciled = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
+        static fn (array $argv, array $environment): array => ['exit_code' => 3, 'stdout' => 'inactive'],
+        static function (string $state) use (&$reconciliationAudits): bool {
+            $reconciliationAudits[] = $state;
+            return true;
+        });
+    $assert(($reconciled['ok'] ?? false) === true && $reconciled['state'] === 'interrupted'
+        && $reconciliationAudits === ['interrupted'],
+        'a stale status transition is audited only after its state is persisted');
+    @unlink($jobFile);
+
+    $submitReconciliationAudits = [];
+    $staleQueueJob = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => '']);
+    $staleQueueFile = '/var/cpanel/orm/updates/jobs/' . ($staleQueueJob['jobId'] ?? '') . '.json';
+    $staleQueueRecord = json_decode((string) file_get_contents($staleQueueFile), true);
+    $staleQueueRecord['createdAt'] = gmdate('Y-m-d\TH:i:s\Z', time() - 120);
+    $assert(file_put_contents($staleQueueFile, json_encode($staleQueueRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false
+        && chmod($staleQueueFile, 0600), 'prepare a stale queue-scan fixture');
+    $replacement = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        static function (array $argv, array $environment): array {
+            return str_contains((string) end($argv), 'orm-release-apply-')
+                ? ['exit_code' => 3, 'stdout' => 'inactive']
+                : ['exit_code' => 0, 'stdout' => ''];
+        },
+        static function (string $state) use (&$submitReconciliationAudits): bool {
+            $submitReconciliationAudits[] = $state;
+            return true;
+        });
+    $assert(($replacement['ok'] ?? false) === true && $submitReconciliationAudits === ['interrupted'],
+        'submit reconciles and audits a stale persisted job before queueing a replacement');
+    @unlink($staleQueueFile);
+    if (is_string($replacement['jobId'] ?? null)) {
+        @unlink('/var/cpanel/orm/updates/jobs/' . $replacement['jobId'] . '.json');
+    }
 }
 
 fwrite(STDOUT, "Release apply job contract checks passed: {$assertions}\n");

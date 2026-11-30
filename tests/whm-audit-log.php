@@ -2,7 +2,9 @@
 declare(strict_types=1);
 
 require dirname(__DIR__) . '/src/Orm/Security/WhmAuditLog.php';
+require dirname(__DIR__) . '/src/Orm/Security/WhmAuditEventWriter.php';
 
+use Orm\Security\WhmAuditEventWriter;
 use Orm\Security\WhmAuditLog;
 
 $checks = 0;
@@ -48,12 +50,40 @@ $whmLines = [
     $journal('orm-whm', 'provider_policy actor_uid=0 account=global action=provider.package.save result=success state=updated', $now - 5),
     $journal('orm-whm', 'security_report actor_uid=0 account=global action=security.report result=success state=generated', $now - 2),
     $journal('orm-whm', 'security_report_policy actor_uid=0 account=global action=security.thresholds.update result=success state=updated', $now - 40),
+    $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.preview result=success state=verified', $now - 400),
+    $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.apply result=failure state=rejected', $now - 401),
+    $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.status.reconcile result=success state=interrupted', $now - 402),
+    $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.preview result=success state=rejected', $now - 403),
+];
+$updaterLine = static function (int $timestamp, string $outcome, ?string $transactionId = null): string {
+    $row = [
+        'actor' => 'root', 'artifactSha256' => str_repeat('d', 64), 'event' => 'release.update',
+        'fromVersion' => '1.2.3', 'outcome' => $outcome,
+        'timestamp' => gmdate('Y-m-d\TH:i:s\Z', $timestamp), 'toVersion' => '1.2.4',
+    ];
+    if ($transactionId !== null) {
+        $row['transactionId'] = $transactionId;
+    }
+    return json_encode($row, JSON_THROW_ON_ERROR);
+};
+$updaterLines = [
+    $updaterLine($now - 500, 'success'),
+    $updaterLine($now - 501, 'rolled_back', 'transaction.a1b2c3d4'),
+    $updaterLine($now - 502, 'rejected'),
+    $updaterLine($now - 503, 'recovery_required'),
+    json_encode(['actor' => 'root', 'artifactSha256' => str_repeat('e', 64), 'event' => 'release.update',
+        'fromVersion' => '1.2.3', 'outcome' => 'success', 'rawError' => 'do-not-export',
+        'timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now - 504), 'toVersion' => '1.2.4'], JSON_THROW_ON_ERROR),
 ];
 $reader = new WhmAuditLog(static fn (string $identifier): array => [
-    'status' => 'ok', 'lines' => $identifier === 'orm-broker' ? $brokerLines : $whmLines,
+    'status' => 'ok', 'lines' => match ($identifier) {
+        'orm-broker' => $brokerLines,
+        'orm-whm' => $whmLines,
+        'orm-updater' => $updaterLines,
+    },
 ]);
 $result = $reader->read($now - 3600, $now, []);
-$assert($result['success'] && $result['record_count'] === 19, 'Parse known records and omit unknown, malformed-source, and unrelated journal rows.');
+$assert($result['success'] && $result['record_count'] === 26, 'Parse fixed WHM, broker, and updater audit records while omitting malformed rows.');
 $assert($result['records'][0]['action'] === 'provider.events.configure' && $result['records'][0]['account'] === 'global'
     && $result['records'][0]['state'] === 'enabled,key_rotated', 'Recognize fixed metadata-only provider event configuration audits.');
 $assert($result['records'][11]['action'] === 'security.thresholds.update' && $result['records'][11]['result'] === 'success',
@@ -69,6 +99,19 @@ $assert($result['records'][16]['action'] === 'diagnostics.info_commandstats'
     && $result['records'][16]['account'] === 'acct01', 'Recognize the fixed command-stat diagnostics audit action.');
 $assert($result['records'][17]['action'] === 'migration.preflight'
     && $result['records'][17]['result'] === 'success', 'Recognize metadata-only migration eligibility audits.');
+$assert($result['records'][19]['action'] === 'update.preview' && $result['records'][19]['state'] === 'verified'
+    && $result['records'][20]['action'] === 'update.apply' && $result['records'][20]['state'] === 'rejected'
+    && $result['records'][21]['action'] === 'update.status.reconcile',
+    'Recognize fixed WHM updater preview, queue, and persisted reconciliation events.');
+$assert($result['records'][22]['source'] === 'orm-updater' && $result['records'][22]['action'] === 'update.apply'
+    && $result['records'][22]['result'] === 'success' && $result['records'][22]['state'] === 'succeeded'
+    && $result['records'][23]['state'] === 'rolled_back' && $result['records'][23]['actor'] === '0'
+    && $result['records'][23]['account'] === 'global'
+    && $result['records'][24]['result'] === 'failure' && $result['records'][24]['state'] === 'rejected'
+    && $result['records'][25]['state'] === 'recovery_required',
+    'Normalize protected updater outcomes without exposing their version, digest, or transaction metadata.');
+$assert($result['sources'][2]['status'] === 'partial' && $result['sources'][2]['unrecognized_rows'] === 1,
+    'Mark the updater source partial when its protected file contains an unexpected schema.');
 $assert($result['records'][12]['action'] === 'instance.stop' && $result['records'][12]['actor'] === '1000'
     && $result['records'][12]['account'] === 'acct01' && $result['records'][12]['state'] === 'stopped'
     && $result['records'][13]['action'] === 'instance.start'
@@ -121,6 +164,20 @@ $assert($slowlogAudit['record_count'] === 1
     && $slowlogAudit['records'][0]['action'] === 'diagnostics.slowlog'
     && $slowlogAudit['records'][0]['account'] === 'acct01',
     'Recognize slow-log diagnostics as fixed metadata-only audit events.');
+$updateAudit = $reader->read($now - 3600, $now, ['action' => 'update.apply']);
+$assert($updateAudit['record_count'] === 5 && $updateAudit['records'][0]['source'] === 'orm-whm'
+    && $updateAudit['records'][1]['source'] === 'orm-updater',
+    'Filter update request and signed release outcome records through the same fixed action.');
+$optionalUpdaterReader = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => $identifier === 'orm-updater' ? 'unavailable' : 'ok', 'lines' => [],
+]);
+$policyOnlyAudit = $optionalUpdaterReader->read($now - 60, $now, ['action' => 'security.thresholds.update']);
+$accountOnlyAudit = $optionalUpdaterReader->read($now - 60, $now, ['account' => 'acct01']);
+$applyAuditWithoutFile = $optionalUpdaterReader->read($now - 60, $now, ['action' => 'update.apply']);
+$assert(!$policyOnlyAudit['partial'] && array_column($policyOnlyAudit['sources'], 'identifier') === ['orm-broker', 'orm-whm']
+    && !$accountOnlyAudit['partial'] && array_column($accountOnlyAudit['sources'], 'identifier') === ['orm-broker', 'orm-whm']
+    && $applyAuditWithoutFile['partial'] && array_column($applyAuditWithoutFile['sources'], 'identifier') === ['orm-broker', 'orm-whm', 'orm-updater'],
+    'Skip the updater file for unrelated action or account filters while reporting its absence for apply searches.');
 $assert(WhmAuditLog::normalizeFilters(['account' => '../root']) === null
     && WhmAuditLog::normalizeFilters(['action' => 'redis-cli']) === null
     && WhmAuditLog::normalizeFilters(['arbitrary' => 'value']) === null, 'Reject unsafe and unknown filters.');
@@ -136,7 +193,9 @@ $assert($limited['partial'] && $limited['sources'][0]['reason'] === 'journal que
     && $limited['sources'][1]['truncated'], 'Report timeouts and bounded/truncated reads.');
 $json = WhmAuditLog::toJson($result);
 $assert(is_string($json) && str_contains($json, 'schema_version') && !str_contains($json, 'do-not-export')
-    && !str_contains($json, 'raw message') && !str_contains($json, 'other-service'), 'Export normalized records without raw or unrelated journal data.');
+    && !str_contains($json, 'raw message') && !str_contains($json, 'other-service')
+    && !str_contains($json, str_repeat('d', 64)) && !str_contains($json, 'transaction.a1b2c3d4')
+    && !str_contains($json, '1.2.3'), 'Export normalized records without raw journal or private updater metadata.');
 $tampered = $result;
 $tampered['records'][0]['raw_message'] = 'secret-value';
 $tampered['sources'][0]['host_path'] = '/private/path';
@@ -144,5 +203,105 @@ $safeJson = WhmAuditLog::toJson($tampered);
 $assert(is_string($safeJson) && !str_contains($safeJson, 'raw_message') && !str_contains($safeJson, 'secret-value')
     && !str_contains($safeJson, 'host_path'), 'Project exports onto fixed schemas even if internal rows contain extra fields.');
 $assert(WhmAuditLog::toJson(['success' => false]) === null, 'Refuse exporting failed query results.');
+
+$capturedUpdateEvents = [];
+$captureUpdateEvent = static function (string $identifier, string $message) use (&$capturedUpdateEvents): bool {
+    $capturedUpdateEvents[] = [$identifier, $message];
+    return true;
+};
+$assert(WhmAuditEventWriter::updatePreview(true, $captureUpdateEvent)
+    && WhmAuditEventWriter::updatePreview(false, $captureUpdateEvent)
+    && WhmAuditEventWriter::updateApplyRequest(true, $captureUpdateEvent)
+    && WhmAuditEventWriter::updateApplyRequest(false, $captureUpdateEvent)
+    && WhmAuditEventWriter::updateStatusReconciled('interrupted', $captureUpdateEvent)
+    && WhmAuditEventWriter::updateStatusReconciled('recovery_required', $captureUpdateEvent),
+    'Write the fixed metadata-only updater event schemas.');
+$assert(!WhmAuditEventWriter::updateStatusReconciled('queued', $captureUpdateEvent)
+    && count($capturedUpdateEvents) === 6
+    && $capturedUpdateEvents[0] === ['orm-whm', 'update_operation actor_uid=0 account=global action=update.preview result=success state=verified']
+    && $capturedUpdateEvents[3][1] === 'update_operation actor_uid=0 account=global action=update.apply result=failure state=rejected',
+    'Reject unrecognized updater states and emit only fixed root/global messages.');
+$whmPage = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
+$assert(is_string($whmPage) && str_contains($whmPage, 'WhmAuditEventWriter::updatePreview')
+    && str_contains($whmPage, 'WhmAuditEventWriter::updateApplyRequest')
+    && str_contains($whmPage, "'update.status.reconcile'")
+    && str_contains($whmPage, 'The updater action completed with the result shown above'),
+    'Wire preview and queue audit events into the root-only WHM updater flow and expose missing audit writes.');
+
+if (PHP_OS_FAMILY !== 'Windows' && function_exists('posix_geteuid')) {
+    $auditRoot = sys_get_temp_dir() . '/orm-audit-file-' . bin2hex(random_bytes(8));
+    $auditDirectory = $auditRoot . '/updates';
+    $auditFile = $auditDirectory . '/update-audit.jsonl';
+    $directoriesReady = mkdir($auditRoot, 0700) && chmod($auditRoot, 0711)
+        && mkdir($auditDirectory, 0700);
+    $fileReady = $directoriesReady && file_put_contents($auditFile, $updaterLine($now - 10, 'success') . "\n") !== false
+        && chmod($auditFile, 0600);
+    if ($fileReady) {
+        $readProtectedFile = new ReflectionMethod(WhmAuditLog::class, 'readProtectedJsonlFile');
+        $modeMap = [$auditRoot => 0711, $auditDirectory => 0700];
+        $uid = posix_geteuid();
+        $safeRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
+        $wrongOwnerRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid + 1);
+        $unsafeParentModeChanged = chmod($auditRoot, 0777);
+        $unsafeParentRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
+        $unsafeParentMode = fileperms($auditRoot);
+        chmod($auditRoot, 0711);
+        chmod($auditFile, 0644);
+        $unsafeFileRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
+        chmod($auditFile, 0600);
+        $hardLink = $auditDirectory . '/linked-audit.jsonl';
+        $hardLinkCreated = link($auditFile, $hardLink);
+        $linkedFileRead = $hardLinkCreated ? $readProtectedFile->invoke(null, $hardLink, $modeMap, $uid) : ['status' => 'unavailable'];
+        if ($hardLinkCreated) {
+            unlink($hardLink);
+        }
+        $symbolicLink = $auditDirectory . '/symbolic-audit.jsonl';
+        $symbolicLinkCreated = symlink($auditFile, $symbolicLink);
+        $symbolicLinkRead = $symbolicLinkCreated
+            ? $readProtectedFile->invoke(null, $symbolicLink, $modeMap, $uid)
+            : ['status' => 'unavailable'];
+        if ($symbolicLinkCreated) {
+            unlink($symbolicLink);
+        }
+        file_put_contents($auditFile, str_repeat('x', 1048577));
+        chmod($auditFile, 0600);
+        $oversizedRead = $readProtectedFile->invoke(null, $auditFile, $modeMap, $uid);
+        unlink($auditFile);
+        rmdir($auditDirectory);
+        rmdir($auditRoot);
+        $assert($safeRead['status'] === 'ok' && count($safeRead['lines']) === 1
+            && $unsafeParentModeChanged && is_int($unsafeParentMode) && ($unsafeParentMode & 0777) === 0777
+            && $unsafeParentRead['status'] === 'unavailable' && $unsafeFileRead['status'] === 'unavailable'
+            && $hardLinkCreated && $linkedFileRead['status'] === 'unavailable'
+            && $wrongOwnerRead['status'] === 'unavailable'
+            && $symbolicLinkCreated && $symbolicLinkRead['status'] === 'unavailable'
+            && $oversizedRead['status'] === 'truncated' && $oversizedRead['lines'] === [],
+            'Enforce updater file safety: ' . json_encode([
+                'safe' => $safeRead['status'] ?? null,
+                'parent_mode_changed' => $unsafeParentModeChanged,
+                'parent_mode' => is_int($unsafeParentMode) ? sprintf('%04o', $unsafeParentMode & 07777) : null,
+                'parent' => $unsafeParentRead['status'] ?? null,
+                'file_mode' => $unsafeFileRead['status'] ?? null,
+                'hard_link_created' => $hardLinkCreated,
+                'hard_link' => $linkedFileRead['status'] ?? null,
+                'owner' => $wrongOwnerRead['status'] ?? null,
+                'symlink_created' => $symbolicLinkCreated,
+                'symlink' => $symbolicLinkRead['status'] ?? null,
+                'oversized' => $oversizedRead['status'] ?? null,
+                'oversized_rows' => count($oversizedRead['lines'] ?? []),
+            ], JSON_UNESCAPED_SLASHES));
+    } else {
+        if (is_file($auditFile)) {
+            unlink($auditFile);
+        }
+        if (is_dir($auditDirectory)) {
+            rmdir($auditDirectory);
+        }
+        if (is_dir($auditRoot)) {
+            rmdir($auditRoot);
+        }
+        $assert(false, 'Create the isolated updater audit-file security fixture.');
+    }
+}
 
 fwrite(STDOUT, "WHM audit log checks passed: {$checks}\n");
