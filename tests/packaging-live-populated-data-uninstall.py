@@ -2,15 +2,19 @@
 """Guarded live cPanel check for data-preserving uninstall and reinstall.
 
 Run as root on a disposable cPanel & WHM host from an exact ORM source tree:
+  python3 tests/packaging-live-populated-data-uninstall.py --preflight
   python3 tests/packaging-live-populated-data-uninstall.py --confirm-live-operation
 
 The check requires one stopped ORM-managed test instance and an already-correct
 account-create hook. It creates one small, uniquely named sentinel, checks
 idempotent install, uninstalls the ORM control plane, verifies the instance
-metadata and data remain byte-for-byte unchanged, and removes only that exact
-sentinel. It deliberately leaves ORM uninstalled. Run only on a disposable
-host with a recoverable snapshot; it does not start or stop an instance service
-or change EA Podman state.
+metadata and data remain byte-for-byte unchanged, then reinstalls the exact
+source package and restores the captured broker/timer states. It removes only
+that exact sentinel. Pass --leave-uninstalled only when that is the explicit
+test objective. Run only on a disposable host with a recoverable snapshot; the
+check does not start or stop an instance service or alter EA Podman containers.
+The successful uninstaller may remove its root-only Podman continuity baseline
+and lock; this check does not claim to validate their preservation.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import hashlib
 import json
 import os
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -43,10 +48,21 @@ MAX_COMMAND_OUTPUT = 32 * 1024
 SENTINEL_PREFIX = ".orm-live-uninstall-guard."
 SENTINEL_CONTENT = b"ORM live data-preservation check; synthetic data only.\n"
 IDEMPOTENT_INSTALL_MARKER = "already matches this package; account-create hook registration is verified."
+RESTORABLE_ACTIVE_STATES = {"active", "inactive"}
+RESTORABLE_ENABLED_STATES = {"enabled", "enabled-runtime", "disabled"}
+INSTALL_MANAGED_UNITS = (
+    "orm-broker.service",
+    "orm-provider-events.timer",
+    "orm-podman-metrics.timer",
+)
 
 
 class LiveCheckError(RuntimeError):
     """A sanitized precondition, command, or state assertion failed."""
+
+
+class LifecycleCommandTimeout(LiveCheckError):
+    """An install or uninstall exceeded its deadline and was interrupted."""
 
 
 def run_command(argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
@@ -66,6 +82,53 @@ def run_command(argv: list[str], timeout: int = 30) -> subprocess.CompletedProce
             or len(result.stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
         raise LiveCheckError("a local command exceeded its bounded output limit")
     return result
+
+
+def run_lifecycle_command(argv: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    """Run package lifecycle commands in a process group with bounded shutdown."""
+    if os.name != "posix":
+        raise LiveCheckError("lifecycle commands require a POSIX process group")
+    try:
+        process = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise LiveCheckError("a required lifecycle command was unavailable") from error
+
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for timeout_signal, grace in ((signal.SIGINT, 15), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(process.pid, timeout_signal)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                process.kill()
+            try:
+                stdout, stderr = process.communicate(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            process.kill()
+            stdout, stderr = process.communicate()
+        if len(stdout.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT \
+                or len(stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
+            raise LiveCheckError("a lifecycle command exceeded its bounded output limit")
+        raise LifecycleCommandTimeout(
+            "a lifecycle command timed out; its process group received graceful interrupt and bounded termination"
+        )
+    if len(stdout.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT \
+            or len(stderr.encode("utf-8", "replace")) > MAX_COMMAND_OUTPUT:
+        raise LiveCheckError("a lifecycle command exceeded its bounded output limit")
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def require_real_directory(path: Path, owner_uid: int, *, private: bool = False) -> os.stat_result:
@@ -185,12 +248,168 @@ def tree_digest(root: Path) -> tuple[str, int, int]:
     return digest.hexdigest(), entries, total_bytes
 
 
-def command_state(argv: list[str], allowed: set[str]) -> str:
-    result = run_command(argv)
+def command_state(argv: list[str], allowed: set[str], runner=run_command) -> str:
+    result = runner(argv)
     value = result.stdout.strip()
     if result.returncode not in (0, 1, 3, 4) or value not in allowed:
         raise LiveCheckError("a service state could not be verified")
     return value
+
+
+def restore_unit_state(unit: str, active_before: str, enabled_before: str, runner=run_command) -> None:
+    if active_before not in RESTORABLE_ACTIVE_STATES or enabled_before not in RESTORABLE_ENABLED_STATES:
+        raise LiveCheckError("the captured service state is not safe to restore automatically")
+
+    current_enabled = command_state(
+        ["systemctl", "is-enabled", unit],
+        {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "generated", "transient", "not-found"},
+        runner,
+    )
+    if current_enabled != enabled_before:
+        if enabled_before == "enabled":
+            command = ["systemctl", "enable", unit]
+        elif enabled_before == "enabled-runtime":
+            command = ["systemctl", "enable", "--runtime", unit]
+        else:
+            command = ["systemctl", "disable", unit]
+        if runner(command).returncode != 0:
+            raise LiveCheckError("the prior unit enablement could not be restored")
+
+    current_active = command_state(
+        ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}, runner
+    )
+    if current_active != active_before:
+        command = ["systemctl", "start" if active_before == "active" else "stop", unit]
+        if runner(command).returncode != 0:
+            raise LiveCheckError("the prior unit activity could not be restored")
+
+    final_enabled = command_state(
+        ["systemctl", "is-enabled", unit],
+        {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "generated", "transient", "not-found"},
+        runner,
+    )
+    final_active = command_state(
+        ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}, runner
+    )
+    if final_enabled != enabled_before or final_active != active_before:
+        raise LiveCheckError("the exact prior unit state could not be verified")
+
+
+def restore_install_service_states(previous: dict[str, str], runner=run_command) -> None:
+    for unit in INSTALL_MANAGED_UNITS:
+        restore_unit_state(
+            unit,
+            previous[f"active:{unit}"],
+            previous[f"enabled:{unit}"],
+            runner,
+        )
+
+    # These oneshot services are not started by install.sh. Restore their
+    # captured idle state in case a timer fired during the transaction.
+    for unit in ("orm-provider-events.service", "orm-podman-metrics.service"):
+        if previous[f"active:{unit}"] != "inactive":
+            raise LiveCheckError("an ORM one-shot service was active before the test")
+        current = command_state(
+            ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}, runner
+        )
+        if current == "active":
+            if runner(["systemctl", "stop", unit]).returncode != 0:
+                raise LiveCheckError("an ORM one-shot service could not be returned to its prior idle state")
+            current = command_state(
+                ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}, runner
+            )
+        if current != "inactive":
+            raise LiveCheckError("an ORM one-shot service did not return to its prior inactive state")
+
+
+def validate_restorable_service_states(services: dict[str, str]) -> None:
+    for unit in INSTALL_MANAGED_UNITS:
+        if services.get(f"active:{unit}") not in RESTORABLE_ACTIVE_STATES \
+                or services.get(f"enabled:{unit}") not in RESTORABLE_ENABLED_STATES:
+            raise LiveCheckError("an ORM broker or timer has an unsupported state for safe reinstall")
+    instance_units = [key for key in services if key.startswith("active:orm-instance@")]
+    if len(instance_units) != 1 or services[instance_units[0]] != "inactive":
+        raise LiveCheckError("the ORM instance must remain stopped during the uninstall test")
+    for unit in ("orm-provider-events.service", "orm-podman-metrics.service"):
+        if services.get(f"active:{unit}") != "inactive":
+            raise LiveCheckError("an ORM one-shot service must be inactive during the uninstall test")
+
+
+def self_test() -> None:
+    checks = 0
+
+    def assert_check(condition: bool, reason: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            raise RuntimeError(reason)
+
+    class FakeSystemd:
+        def __init__(self) -> None:
+            self.active = "active"
+            self.enabled = "enabled"
+            self.commands: list[list[str]] = []
+
+        def __call__(self, argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+            self.commands.append(argv)
+            if argv[:2] == ["systemctl", "is-active"]:
+                value = self.active
+            elif argv[:2] == ["systemctl", "is-enabled"]:
+                value = self.enabled
+            elif argv[1:3] == ["enable", "--runtime"]:
+                self.enabled = "enabled-runtime"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            elif argv[1] == "enable":
+                self.enabled = "enabled"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            elif argv[1] == "disable":
+                self.enabled = "disabled"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            elif argv[1] == "start":
+                self.active = "active"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            elif argv[1] == "stop":
+                self.active = "inactive"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            else:
+                raise AssertionError("unexpected fake systemd command")
+            status = 0 if value in {"active", "enabled", "enabled-runtime"} else 3
+            return subprocess.CompletedProcess(argv, status, value + "\n", "")
+
+    for enabled in sorted(RESTORABLE_ENABLED_STATES):
+        for active in sorted(RESTORABLE_ACTIVE_STATES):
+            fake = FakeSystemd()
+            restore_unit_state("orm-test.service", active, enabled, fake)
+            assert_check(fake.active == active and fake.enabled == enabled,
+                         "restore exact unit state combination")
+
+    unchanged = FakeSystemd()
+    restore_unit_state("orm-test.service", "active", "enabled", unchanged)
+    assert_check(not any(command[1] in {"enable", "disable", "start", "stop"}
+                         for command in unchanged.commands), "avoid changing already-correct unit state")
+
+    unsupported = FakeSystemd()
+    try:
+        restore_unit_state("orm-test.service", "failed", "enabled", unsupported)
+    except LiveCheckError:
+        rejected = True
+    else:
+        rejected = False
+    assert_check(rejected and not unsupported.commands, "reject unsupported prior state before systemd I/O")
+
+    if os.name == "posix":
+        try:
+            run_lifecycle_command(
+                ["bash", "-c", "trap 'exit 130' INT TERM; while :; do sleep 0.1; done"],
+                timeout=0.1,
+            )
+        except LifecycleCommandTimeout:
+            interrupted = True
+        else:
+            interrupted = False
+        assert_check(interrupted, "interrupt and reap a timed-out lifecycle process group")
+
+    print(f"PASS: live populated-data uninstall state-restoration checks ({checks} assertions)")
 
 
 def system_state(instance_account: str) -> dict[str, str]:
@@ -208,6 +427,10 @@ def system_state(instance_account: str) -> dict[str, str]:
         state[f"enabled:{unit}"] = command_state(
             ["systemctl", "is-enabled", unit],
             {"enabled", "enabled-runtime", "disabled", "static", "indirect", "masked", "generated", "transient", "not-found"},
+        )
+    for unit in ("orm-provider-events.service", "orm-podman-metrics.service"):
+        state[f"active:{unit}"] = command_state(
+            ["systemctl", "is-active", unit], {"active", "inactive", "failed", "unknown"}
         )
     return state
 
@@ -249,6 +472,24 @@ orm_account_create_hook_state || status=$?
     result = run_command(["bash", "-c", script, "orm-live-uninstall-check", str(LIBRARY)])
     if result.returncode != 0:
         raise LiveCheckError("the ORM control plane or account-create hook remained after uninstall")
+
+
+def package_state() -> str:
+    """Classify installed, absent, and ambiguous states without printing host data."""
+    script = r"""
+source "$1" || exit 20
+if orm_installation_matches_current_package; then
+    printf 'installed\n'
+elif orm_installation_is_absent; then
+    printf 'absent\n'
+else
+    printf 'inconsistent\n'
+fi
+"""
+    result = run_command(["bash", "-c", script, "orm-live-package-state", str(LIBRARY)])
+    if result.returncode != 0 or result.stdout.strip() not in {"installed", "absent", "inconsistent"}:
+        raise LiveCheckError("the ORM package state could not be safely classified after uninstall")
+    return result.stdout.strip()
 
 
 def create_sentinel(directory: Path, identity: pwd.struct_passwd) -> tuple[Path, tuple[int, int], str]:
@@ -305,14 +546,28 @@ def verify_sentinel(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true", help="run offline service-state restoration checks")
+    mode.add_argument("--preflight", action="store_true", help="verify source parity and stopped-instance prerequisites without mutation")
+    mode.add_argument(
         "--confirm-live-operation",
         action="store_true",
-        help="confirm uninstalling ORM on a disposable host after creating one synthetic data file",
+        help="confirm the populated-data uninstall check on a disposable host",
+    )
+    parser.add_argument(
+        "--leave-uninstalled",
+        action="store_true",
+        help="leave ORM uninstalled after the verified check (default: reinstall exact source and restore prior service states)",
     )
     args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    if args.leave_uninstalled and not args.confirm_live_operation:
+        parser.error("--leave-uninstalled requires --confirm-live-operation")
     if not args.confirm_live_operation:
-        parser.error("pass --confirm-live-operation only on a disposable cPanel test host")
+        if not args.preflight:
+            parser.error("pass --preflight or --confirm-live-operation")
     if os.name != "posix" or not sys.platform.startswith("linux") or os.geteuid() != 0:
         print("Live package data preservation check requires root on Linux.", file=sys.stderr)
         return 2
@@ -322,6 +577,20 @@ def main() -> int:
     if not (LIBRARY.is_file() and INSTALL.is_file() and UNINSTALL.is_file()):
         print("Live package data preservation check requires the ORM source package.", file=sys.stderr)
         return 2
+
+    if args.preflight:
+        try:
+            test_account, _, _ = locate_stopped_instance()
+            before = snapshot(test_account)
+            validate_restorable_service_states(before["services"])
+        except LiveCheckError as error:
+            print(f"Live package data preservation preflight failed: {error}.", file=sys.stderr)
+            return 1
+        except Exception as error:
+            print(f"Live package data preservation preflight failed ({type(error).__name__}).", file=sys.stderr)
+            return 1
+        print("PASS: exact source parity, one stopped ORM instance, and restorable service states; no changes made")
+        return 0
 
     sentinel: Path | None = None
     sentinel_inode: tuple[int, int] | None = None
@@ -333,21 +602,27 @@ def main() -> int:
     test_account = ""
     outcome = "failed"
     cleanup_ok = True
+    uninstall_attempted = False
+    leave_uninstalled = args.leave_uninstalled
     try:
         test_account, identity, data_directory = locate_stopped_instance()
         base_instance_snapshot = instance_data_snapshot()
+        before = snapshot(test_account)
+        validate_restorable_service_states(before["services"])
         sentinel, sentinel_inode, sentinel_digest = create_sentinel(data_directory, identity)
         verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
         expected_sentinel_snapshot = snapshot(test_account)
+        validate_restorable_service_states(expected_sentinel_snapshot["services"])
         expected_instance_snapshot = instance_data_snapshot()
 
-        install_result = run_command(["bash", str(INSTALL)], timeout=90)
+        install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=90)
         if install_result.returncode != 0 or IDEMPOTENT_INSTALL_MARKER not in install_result.stdout:
             raise LiveCheckError("the exact-source install did not take its idempotent path")
         if snapshot(test_account) != expected_sentinel_snapshot:
             raise LiveCheckError("idempotent install changed captured instance or service state")
 
-        uninstall_result = run_command(["bash", str(UNINSTALL)], timeout=90)
+        uninstall_attempted = True
+        uninstall_result = run_lifecycle_command(["bash", str(UNINSTALL)], timeout=90)
         if uninstall_result.returncode != 0:
             raise LiveCheckError("data-preserving uninstall did not complete successfully")
         require_package_absent()
@@ -360,6 +635,22 @@ def main() -> int:
     except Exception as error:  # Never echo raw host paths, account data, or command output.
         print(f"Live package data preservation check failed ({type(error).__name__}).", file=sys.stderr)
     finally:
+        should_restore_package = uninstall_attempted and expected_sentinel_snapshot is not None \
+            and (not leave_uninstalled or outcome != "passed")
+        if should_restore_package:
+            try:
+                state = package_state()
+                if state == "inconsistent":
+                    raise LiveCheckError("the interrupted uninstall left an ambiguous package state")
+                install_result = run_lifecycle_command(["bash", str(INSTALL)], timeout=120)
+                if install_result.returncode != 0:
+                    raise LiveCheckError("the exact-source reinstall after uninstall failed")
+                restore_install_service_states(expected_sentinel_snapshot["services"])
+                if snapshot(test_account) != expected_sentinel_snapshot:
+                    raise LiveCheckError("reinstall did not restore the captured package, instance, and service state")
+            except Exception:
+                cleanup_ok = False
+                print("Automatic ORM reinstall or service-state restoration failed; manual host recovery is required.", file=sys.stderr)
         if sentinel is not None and identity is not None and sentinel_inode is not None and sentinel_digest is not None:
             try:
                 verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
@@ -380,7 +671,10 @@ def main() -> int:
         return 1
     print("Live cPanel package lifecycle passed: install was idempotent; uninstall removed the ORM control plane and preserved populated instance metadata and data.")
     print("The test-owned synthetic sentinel was removed, and the original instance metadata/data trees were restored.")
-    print("ORM remains uninstalled. This validates filesystem-entry preservation, not Redis keyspace persistence.")
+    if leave_uninstalled:
+        print("ORM remains uninstalled by explicit request. This validates instance filesystem preservation, not Redis keyspace or Podman-baseline preservation.")
+    else:
+        print("The exact source package and captured broker/timer states were restored. This validates instance filesystem preservation, not Redis keyspace or Podman-baseline preservation.")
     return 0
 
 
