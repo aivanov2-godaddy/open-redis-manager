@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Guarded live cPanel check for idempotent install and populated-data refusal.
+"""Guarded live cPanel check for data-preserving uninstall and reinstall.
 
 Run as root on a disposable cPanel & WHM host from an exact ORM source tree:
   python3 tests/packaging-live-populated-data-uninstall.py --confirm-live-operation
 
 The check requires one stopped ORM-managed test instance and an already-correct
-account-create hook. It creates one small, uniquely named sentinel inside that
-instance's existing data directory, verifies the package scripts leave all
-captured state unchanged, and removes only that exact sentinel. It never starts
-or stops a Redis/Valkey service or changes EA Podman state.
+account-create hook. It creates one small, uniquely named sentinel, checks
+idempotent install, uninstalls the ORM control plane, verifies the instance
+metadata and data remain byte-for-byte unchanged, and removes only that exact
+sentinel. It deliberately leaves ORM uninstalled. Run only on a disposable
+host with a recoverable snapshot; it does not start or stop an instance service
+or change EA Podman state.
 """
 
 from __future__ import annotations
@@ -39,8 +41,7 @@ MAX_TREE_ENTRIES = 10_000
 MAX_TREE_BYTES = 512 * 1024 * 1024
 MAX_COMMAND_OUTPUT = 32 * 1024
 SENTINEL_PREFIX = ".orm-live-uninstall-guard."
-SENTINEL_CONTENT = b"ORM live uninstall refusal check; synthetic data only.\n"
-REFUSAL_MARKER = "managed instance files exist; refusing uninstall to preserve their services, configuration, and data."
+SENTINEL_CONTENT = b"ORM live data-preservation check; synthetic data only.\n"
 IDEMPOTENT_INSTALL_MARKER = "already matches this package; account-create hook registration is verified."
 
 
@@ -221,14 +222,33 @@ def snapshot(instance_account: str) -> dict[str, Any]:
         raise LiveCheckError("the installed ORM version differs from this source tree")
 
     source_integrity_and_hook_preflight()
+    return {
+        "version": source_version,
+        **instance_data_snapshot(),
+        "services": system_state(instance_account),
+    }
+
+
+def instance_data_snapshot() -> dict[str, tuple[str, int, int]]:
     etc_digest, etc_entries, etc_bytes = tree_digest(INSTANCE_ROOT)
     data_digest, data_entries, data_bytes = tree_digest(INSTANCE_DATA_ROOT)
     return {
-        "version": source_version,
         "etc_tree": (etc_digest, etc_entries, etc_bytes),
         "data_tree": (data_digest, data_entries, data_bytes),
-        "services": system_state(instance_account),
     }
+
+
+def require_package_absent() -> None:
+    script = r"""
+source "$1" || exit 20
+orm_installation_is_absent || exit 21
+status=0
+orm_account_create_hook_state || status=$?
+[[ "$status" -eq 1 ]] || exit 22
+"""
+    result = run_command(["bash", "-c", script, "orm-live-uninstall-check", str(LIBRARY)])
+    if result.returncode != 0:
+        raise LiveCheckError("the ORM control plane or account-create hook remained after uninstall")
 
 
 def create_sentinel(directory: Path, identity: pwd.struct_passwd) -> tuple[Path, tuple[int, int], str]:
@@ -288,36 +308,38 @@ def main() -> int:
     parser.add_argument(
         "--confirm-live-operation",
         action="store_true",
-        help="confirm a root-only live check that briefly creates and removes one synthetic data file",
+        help="confirm uninstalling ORM on a disposable host after creating one synthetic data file",
     )
     args = parser.parse_args()
     if not args.confirm_live_operation:
         parser.error("pass --confirm-live-operation only on a disposable cPanel test host")
     if os.name != "posix" or not sys.platform.startswith("linux") or os.geteuid() != 0:
-        print("Live package data guard check requires root on Linux.", file=sys.stderr)
+        print("Live package data preservation check requires root on Linux.", file=sys.stderr)
         return 2
     if not CPANEL_USERS_ROOT.is_dir() or not Path("/usr/local/cpanel/bin/whmapi1").is_file():
-        print("Live package data guard check requires a cPanel & WHM host.", file=sys.stderr)
+        print("Live package data preservation check requires a cPanel & WHM host.", file=sys.stderr)
         return 2
     if not (LIBRARY.is_file() and INSTALL.is_file() and UNINSTALL.is_file()):
-        print("Live package data guard check requires the ORM source package.", file=sys.stderr)
+        print("Live package data preservation check requires the ORM source package.", file=sys.stderr)
         return 2
 
     sentinel: Path | None = None
     sentinel_inode: tuple[int, int] | None = None
     sentinel_digest: str | None = None
-    base_snapshot: dict[str, Any] | None = None
     expected_sentinel_snapshot: dict[str, Any] | None = None
+    base_instance_snapshot: dict[str, tuple[str, int, int]] | None = None
+    expected_instance_snapshot: dict[str, tuple[str, int, int]] | None = None
     identity: pwd.struct_passwd | None = None
     test_account = ""
     outcome = "failed"
     cleanup_ok = True
     try:
         test_account, identity, data_directory = locate_stopped_instance()
-        base_snapshot = snapshot(test_account)
+        base_instance_snapshot = instance_data_snapshot()
         sentinel, sentinel_inode, sentinel_digest = create_sentinel(data_directory, identity)
         verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
         expected_sentinel_snapshot = snapshot(test_account)
+        expected_instance_snapshot = instance_data_snapshot()
 
         install_result = run_command(["bash", str(INSTALL)], timeout=90)
         if install_result.returncode != 0 or IDEMPOTENT_INSTALL_MARKER not in install_result.stdout:
@@ -326,16 +348,17 @@ def main() -> int:
             raise LiveCheckError("idempotent install changed captured instance or service state")
 
         uninstall_result = run_command(["bash", str(UNINSTALL)], timeout=90)
-        if uninstall_result.returncode == 0 or REFUSAL_MARKER not in uninstall_result.stderr + uninstall_result.stdout:
-            raise LiveCheckError("uninstall did not report the expected managed-data refusal")
+        if uninstall_result.returncode != 0:
+            raise LiveCheckError("data-preserving uninstall did not complete successfully")
+        require_package_absent()
         verify_sentinel(sentinel, identity, sentinel_inode, sentinel_digest)
-        if snapshot(test_account) != expected_sentinel_snapshot:
-            raise LiveCheckError("uninstall refusal changed captured instance, registration, hook, or service state")
+        if instance_data_snapshot() != expected_instance_snapshot:
+            raise LiveCheckError("successful uninstall changed the captured instance metadata or data trees")
         outcome = "passed"
     except LiveCheckError as error:
-        print(f"Live package data guard check failed: {error}.", file=sys.stderr)
+        print(f"Live package data preservation check failed: {error}.", file=sys.stderr)
     except Exception as error:  # Never echo raw host paths, account data, or command output.
-        print(f"Live package data guard check failed ({type(error).__name__}).", file=sys.stderr)
+        print(f"Live package data preservation check failed ({type(error).__name__}).", file=sys.stderr)
     finally:
         if sentinel is not None and identity is not None and sentinel_inode is not None and sentinel_digest is not None:
             try:
@@ -343,9 +366,9 @@ def main() -> int:
                 sentinel.unlink()
             except Exception:
                 cleanup_ok = False
-        if base_snapshot is not None and test_account:
+        if base_instance_snapshot is not None:
             try:
-                if snapshot(test_account) != base_snapshot:
+                if instance_data_snapshot() != base_instance_snapshot:
                     cleanup_ok = False
             except Exception:
                 cleanup_ok = False
@@ -355,9 +378,9 @@ def main() -> int:
         return 1
     if outcome != "passed":
         return 1
-    print("Live cPanel package lifecycle passed: exact-source install was idempotent; populated-data uninstall refused before changing captured state.")
-    print("The test-owned synthetic sentinel was removed and original instance metadata/data tree state was restored.")
-    print("This validates filesystem-entry preservation, not Redis keyspace persistence.")
+    print("Live cPanel package lifecycle passed: install was idempotent; uninstall removed the ORM control plane and preserved populated instance metadata and data.")
+    print("The test-owned synthetic sentinel was removed, and the original instance metadata/data trees were restored.")
+    print("ORM remains uninstalled. This validates filesystem-entry preservation, not Redis keyspace persistence.")
     return 0
 
 

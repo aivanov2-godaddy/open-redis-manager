@@ -893,7 +893,7 @@ orm_registration_state() {
 }
 
 orm_install_paths_are_clear() {
-    local path unit_state source target mode key registration_status
+    local path unit_state source target mode key registration_status instance_check
     while IFS='|' read -r key source target mode; do
         orm_safe_target_parent_chain "$target" || orm_die "refusing an unsafe target directory: $(dirname -- "$target")"
         [[ ! -e "$target" && ! -L "$target" ]] || orm_die "refusing to overwrite existing path: $target"
@@ -902,10 +902,13 @@ orm_install_paths_are_clear() {
     [[ ! -e "$path" && ! -L "$path" ]] || orm_die "refusing to overwrite existing path: $path"
     path="$ORM_APPCONFIG"
     [[ ! -e "$path" && ! -L "$path" ]] || orm_die "refusing to overwrite existing path: $path"
-    [[ ! -e "$ORM_INSTANCE_ROOT" && ! -L "$ORM_INSTANCE_ROOT" ]] \
-        || orm_die "refusing to use an existing instance metadata path: $ORM_INSTANCE_ROOT"
-    [[ ! -e "$ORM_INSTANCE_DATA" && ! -L "$ORM_INSTANCE_DATA" ]] \
-        || orm_die "refusing to use an existing instance data path: $ORM_INSTANCE_DATA"
+    if [[ -e "$ORM_INSTANCE_ROOT" || -L "$ORM_INSTANCE_ROOT" \
+        || -e "$ORM_INSTANCE_DATA" || -L "$ORM_INSTANCE_DATA" ]]; then
+        instance_check=0
+        orm_instances_exist || instance_check=$?
+        [[ "$instance_check" -eq 0 || "$instance_check" -eq 1 ]] \
+            || orm_die 'existing ORM instance metadata and data roots are incomplete or unsafe; refusing to install.'
+    fi
     unit_state="$("$ORM_SYSTEMCTL" list-unit-files --no-legend --no-pager orm-broker.service 2>/dev/null || true)"
     [[ -z "$unit_state" ]] || orm_die 'an orm-broker.service unit already exists; refusing to replace it.'
     if orm_registration_state; then
@@ -917,8 +920,15 @@ orm_install_paths_are_clear() {
 }
 
 orm_prepare_instance_directories() {
-    local path identity
+    local path identity existing_state=0
     ORM_CREATED_INSTANCE_ROOTS=()
+    if [[ -e "$ORM_INSTANCE_ROOT" || -L "$ORM_INSTANCE_ROOT" \
+        || -e "$ORM_INSTANCE_DATA" || -L "$ORM_INSTANCE_DATA" ]]; then
+        orm_instances_exist || existing_state=$?
+        [[ "$existing_state" -eq 0 || "$existing_state" -eq 1 ]] \
+            || orm_die 'existing ORM instance roots changed after preflight; refusing to use them.'
+        return 0
+    fi
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
         [[ ! -e "$path" && ! -L "$path" ]] || orm_die "refusing to replace an existing ORM runtime path: $path"
         mkdir -m 0711 -- "$path" || orm_die "could not create the ORM runtime directory: $path"
@@ -1034,8 +1044,8 @@ orm_remove_empty_instance_directories() {
     done
 }
 
-orm_restore_empty_instance_directories() {
-    local path
+orm_restore_instance_directories() {
+    local path owner mode
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
         if [[ ! -e "$path" && ! -L "$path" ]]; then
             mkdir -m 0711 -- "$path" || return 1
@@ -1043,9 +1053,10 @@ orm_restore_empty_instance_directories() {
             chmod 0711 -- "$path" || return 1
             continue
         fi
-        [[ -d "$path" && ! -L "$path" \
-            && "$(stat -c '%u:%a' -- "$path" 2>/dev/null)" == 0:711 ]] || return 1
-        [[ -z "$(find "$path" -mindepth 1 -print -quit 2>/dev/null)" ]] || return 1
+        [[ -d "$path" && ! -L "$path" ]] || return 1
+        owner="$(stat -c '%u' -- "$path" 2>/dev/null)" || return 1
+        mode="$(stat -c '%a' -- "$path" 2>/dev/null)" || return 1
+        [[ "$owner" == 0 && "$mode" == 711 ]] || return 1
     done
 }
 
@@ -1088,6 +1099,7 @@ orm_active_instance_units_exist() {
 orm_instances_exist() {
     local path entries owner mode
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
+        orm_safe_root_owned_parent_chain "$path" || return 2
         [[ -d "$path" && ! -L "$path" ]] || return 2
         owner="$(stat -c '%u' -- "$path" 2>/dev/null)" || return 2
         mode="$(stat -c '%a' -- "$path" 2>/dev/null)" || return 2

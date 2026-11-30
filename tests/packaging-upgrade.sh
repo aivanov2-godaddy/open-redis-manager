@@ -682,6 +682,114 @@ bash "$test_root/uninstall-test.sh"
 cleanup_test_root
 trap - EXIT
 
+prepare_case uninstall-preserve-populated disabled inactive managed
+run_upgrade_expect_success
+metadata_path="$ORM_INSTANCE_ROOT/accounts/test-account/metadata.json"
+data_path="$ORM_INSTANCE_DATA/test-account/data/dump.rdb"
+podman_path="$TEST_PODMAN_ROOT/container.json"
+metadata_identity="$(stat -c '%d:%i:%u:%a' "$metadata_path")"
+data_identity="$(stat -c '%d:%i:%u:%a' "$data_path")"
+podman_identity="$(stat -c '%d:%i:%u:%a' "$podman_path")"
+metadata_sha="$(sha256sum "$metadata_path" | awk '{print $1}')"
+data_sha="$(sha256sum "$data_path" | awk '{print $1}')"
+podman_sha="$(sha256sum "$podman_path" | awk '{print $1}')"
+assert_instance_data_preserved() {
+    [[ -d "$ORM_INSTANCE_ROOT" && ! -L "$ORM_INSTANCE_ROOT" \
+        && -d "$ORM_INSTANCE_DATA" && ! -L "$ORM_INSTANCE_DATA" \
+        && "$(stat -c '%d:%i:%u:%a' "$ORM_INSTANCE_ROOT")" == "$TEST_INSTANCE_ROOT_ID" \
+        && "$(stat -c '%d:%i:%u:%a' "$ORM_INSTANCE_DATA")" == "$TEST_INSTANCE_DATA_ID" \
+        && "$(stat -c '%d:%i:%u:%a' "$metadata_path")" == "$metadata_identity" \
+        && "$(stat -c '%d:%i:%u:%a' "$data_path")" == "$data_identity" \
+        && "$(stat -c '%d:%i:%u:%a' "$podman_path")" == "$podman_identity" \
+        && "$(sha256sum "$metadata_path" | awk '{print $1}')" == "$metadata_sha" \
+        && "$(sha256sum "$data_path" | awk '{print $1}')" == "$data_sha" \
+        && "$(sha256sum "$podman_path" | awk '{print $1}')" == "$podman_sha" ]]
+}
+[[ "$(sha256sum "$metadata_path" | awk '{print $1}')" == "$TEST_INSTANCE_METADATA_SHA" \
+    && "$(sha256sum "$data_path" | awk '{print $1}')" == "$TEST_INSTANCE_DATA_SHA" \
+    && "$podman_sha" == "$TEST_PODMAN_SENTINEL_SHA" ]] \
+    || { printf 'managed-v1 fixture data changed before the uninstall case.\n' >&2; exit 1; }
+bash "$test_root/uninstall-test.sh"
+assert_instance_data_preserved \
+    || { printf 'successful uninstall changed or removed instance metadata or data.\n' >&2; exit 1; }
+[[ ! -e "$ORM_3RDPARTY" && ! -e "$ORM_BROKER_UNIT" && ! -e "$ORM_APPCONFIG" \
+    && ! -e "$ORM_INSTALL_MANIFEST" && ! -e "$TEST_CPANEL_MARKER" \
+    && ! -e "$TEST_HOOK_REGISTRY" && "$(cat "$TEST_APPCONFIG_STATE")" == 0 \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
+    || { printf 'successful populated-data uninstall left ORM package state behind.\n' >&2; exit 1; }
+[[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
+    || { printf 'populated-data uninstall left transaction files behind.\n' >&2; exit 1; }
+bash "$test_root/uninstall-test.sh"
+assert_instance_data_preserved \
+    || { printf 'repeated uninstall changed or removed preserved instance data.\n' >&2; exit 1; }
+[[ ! -e "$ORM_3RDPARTY" && ! -e "$ORM_BROKER_UNIT" && ! -e "$ORM_APPCONFIG" \
+    && ! -e "$ORM_INSTALL_MANIFEST" && ! -e "$TEST_CPANEL_MARKER" \
+    && ! -e "$TEST_HOOK_REGISTRY" && "$(cat "$TEST_APPCONFIG_STATE")" == 0 \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
+    || { printf 'repeated populated-data uninstall changed removed package state.\n' >&2; exit 1; }
+if TEST_FAIL_REGISTER=1 bash "$ORM_PACKAGE_ROOT/packaging/install.sh" \
+    >"$TEST_ROOT/install-reuse-failure.log" 2>&1; then
+    printf 'install unexpectedly succeeded after injected registration failure with preserved data roots.\n' >&2
+    exit 1
+fi
+assert_instance_data_preserved \
+    || { printf 'failed reinstall changed or removed preserved instance data.\n' >&2; exit 1; }
+[[ ! -e "$ORM_3RDPARTY" && ! -e "$ORM_BROKER_UNIT" && ! -e "$ORM_APPCONFIG" \
+    && ! -e "$ORM_INSTALL_MANIFEST" && ! -e "$TEST_CPANEL_MARKER" \
+    && ! -e "$TEST_HOOK_REGISTRY" && "$(cat "$TEST_APPCONFIG_STATE")" == 0 \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
+    || { printf 'failed reinstall left partial ORM package state behind.\n' >&2; exit 1; }
+install_output="$(bash "$ORM_PACKAGE_ROOT/packaging/install.sh")"
+[[ "$install_output" == *'Open Redis Manager installed.'* ]] \
+    || { printf 'fresh install did not reattach to the preserved instance roots.\n' >&2; exit 1; }
+orm_installation_matches_current_package \
+    || { printf 'reinstall did not produce a verifiable current package.\n' >&2; exit 1; }
+assert_instance_data_preserved \
+    || { printf 'reinstall changed or removed preserved instance data.\n' >&2; exit 1; }
+install_output="$(bash "$ORM_PACKAGE_ROOT/packaging/install.sh")"
+[[ "$install_output" == *'already matches this package'* ]] \
+    || { printf 'repeated install did not take its verified no-op path.\n' >&2; exit 1; }
+assert_instance_data_preserved \
+    || { printf 'repeated install changed or removed preserved instance data.\n' >&2; exit 1; }
+bash "$test_root/uninstall-test.sh"
+assert_instance_data_preserved \
+    || { printf 'uninstall after reinstall changed or removed preserved instance data.\n' >&2; exit 1; }
+[[ ! -e "$ORM_3RDPARTY" && ! -e "$ORM_BROKER_UNIT" && ! -e "$ORM_APPCONFIG" \
+    && ! -e "$ORM_INSTALL_MANIFEST" && ! -e "$TEST_CPANEL_MARKER" \
+    && ! -e "$TEST_HOOK_REGISTRY" && "$(cat "$TEST_APPCONFIG_STATE")" == 0 \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == disabled \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == inactive \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == inactive ]] \
+    || { printf 'uninstall after reinstall left ORM package state behind.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
 prepare_case active-instance-unit
 run_upgrade_expect_success
 prepare_empty_instance_roots
