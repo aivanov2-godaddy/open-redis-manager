@@ -14,8 +14,11 @@ from __future__ import annotations
 import argparse
 import http.cookiejar
 import importlib.util
+import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -43,7 +46,11 @@ SOURCE_FILES = (
     (HELPERS.BROKER_MANAGER, "broker_manager_sha256"),
     (HELPERS.BROKER_CLIENT, "broker_client_sha256"),
     (HELPERS.SESSION_GUARD, "guard_sha256"),
+    (f"{HELPERS.CPANEL_ROOT}/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php",
+     "backend_policy_store_sha256"),
 )
+BACKEND_POLICY_PATH = Path("/etc/orm-backend-policy.json")
+MAX_BACKEND_POLICY_BYTES = 4096
 FIELD_IDS = {
     "memory_mib": "orm-memory-mib",
     "maxclients": "orm-maxclients",
@@ -88,6 +95,57 @@ except Exception:
 finally:
     s.close()
 """
+
+
+def parse_selected_backend(content: bytes) -> str:
+    """Validate the exact root backend-policy schema without exposing its contents."""
+    if len(content) > MAX_BACKEND_POLICY_BYTES:
+        raise LiveCheckError("backend-policy-unavailable")
+    try:
+        decoded = json.loads(content.decode("utf-8", "strict"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise LiveCheckError("backend-policy-unavailable") from error
+    if (not isinstance(decoded, dict) or list(decoded) != ["backend", "version"]
+            or type(decoded.get("version")) is not int or decoded["version"] != 1
+            or not isinstance(decoded.get("backend"), str)
+            or decoded["backend"] not in {"redis", "valkey"}):
+        raise LiveCheckError("backend-policy-unavailable")
+    return decoded["backend"]
+
+
+def read_selected_backend(path: Path = BACKEND_POLICY_PATH) -> str:
+    """Read the authoritative selector with root ownership and no-follow checks."""
+    descriptor: int | None = None
+    try:
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise LiveCheckError("backend-policy-unavailable")
+        directory_info = os.lstat(path.parent)
+        if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != 0
+                or directory_info.st_mode & 0o022):
+            raise LiveCheckError("backend-policy-unavailable")
+        path_info = os.lstat(path)
+        if (not stat.S_ISREG(path_info.st_mode) or path_info.st_uid != 0
+                or path_info.st_nlink != 1 or path_info.st_mode & 0o022
+                or path_info.st_size > MAX_BACKEND_POLICY_BYTES):
+            raise LiveCheckError("backend-policy-unavailable")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        opened_info = os.fstat(descriptor)
+        if (not stat.S_ISREG(opened_info.st_mode) or opened_info.st_uid != 0
+                or opened_info.st_nlink != 1 or opened_info.st_mode & 0o022
+                or opened_info.st_size > MAX_BACKEND_POLICY_BYTES
+                or (opened_info.st_dev, opened_info.st_ino) != (path_info.st_dev, path_info.st_ino)):
+            raise LiveCheckError("backend-policy-unavailable")
+        with os.fdopen(descriptor, "rb") as policy_file:
+            descriptor = None
+            content = policy_file.read(MAX_BACKEND_POLICY_BYTES + 1)
+        return parse_selected_backend(content)
+    except LiveCheckError:
+        raise
+    except (OSError, ValueError) as error:
+        raise LiveCheckError("backend-policy-unavailable") from error
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 def verified_exposure(username: str) -> str:
@@ -286,6 +344,9 @@ def run(args: argparse.Namespace) -> int:
         HELPERS.verify_source(path, getattr(args, argument))
 
     account = HELPERS.verify_fresh_account(args.user)
+    selected_backend = read_selected_backend()
+    if selected_backend != args.expected_backend:
+        raise LiveCheckError("backend-selection-mismatch")
     exposure = verified_exposure(args.user)
     if exposure not in {"developer", "advanced"}:
         raise LiveCheckError("configuration-exposure-insufficient")
@@ -304,7 +365,7 @@ def run(args: argparse.Namespace) -> int:
             or "Initialize native cache" not in body):
         raise LiveCheckError("native-setup-unavailable")
     if args.preflight_only:
-        print("Configuration live-test preflight passed: source matched; account has no ORM/EA Podman state; Developer or Advanced exposure and native setup are available. No instance was provisioned.")
+        print(f"Configuration live-test preflight passed: source matched; selected native backend matches expected {selected_backend}; account has no ORM/EA Podman state; Developer or Advanced exposure and native setup are available. No instance was provisioned.")
         return 0
 
     provisioned = False
@@ -327,6 +388,8 @@ def run(args: argparse.Namespace) -> int:
 
         _, original_settings = read_configuration_page(get_opener, native_url, args.user)
         backend, socket_path, initial_config_hash = HELPERS.verify_instance(args.user, account)
+        if backend != args.expected_backend:
+            raise LiveCheckError("instance-backend-mismatch")
         client = HELPERS.redis_cli_path(backend)
         HELPERS.verify_empty_keyspace(client, socket_path)
         requested_settings = changed_configuration(original_settings)
@@ -365,7 +428,8 @@ def run(args: argparse.Namespace) -> int:
         restarted_backend, restarted_socket, restarted_config_hash = HELPERS.verify_instance(
             args.user, account
         )
-        if (restarted_backend != backend or restarted_socket != socket_path
+        if (restarted_backend != args.expected_backend or restarted_backend != backend
+                or restarted_socket != socket_path
                 or restarted_config_hash != initial_config_hash):
             raise LiveCheckError("test-instance-start-state-changed")
         HELPERS.verify_empty_keyspace(client, socket_path)
@@ -391,7 +455,7 @@ def run(args: argparse.Namespace) -> int:
             except Exception:
                 print("Cleanup was incomplete; inspect only the disposable test account before further use.", file=sys.stderr)
 
-    print("Current-source cPanel smoke passed: native configuration change and restoration, empty keyspace, authenticated stop/start/stop, unchanged settings and config hash, and final service stopped.")
+    print(f"Current-source cPanel smoke passed for native {args.expected_backend}: configuration change and restoration, empty keyspace, authenticated stop/start/stop, unchanged settings and config hash, and final service stopped.")
     return 0
 
 
@@ -402,11 +466,14 @@ def main() -> int:
     parser.add_argument("--broker-manager-sha256", required=True)
     parser.add_argument("--broker-client-sha256", required=True)
     parser.add_argument("--guard-sha256", required=True)
+    parser.add_argument("--backend-policy-store-sha256", required=True)
+    parser.add_argument("--expected-backend", choices=("redis", "valkey"), required=True,
+                        help="native backend expected in the root-owned WHM selector and provisioned instance")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preflight-only", action="store_true",
                       help="verify source and account preconditions without provisioning")
     mode.add_argument("--execute", action="store_true",
-                      help="provision, round-trip one safe setting, verify stop/start/stop, and leave the test instance stopped")
+                      help="provision the expected native backend, round-trip one safe setting, verify stop/start/stop, and leave the test instance stopped")
     args = parser.parse_args()
     try:
         return run(args)

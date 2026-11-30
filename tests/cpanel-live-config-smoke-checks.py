@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,6 +62,84 @@ check(SMOKE.running_action_accepted("Current state: running"),
 check(not SMOKE.running_action_accepted("The requested action was not accepted; Current state: running"),
       "reject an action response that includes a denial")
 
+check(SMOKE.parse_selected_backend(b'{"backend":"valkey","version":1}\n') == "valkey",
+      "accept an exact Valkey backend selector")
+check(SMOKE.parse_selected_backend(b'{"backend":"redis","version":1}\n') == "redis",
+      "accept an exact Redis backend selector")
+for invalid_policy in (
+    b'{"backend":"valkey","version":true}\n',
+    b'{"backend":"valkey","version":2}\n',
+    b'{"backend":"other","version":1}\n',
+    b'{"backend":"valkey","version":1,"extra":true}\n',
+    b'{"version":1,"backend":"valkey"}\n',
+    b'{"backend":[],"version":1}\n',
+    b"not-json",
+    b"{" + b" " * SMOKE.MAX_BACKEND_POLICY_BYTES,
+):
+    try:
+        SMOKE.parse_selected_backend(invalid_policy)
+        check(False, "reject malformed or noncanonical backend selector")
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "backend-policy-unavailable",
+              "return only a sanitized backend policy error")
+
+policy_content = b'{"backend":"valkey","version":1}\n'
+policy_path = Path("root-owned-policy.json")
+directory_stat = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+
+
+def policy_stat(*, mode: int = stat.S_IFREG | 0o600, owner: int = 0,
+                links: int = 1, size: int = len(policy_content),
+                device: int = 7, inode: int = 9) -> SimpleNamespace:
+    return SimpleNamespace(st_mode=mode, st_uid=owner, st_nlink=links,
+                           st_size=size, st_dev=device, st_ino=inode)
+
+
+with (
+    patch.object(SMOKE.os, "O_NOFOLLOW", 1 << 20, create=True),
+    patch.object(SMOKE.os, "lstat", side_effect=[directory_stat, policy_stat()]),
+    patch.object(SMOKE.os, "open", return_value=41) as open_policy,
+    patch.object(SMOKE.os, "fstat", return_value=policy_stat()),
+    patch.object(SMOKE.os, "fdopen", return_value=io.BytesIO(policy_content)),
+):
+    check(SMOKE.read_selected_backend(policy_path) == "valkey",
+          "read a source-matched root-owned backend selector")
+    check(open_policy.call_args.args[1] & (1 << 20) != 0,
+          "open the backend selector with no-follow semantics")
+
+for invalid_file_stat, label in (
+    (policy_stat(mode=stat.S_IFLNK | 0o777), "symlink"),
+    (policy_stat(owner=12345), "non-root owner"),
+    (policy_stat(links=2), "hard link"),
+    (policy_stat(mode=stat.S_IFREG | 0o666), "group/world-writable mode"),
+    (policy_stat(size=SMOKE.MAX_BACKEND_POLICY_BYTES + 1), "oversized selector"),
+):
+    with (
+        patch.object(SMOKE.os, "O_NOFOLLOW", 1 << 20, create=True),
+        patch.object(SMOKE.os, "lstat", side_effect=[directory_stat, invalid_file_stat]),
+        patch.object(SMOKE.os, "open") as open_policy,
+    ):
+        try:
+            SMOKE.read_selected_backend(policy_path)
+            check(False, f"reject a backend selector that is a {label}")
+        except SMOKE.LiveCheckError as error:
+            check(error.code == "backend-policy-unavailable" and not open_policy.called,
+                  f"reject a backend selector that is a {label} before opening it")
+
+with (
+    patch.object(SMOKE.os, "O_NOFOLLOW", 1 << 20, create=True),
+    patch.object(SMOKE.os, "lstat", side_effect=[directory_stat, policy_stat()]),
+    patch.object(SMOKE.os, "open", return_value=41),
+    patch.object(SMOKE.os, "fstat", return_value=policy_stat(inode=10)),
+    patch.object(SMOKE.os, "close") as close_fd,
+):
+    try:
+        SMOKE.read_selected_backend(policy_path)
+        check(False, "reject a selector replaced between lstat and open")
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "backend-policy-unavailable" and close_fd.call_args.args == (41,),
+              "reject inode replacement and close the opened descriptor")
+
 jailed_account = SimpleNamespace(
     pw_uid=12345,
     pw_dir="/home/fixtureuser",
@@ -73,6 +153,9 @@ with patch.object(
     SMOKE.HELPERS.Path, "exists", return_value=False
 ), patch.object(SMOKE.HELPERS.Path, "is_symlink", return_value=False), patch.object(
     SMOKE.HELPERS.Path, "is_file", return_value=True
+), patch.object(
+    SMOKE.HELPERS,
+    "verify_fresh_orm_state",
 ), patch.object(
     SMOKE.HELPERS.subprocess,
     "run",
@@ -91,6 +174,9 @@ with patch.object(
     SMOKE.HELPERS.Path, "exists", return_value=False
 ), patch.object(SMOKE.HELPERS.Path, "is_symlink", return_value=False), patch.object(
     SMOKE.HELPERS.Path, "is_file", return_value=True
+), patch.object(
+    SMOKE.HELPERS,
+    "verify_fresh_orm_state",
 ), patch.object(
     SMOKE.HELPERS.subprocess,
     "run",
@@ -250,6 +336,8 @@ args = type("Args", (), {
     "broker_manager_sha256": "b" * 64,
     "broker_client_sha256": "c" * 64,
     "guard_sha256": "d" * 64,
+    "backend_policy_store_sha256": "e" * 64,
+    "expected_backend": "valkey",
     "preflight_only": True,
 })()
 with (
@@ -257,6 +345,7 @@ with (
     patch.object(SMOKE.HELPERS.os, "geteuid", return_value=0, create=True),
     patch.object(SMOKE.HELPERS, "verify_source"),
     patch.object(SMOKE.HELPERS, "verify_fresh_account", return_value=object()),
+    patch.object(SMOKE, "read_selected_backend", return_value="valkey"),
     patch.object(SMOKE, "verified_exposure", return_value="simple"),
     patch.object(SMOKE.HELPERS, "create_session_url") as create_session,
 ):
@@ -268,6 +357,24 @@ with (
               "return a specific failure for Simple exposure")
         check(not create_session.called,
               "reject Simple exposure before creating a cPanel session")
+
+with (
+    patch.object(SMOKE, "pwd", object()),
+    patch.object(SMOKE.HELPERS.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE.HELPERS, "verify_source"),
+    patch.object(SMOKE.HELPERS, "verify_fresh_account", return_value=object()),
+    patch.object(SMOKE, "read_selected_backend", return_value="redis"),
+    patch.object(SMOKE, "verified_exposure") as exposure_probe,
+    patch.object(SMOKE.HELPERS, "create_session_url") as create_session,
+):
+    try:
+        SMOKE.run(args)
+        check(False, "reject a Redis selection before attempting a Valkey smoke")
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "backend-selection-mismatch",
+              "distinguish an unexpected backend from an unreadable policy")
+        check(not exposure_probe.called and not create_session.called,
+              "reject the wrong backend before cPanel exposure or session actions")
 
 captured = {}
 
@@ -290,6 +397,11 @@ source = SCRIPT.read_text(encoding="utf-8")
 run_source = source.split("def run(args:", 1)[1].split("\ndef main()", 1)[0]
 check(run_source.index("HELPERS.verify_source(path") < run_source.index("HELPERS.verify_fresh_account(args.user)"),
       "verify installed source before account or session actions")
+check(run_source.index("read_selected_backend()") < run_source.index("HELPERS.create_session_url(args.user)"),
+      "verify the root backend policy before any cPanel session or provisioning action")
+check("backend != args.expected_backend" in run_source
+      and "restarted_backend != args.expected_backend" in run_source,
+      "verify the selected backend before and after authenticated native restart")
 check(run_source.index("verified_exposure(args.user)") < run_source.index("HELPERS.create_session_url(args.user)"),
       "check the broker exposure before creating a cPanel session")
 check(run_source.index('raise LiveCheckError("configuration-exposure-insufficient")')
@@ -309,6 +421,11 @@ check("finally:" in run_source and "stop_test_instance(post_opener, native_url, 
       "restore/stop the disposable service on successful and failed executions")
 check('mode.add_argument("--execute"' in source and 'mode.add_argument("--preflight-only"' in source,
       "require explicit execution mode and support read-only preflight")
+check('parser.add_argument("--expected-backend"' in source
+      and 'parser.add_argument("--backend-policy-store-sha256"' in source,
+      "require an explicit expected backend and source-matched backend policy store")
+check("os.O_NOFOLLOW" in source and "opened_info.st_ino" in source,
+      "read the selector from a root-owned single-link file without following symlinks")
 check("account, host, and response data are never printed or written" in source,
       "document private-output boundary")
 
