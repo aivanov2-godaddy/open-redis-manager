@@ -225,13 +225,7 @@ def verify_fresh_account(username: str) -> Any:
         raise LiveCheckError("cpanel-account-unavailable") from error
     if account.pw_uid == 0 or not Path("/var/cpanel/users", username).is_file():
         raise LiveCheckError("cpanel-account-unavailable")
-    for path in (
-        CONFIG_ROOT / username / "manifest.json",
-        CONFIG_ROOT / username / "redis.conf",
-        DATA_ROOT / username,
-    ):
-        if path.exists() or path.is_symlink():
-            raise LiveCheckError("account-not-fresh")
+    verify_fresh_orm_state(username)
     runuser = shutil.which("runuser", path="/usr/sbin:/sbin:/usr/bin:/bin")
     if runuser is None:
         raise LiveCheckError("podman-inventory-unavailable")
@@ -254,6 +248,41 @@ def verify_fresh_account(username: str) -> Any:
     if not isinstance(containers, dict) or containers:
         raise LiveCheckError("account-has-podman-cache")
     return account
+
+
+def verify_fresh_orm_state(username: str) -> None:
+    """Reject any prior ORM paths or per-account service state before SSO."""
+    for path in (CONFIG_ROOT / username, DATA_ROOT / username):
+        if path.exists() or path.is_symlink():
+            raise LiveCheckError("account-not-fresh")
+
+    systemctl = "/usr/bin/systemctl"
+    if not os.path.isfile(systemctl):
+        raise LiveCheckError("systemd-state-unavailable")
+    environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
+    units = (
+        (f"orm-instance@{username}.service", {"disabled"}),
+        (f"orm-metrics-collect@{username}.timer", {"static"}),
+        (f"orm-metrics-collect@{username}.service", {"static"}),
+    )
+    for unit, allowed_file_states in units:
+        try:
+            result = subprocess.run(
+                [systemctl, "show", "--property=LoadState", "--property=ActiveState",
+                 "--property=UnitFileState", "--value", unit],
+                capture_output=True,
+                text=True,
+                timeout=TIMEOUT_SECONDS,
+                env=environment,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise LiveCheckError("systemd-state-unavailable") from error
+        state = result.stdout.splitlines()
+        if result.returncode != 0 or len(state) != 3 or state[0] != "loaded":
+            raise LiveCheckError("systemd-state-unavailable")
+        if state[1] != "inactive" or state[2] not in allowed_file_states:
+            raise LiveCheckError("account-not-fresh")
 
 
 def verify_instance(username: str, account: Any) -> tuple[str, str, str]:

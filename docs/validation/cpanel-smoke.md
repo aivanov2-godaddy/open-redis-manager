@@ -108,21 +108,26 @@ Use `--help` for required options. The four hash arguments must describe the exa
 
 ## Authenticated cPanel configuration round-trip
 
-`tests/cpanel-live-config-smoke.py` verifies one valid-token configuration update on a fresh, explicitly selected cPanel account. Run its `--preflight-only` mode first; it verifies the source hashes, account has no ORM instance or EA Podman cache, and reads the selected account's exposure through the broker before opening a cPanel session. Simple exposure is rejected before provisioning because it hides the configuration form; Developer or Advanced exposure is required. The authenticated native setup route must also be available. The host's native Redis/Valkey backend must be installed and selected in WHM before execution.
+`tests/cpanel-live-config-smoke.py` verifies one valid-token configuration update and native lifecycle sequence on a fresh, explicitly selected cPanel account. Run its `--preflight-only` mode first; it verifies source hashes (including the installed backend-policy store), account state, the root-owned Redis/Valkey selector, and account exposure before opening a cPanel session. It rejects existing per-account ORM config/data paths and active or enabled instance/metrics systemd units; unknown systemd state fails closed. Pass `--expected-backend redis` or `--expected-backend valkey`; a selector mismatch is rejected before SSO or provisioning, and the provisioned instance is checked against the same expected backend. Simple exposure is rejected before provisioning because it hides the configuration form; Developer or Advanced exposure is required. The authenticated native setup route and selected native server/client binaries must be available.
 
 The `--execute` mode provisions one empty native instance, changes only the allowlisted eviction policy, confirms the saved value and running service, verifies the keyspace is still empty, restores the complete original settings, and checks the original config-file hash. It then submits authenticated `stop`, `start`, and `stop` actions through the same cPanel route. After start, it polls the cPanel page and systemd, then verifies the backend, socket, configuration hash, settings, and empty keyspace remain unchanged. It leaves the test instance stopped. The harness never prints or stores cPanel identity, session material, response bodies, host details, or Redis data. It does not delete the disposable account or instance; remove and verify those after the run.
 
-The expanded current-source native Redis run passed on one AlmaLinux 10.3 / cPanel & WHM 138.0 build 29 host. It verified the authenticated stop/start/stop path, unchanged configuration and empty keyspace, then removed the disposable account and its test instance during cleanup. See the [sanitized lifecycle record](records/2026-11-30-cpanel-native-lifecycle-current-source.md). This is one-host evidence; native Valkey lifecycle and the wider support matrix remain open.
+Current-source native Redis and native Valkey lifecycle runs passed on one AlmaLinux 10.3 / cPanel & WHM 138.0 build 29 host. The Valkey run matched the five installed page, broker, session-guard, and backend-selector files by SHA-256 before opening SSO. It explicitly selected native Valkey and verified the configuration round-trip, empty keyspace, authenticated stop/start/stop, unchanged backend/socket/configuration after restart, and final stopped service. Both runs used disposable accounts; the Valkey account, instance data, temporary selector policies, and staged harness were removed afterward. See the sanitized [Redis record](records/2026-11-30-cpanel-native-lifecycle-current-source.md) and [Valkey record](records/2026-11-30-cpanel-native-valkey-lifecycle-current-source.md). These are one-host checks, not a support matrix or full package-integrity result.
 
 Configuration readback uses fresh authenticated GET requests after provisioning and after each configuration POST. The page obtains instance status separately from the mutation result, so the harness accepts an initial `starting` response and polls while the page reports `starting` or `stopping`, the settings form is still loading, or systemd has not reached `active`. Each GET receives only the remaining time in the 30-second poll deadline; failures use sanitized codes.
 
 ```sh
-python3 tests/cpanel-live-config-smoke.py --user TEST_ACCOUNT \
+sha256sum packaging/cpanel/files/orm/index.live.php \
+  src/Orm/Broker/InstanceManager.pm src/Orm/Cpanel/BrokerClient.php \
+  src/Orm/Security/SessionRequestGuard.php src/Orm/Backend/BackendPolicyStore.php
+
+python3 tests/cpanel-live-config-smoke.py --user TEST_ACCOUNT --expected-backend valkey \
   --cpanel-page-sha256 PAGE_SHA256 --broker-manager-sha256 MANAGER_SHA256 \
-  --broker-client-sha256 CLIENT_SHA256 --guard-sha256 GUARD_SHA256 --preflight-only
+  --broker-client-sha256 CLIENT_SHA256 --guard-sha256 GUARD_SHA256 \
+  --backend-policy-store-sha256 BACKEND_POLICY_SHA256 --preflight-only
 ```
 
-After a successful preflight, replace `--preflight-only` with `--execute`. Passing this one-host test adds valid-token evidence for the bounded cPanel configuration action; it does not establish support across hosts or versions. Remove the test account and stopped instance through the normal test-host cleanup workflow after review.
+After a successful preflight, replace `--preflight-only` with `--execute`. Passing adds valid-token evidence for the bounded cPanel configuration action and lifecycle of the explicitly selected native backend; it does not establish support across hosts or versions. Remove the test account and stopped instance through the normal test-host cleanup workflow after review.
 
 On 2026-11-20, the current signed ORM `0.1.0-rc.3` package from merged source commit `87331b0` passed the live account identity, query-parameter spoof, and read-only Podman cache assertions. The package updater verified the v3 manifest, WHM registration, broker service state, and socket readiness; the authenticated cPanel entry point matched the signed package. The registered WHM AppConfig was preserved by design. See [`records/2026-11-20-rc3-source-matched-cpanel-smoke.md`](records/2026-11-20-rc3-source-matched-cpanel-smoke.md). This was an HTTP smoke, not an authenticated browser screenshot or visual review.
 

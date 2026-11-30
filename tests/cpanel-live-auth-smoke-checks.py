@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -63,6 +64,67 @@ with patch.object(SMOKE.time, "monotonic", return_value=110), patch.object(SMOKE
     SMOKE.wait_for_auth_rate_limit_window(100)
     check(sleep.call_args.args == (51,), "respect the broker's shared 60-second AUTH change rate limit")
 
+with tempfile.TemporaryDirectory() as temporary:
+    temporary_root = Path(temporary)
+    config_root = temporary_root / "etc" / "orm-instances"
+    data_root = temporary_root / "var" / "lib" / "orm-instances"
+    config_root.mkdir(parents=True)
+    data_root.mkdir(parents=True)
+    healthy_unit_states = [
+        "loaded\ninactive\ndisabled\n",
+        "loaded\ninactive\nstatic\n",
+        "loaded\ninactive\nstatic\n",
+    ]
+    healthy_results = [subprocess.CompletedProcess([], 0, state, "")
+                       for state in healthy_unit_states]
+    with patch.object(SMOKE, "CONFIG_ROOT", config_root), \
+            patch.object(SMOKE, "DATA_ROOT", data_root), \
+            patch.object(SMOKE.os.path, "isfile", return_value=True), \
+            patch.object(SMOKE.subprocess, "run", side_effect=healthy_results) as run:
+        SMOKE.verify_fresh_orm_state("fixture")
+        check(run.call_count == 3,
+              "check the instance service, metrics timer, and metrics collector unit")
+
+    (config_root / "fixture").mkdir()
+    with patch.object(SMOKE, "CONFIG_ROOT", config_root), \
+            patch.object(SMOKE, "DATA_ROOT", data_root), \
+            patch.object(SMOKE.subprocess, "run") as run:
+        try:
+            SMOKE.verify_fresh_orm_state("fixture")
+        except SMOKE.LiveCheckError as error:
+            check(error.code == "account-not-fresh" and not run.called,
+                  "reject an existing empty ORM config directory before systemd probes")
+        else:
+            check(False, "reject an existing empty ORM config directory")
+
+    (config_root / "fixture").rmdir()
+    for state, label in (("loaded\nactive\ndisabled\n", "active"),
+                         ("loaded\ninactive\nenabled\n", "enabled")):
+        with patch.object(SMOKE, "CONFIG_ROOT", config_root), \
+                patch.object(SMOKE, "DATA_ROOT", data_root), \
+                patch.object(SMOKE.os.path, "isfile", return_value=True), \
+                patch.object(SMOKE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, state, "")):
+            try:
+                SMOKE.verify_fresh_orm_state("fixture")
+            except SMOKE.LiveCheckError as error:
+                check(error.code == "account-not-fresh",
+                      f"reject an {label} per-account service before SSO")
+            else:
+                check(False, f"reject an {label} per-account service")
+
+    with patch.object(SMOKE, "CONFIG_ROOT", config_root), \
+            patch.object(SMOKE, "DATA_ROOT", data_root), \
+            patch.object(SMOKE.os.path, "isfile", return_value=False), \
+            patch.object(SMOKE.subprocess, "run") as run:
+        try:
+            SMOKE.verify_fresh_orm_state("fixture")
+        except SMOKE.LiveCheckError as error:
+            check(error.code == "systemd-state-unavailable" and not run.called,
+                  "fail closed when systemctl is unavailable")
+        else:
+            check(False, "fail closed when systemctl is unavailable")
+
 source = (ROOT / "tests" / "cpanel-live-auth-smoke.py").read_text(encoding="utf-8")
 run_source = source.split("def run(args:", 1)[1].split("\ndef main()", 1)[0]
 check(run_source.index("verify_source(path, expected)") < run_source.index("verify_fresh_account(args.user)"),
@@ -71,6 +133,11 @@ check("if path.exists() or path.is_symlink()" in source
       and '[runuser, "-u", username, "--", PODMAN, "list"]' in source
       and "if not isinstance(containers, dict) or containers:" in source,
       "refuse pre-existing ORM data and inspect jailed EA Podman state as the account owner")
+check("verify_fresh_orm_state(username)" in source
+      and "CONFIG_ROOT / username, DATA_ROOT / username" in source
+      and 'state[1] != "inactive"' in source
+      and "allowed_file_states" in source,
+      "reject pre-existing ORM directories and active or enabled per-account units before provisioning")
 check('mode.add_argument("--execute"' in source and 'mode.add_argument("--preflight-only"' in source,
       "require an explicit execution mode and support a read-only preflight")
 check("secret in refreshed_body" in run_source and "secret in disable_body" in run_source,
