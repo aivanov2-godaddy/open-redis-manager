@@ -330,6 +330,134 @@ perl -MJSON::PP -e 'while (my $line = <>) { chomp $line; my $record = decode_jso
     exit 1
 }
 
+# A handled termination immediately after either atomic rename must still
+# include that rename in rollback. The mv wrapper signals its parent only
+# after the real rename succeeded, before apply resumes its next command.
+signal_bin="$helper_root/signal-bin"
+mkdir -m 0700 "$signal_bin"
+real_mv="$(command -v mv)"
+cat >"$signal_bin/mv" <<'SH'
+#!/usr/bin/env bash
+set -e
+source_path="${@: -2:1}"
+if [[ "$TEST_SIGNAL_KIND:$source_path" == before_file:*/.orm-update.* && ! -e "$TEST_SIGNAL_MARKER" ]]; then
+    : >"$TEST_SIGNAL_MARKER"
+    kill -TERM "$PPID"
+    exit 1
+fi
+"$TEST_REAL_MV" "$@"
+case "$TEST_SIGNAL_KIND:$source_path" in
+    conflict_file:*/.orm-update.*|conflict_manifest:*/.orm-update-manifest.*)
+        if [[ ! -e "$TEST_SIGNAL_MARKER" ]]; then
+            printf 'unexpected conflict\n' >"${@: -1}"
+            : >"$TEST_SIGNAL_MARKER"
+            kill -TERM "$PPID"
+        fi
+        ;;
+    file:*/.orm-update.*|manifest:*/.orm-update-manifest.*)
+        if [[ ! -e "$TEST_SIGNAL_MARKER" ]]; then
+            : >"$TEST_SIGNAL_MARKER"
+            kill -TERM "$PPID"
+        fi
+        ;;
+esac
+SH
+chmod 0755 "$signal_bin/mv"
+sentinel_one="$test_root/inherited-temporary"
+sentinel_two="$test_root/inherited-manifest-temporary"
+printf 'sentinel\n' >"$sentinel_one"
+printf 'sentinel\n' >"$sentinel_two"
+# Reject during staging, after the EXIT trap is installed but before either
+# temporary variable is assigned. Inherited environment paths remain intact.
+prepare_installation "$target_root" "$manifest"
+real_tar="$(command -v tar)"
+cat >"$signal_bin/tar" <<'SH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == --extract ]]; then
+    : >"$TEST_EARLY_MARKER"
+    exit 1
+fi
+exec "$TEST_REAL_TAR" "$@"
+SH
+chmod 0755 "$signal_bin/tar"
+early_marker="$test_root/early-staging-failure"
+if env -i PATH="$signal_bin:$PATH" TEST_REAL_TAR="$real_tar" TEST_EARLY_MARKER="$early_marker" \
+    TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND=none TEST_SIGNAL_MARKER="$test_root/early-signal" \
+    temporary="$sentinel_one" temporary_manifest="$sentinel_two" bash "$repo_root/packaging/apply-release.sh" \
+    "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/early-staging.out" 2>&1; then
+    printf 'The injected staging failure unexpectedly succeeded.\n' >&2
+    exit 1
+fi
+[[ -e "$early_marker" && "$(cat "$sentinel_one")" == sentinel && "$(cat "$sentinel_two")" == sentinel ]] || {
+    printf 'Early failure modified an inherited sentinel or missed its checkpoint.\n' >&2
+    cat "$test_root/early-staging.out" >&2
+    exit 1
+}
+rm -- "$signal_bin/tar"
+for signal_kind in before_file file manifest; do
+    checkpoint="verifying handled termination after $signal_kind rename"
+    prepare_installation "$target_root" "$manifest"
+    # Fixture-only old/new mode difference exercises rollback before rename.
+    if [[ "$signal_kind" == before_file ]]; then
+        chmod 0600 "$target_root$first_target"
+        awk -F'|' 'BEGIN { OFS="|" } $1 == "cpanel_entry" { $2="600" } { print }' "$manifest" >"$manifest.next"
+        mv -- "$manifest.next" "$manifest"
+        chmod 0600 "$manifest"
+    fi
+    before_signal="$(tree_snapshot "$target_root")"
+    signal_marker="$test_root/signal-$signal_kind"
+    if env -i PATH="$signal_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$signal_kind" \
+        TEST_SIGNAL_MARKER="$signal_marker" temporary="$sentinel_one" temporary_manifest="$sentinel_two" bash "$repo_root/packaging/apply-release.sh" \
+        "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+        >"$test_root/signal-$signal_kind.out" 2>&1; then
+        printf 'The terminated update unexpectedly succeeded.\n' >&2
+        exit 1
+    fi
+    [[ -e "$signal_marker" && -f "$sentinel_one" && -f "$sentinel_two" ]] || {
+        printf 'The signal did not fire or an inherited sentinel was modified.\n' >&2
+        exit 1
+    }
+    if [[ "$signal_kind" == before_file ]]; then
+        [[ -n "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" ]] || {
+            printf 'A surviving temporary did not retain recovery material.\n' >&2
+            exit 1
+        }
+        find "$target_root" -type f -name '.orm-update.*' -delete
+    else
+        [[ -z "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" ]] || {
+            printf 'Handled termination left an unexpected transaction workspace.\n' >&2
+            exit 1
+        }
+    fi
+    [[ "$before_signal" == "$(tree_snapshot "$target_root")" ]] || {
+        printf 'Handled termination did not restore the prior fixture tree.\n' >&2
+        cat "$test_root/signal-$signal_kind.out" >&2
+        exit 1
+    }
+done
+
+# Conflicting target contents must not be overwritten during signal rollback.
+for conflict_kind in conflict_file conflict_manifest; do
+    prepare_installation "$target_root" "$manifest"
+    conflict_marker="$test_root/$conflict_kind"
+    if env -i PATH="$signal_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$conflict_kind" \
+        TEST_SIGNAL_MARKER="$conflict_marker" bash "$repo_root/packaging/apply-release.sh" \
+        "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+        >"$test_root/$conflict_kind.out" 2>&1; then
+        printf 'The conflicting update unexpectedly succeeded.\n' >&2
+        exit 1
+    fi
+    conflict_target="$target_root$first_target"
+    [[ "$conflict_kind" != conflict_manifest ]] || conflict_target="$manifest"
+    [[ -e "$conflict_marker" && "$(cat "$conflict_target")" == 'unexpected conflict' \
+        && -n "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" ]] || {
+        printf 'Conflict was overwritten or recovery material was not retained.\n' >&2
+        cat "$test_root/$conflict_kind.out" >&2
+        exit 1
+    }
+done
+
 # SIGKILL the updater after an atomic file replacement but before its next
 # journal checkpoint. The transaction must remain recoverable and retries must
 # not treat the partial installation as a completed release.
