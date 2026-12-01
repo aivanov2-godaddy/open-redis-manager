@@ -23,6 +23,9 @@ sub _emit_operation_event {
     my $event = $events{$operation};
     return if !defined($event);
     if ($response->{success}) {
+        # A non-blocking restart can return the pre-restart running state.
+        # Do not publish a completed event until completion can be verified.
+        return if $operation eq 'instance.restart';
         my $backend = $response->{backend} // '';
         return if $backend !~ /\A(?:redis|valkey)\z/;
         eval { $emitter->emit($event, { backend => $backend }); };

@@ -24,6 +24,7 @@ final class BrokerClient
         'instance.configure',
         'instance.start',
         'instance.stop',
+        'instance.restart',
         'backup.list',
         'backup.create',
         'backup.restore',
@@ -389,6 +390,9 @@ final class BrokerClient
                 return $decoded;
             }
             if (!in_array($decoded['state'] ?? null, ['not_configured', 'stopped', 'starting', 'running', 'stopping', 'failed'], true)) {
+                return null;
+            }
+            if ($operation === 'instance.restart' && !in_array($decoded['state'], ['running', 'starting', 'stopping'], true)) {
                 return null;
             }
             if (array_key_exists('config', $decoded)) {

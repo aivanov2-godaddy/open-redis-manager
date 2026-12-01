@@ -24,7 +24,7 @@ final class WhmAuditLog
     ];
     private const ACTIONS = [
         'start', 'stop', 'restart', 'backup.create', 'backup.restore', 'migration.to-valkey', 'migration.preflight',
-        'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'auto_provision', 'account.remove.cleanup',
+        'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'instance.restart', 'auto_provision', 'account.remove.cleanup',
         'diagnostics.read', 'cli.execute', 'diagnostics.ping', 'diagnostics.info_server', 'diagnostics.info_memory',
         'diagnostics.info_clients', 'diagnostics.info_stats', 'diagnostics.info_commandstats', 'diagnostics.slowlog', 'diagnostics.dbsize',
         'recovery.scan', 'recovery.start', 'recovery.config_rebuild', 'recovery.config_reset', 'recovery.ownership_fix', 'auth.enable', 'auth.rotate', 'auth.disable',
@@ -527,7 +527,7 @@ final class WhmAuditLog
                 '/\Afleet_operation actor_uid=' . $actor . ' account=' . $account . ' action=' . $action . ' result=' . $result . ' state=' . $state . '\z/',
                 '/\Aaccount_auth actor_uid=' . $actor . ' account=' . $account . ' action=(?<action>auth\.(?:enable|rotate|disable)) result=' . $result . ' state=' . $state . '\z/',
                 '/\Aaccount_operation actor_uid=' . $actor . ' account=' . $account
-                    . ' action=(?<action>instance\.(?:provision|configure|start|stop)|backup\.create) result=(?<result>success|failure) state=(?<state>running|stopped|starting|stopping|failed|unavailable|not_configured)\z/',
+                    . ' action=(?<action>instance\.(?:provision|configure|start|stop|restart)|backup\.create) result=(?<result>success|failure) state=(?<state>running|stopped|starting|stopping|failed|unavailable|not_configured)\z/',
                 '/\Abackup_restore actor_uid=' . $actor . ' account=' . $account
                     . ' backup=(?:snapshot-[0-9]{10}-[a-f0-9]{8}\.rdb|invalid) safety=(?:snapshot-[0-9]{10}-[a-f0-9]{8}\.rdb|none) result=' . $result . ' state=' . $state . '\z/',
                 '/\Aprovider_policy actor_uid=' . $actor . ' account=' . $account . ' action=(?<action>policy\.violation) result=(?<result>report-only|warn|enforce) state=(?<state>(?:package_disabled|memory_limit_exceeded|client_limit_exceeded|reseller_usage_unavailable|reseller_instance_quota_exceeded|reseller_memory_quota_exceeded)(?:,(?:package_disabled|memory_limit_exceeded|client_limit_exceeded|reseller_usage_unavailable|reseller_instance_quota_exceeded|reseller_memory_quota_exceeded))*)\z/',

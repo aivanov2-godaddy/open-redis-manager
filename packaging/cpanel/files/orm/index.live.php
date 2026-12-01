@@ -70,9 +70,10 @@ $exposureLevel = is_array($providerExposureResult) && ($providerExposureResult['
 $developerExposure = in_array($exposureLevel, ['developer', 'advanced'], true);
 $advancedExposure = $exposureLevel === 'advanced';
 $actionResult = null;
+$restartDispatchAttempted = false;
 $action = $_POST['orm_action'] ?? null;
 if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
-    $allowedActions = ['provision', 'configure', 'start', 'stop', 'auth.rotate', 'auth.disable', 'backup.create', 'backup.restore'];
+    $allowedActions = ['provision', 'configure', 'start', 'stop', 'restart', 'auth.rotate', 'auth.disable', 'backup.create', 'backup.restore'];
     if (is_string($action) && in_array($action, $allowedActions, true)) {
         if ($action === 'provision') {
             $preset = $_POST['orm_preset'] ?? 'generic';
@@ -100,6 +101,11 @@ if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
                     'timeout' => $timeout,
                 ])
                 : null;
+        } elseif ($action === 'restart') {
+            if (($_POST['orm_confirm_restart'] ?? null) === '1') {
+                $restartDispatchAttempted = true;
+                $actionResult = $instanceClient->request('instance.restart');
+            }
         } elseif ($action === 'backup.create') {
             $actionResult = $instanceClient->request('backup.create');
         } elseif ($action === 'backup.restore') {
@@ -552,11 +558,11 @@ try {
         <section aria-labelledby="orm-ready-title">
           <h2 id="orm-ready-title">Your cache instance</h2>
           <?php if ($actionResult === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
-            <p role="alert">The requested action was not accepted.</p>
+            <p role="alert"><?php if ($restartDispatchAttempted): ?>The restart result could not be verified; it may still be in progress. Refresh and check the cache status before retrying.<?php else: ?>The requested action was not accepted.<?php endif; ?></p>
           <?php elseif ($actionResult !== null && !$actionResult['success']): ?>
-            <p role="alert"><?= htmlspecialchars($errorMessages[$actionResult['error'] ?? ''] ?? 'The action could not be completed. Contact your hosting provider.', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if (is_string($actionResult['safety_backup_id'] ?? null)): ?> Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was retained and is available in the backup list.<?php endif; ?></p>
+            <p role="alert"><?= htmlspecialchars($action === 'restart' && ($actionResult['error'] ?? null) === 'invalid_request' ? 'Restart is not supported by the current broker. Contact your hosting provider; no restart was requested.' : ($action === 'restart' && ($actionResult['error'] ?? null) === 'service_failed' ? 'The restart could not be verified and may still be in progress. Refresh and check the cache status before retrying.' : ($errorMessages[$actionResult['error'] ?? ''] ?? 'The action could not be completed. Contact your hosting provider.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if (is_string($actionResult['safety_backup_id'] ?? null)): ?> Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was retained and is available in the backup list.<?php endif; ?></p>
           <?php elseif ($actionResult !== null): ?>
-        <p role="status"><?php if ($action === 'configure'): ?>Configuration saved.<?php elseif ($action === 'auth.rotate'): ?>A new AUTH password is ready below. Set it in your applications now. If you rotated, the previous password is revoked.<?php elseif ($action === 'auth.disable'): ?>AUTH is disabled. Remove the password from your applications before reconnecting.<?php elseif ($action === 'backup.create' && is_array($actionResult['backup'] ?? null)): ?>Backup created: <?= htmlspecialchars($actionResult['backup']['id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php elseif ($action === 'backup.restore'): ?>Restored snapshot <?= htmlspecialchars($actionResult['backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was created first; cache state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php else: ?>Action accepted.<?php endif; ?><?php if (isset($actionResult['state']) && $action !== 'backup.restore'): ?> Current state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?><?php if (in_array($action, ['provision', 'configure'], true) && is_array($actionResult['policy_warnings'] ?? null) && $actionResult['policy_warnings'] !== []): ?> Provider policy warning: <?php $warningText = ['package_disabled' => 'this package is marked unavailable', 'memory_limit_exceeded' => 'the requested memory exceeds a package ceiling', 'client_limit_exceeded' => 'the requested client limit exceeds a package ceiling', 'reseller_instance_quota_exceeded' => 'the reseller instance limit has been reached', 'reseller_memory_quota_exceeded' => 'the reseller memory limit has been reached', 'reseller_usage_unavailable' => 'the current reseller usage could not be verified']; ?><?= htmlspecialchars(implode('; ', array_map(static fn (string $warning): string => $warningText[$warning] ?? 'a provider policy condition', $actionResult['policy_warnings'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?></p>
+        <p role="status"><?php if ($action === 'restart'): ?>Restart requested. It may still be in progress; refresh and check the cache status.<?php elseif ($action === 'configure'): ?>Configuration saved.<?php elseif ($action === 'auth.rotate'): ?>A new AUTH password is ready below. Set it in your applications now. If you rotated, the previous password is revoked.<?php elseif ($action === 'auth.disable'): ?>AUTH is disabled. Remove the password from your applications before reconnecting.<?php elseif ($action === 'backup.create' && is_array($actionResult['backup'] ?? null)): ?>Backup created: <?= htmlspecialchars($actionResult['backup']['id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php elseif ($action === 'backup.restore'): ?>Restored snapshot <?= htmlspecialchars($actionResult['backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was created first; cache state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php else: ?>Action accepted.<?php endif; ?><?php if (isset($actionResult['state']) && $action !== 'backup.restore'): ?> Current state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?><?php if (in_array($action, ['provision', 'configure'], true) && is_array($actionResult['policy_warnings'] ?? null) && $actionResult['policy_warnings'] !== []): ?> Provider policy warning: <?php $warningText = ['package_disabled' => 'this package is marked unavailable', 'memory_limit_exceeded' => 'the requested memory exceeds a package ceiling', 'client_limit_exceeded' => 'the requested client limit exceeds a package ceiling', 'reseller_instance_quota_exceeded' => 'the reseller instance limit has been reached', 'reseller_memory_quota_exceeded' => 'the reseller memory limit has been reached', 'reseller_usage_unavailable' => 'the current reseller usage could not be verified']; ?><?= htmlspecialchars(implode('; ', array_map(static fn (string $warning): string => $warningText[$warning] ?? 'a provider policy condition', $actionResult['policy_warnings'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?></p>
           <?php endif; ?>
           <?php if ($downloadFailure): ?>
             <p role="alert">The requested backup is unavailable or failed file validation.</p>
@@ -861,6 +867,11 @@ try {
                 <form method="post">
                   <input type="hidden" name="orm_action" value="stop">
                   <button type="submit"<?= in_array($instanceStatus['state'], ['stopped', 'stopping'], true) ? ' disabled' : '' ?>>Stop</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="restart">
+                  <label><input type="checkbox" name="orm_confirm_restart" value="1" required<?= $instanceStatus['state'] !== 'running' ? ' disabled' : '' ?>> I understand restarting disconnects clients and may discard unsaved cache data.</label>
+                  <button type="submit"<?= $instanceStatus['state'] !== 'running' ? ' disabled' : '' ?>>Restart</button>
                 </form>
               </div>
               <p class="orm-note">Stopping the cache disconnects application clients until you start it again.</p>

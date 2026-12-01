@@ -107,7 +107,7 @@ $stringLiterals = static function (string $source): array {
     return $values;
 };
 $cpanelActions = $actionsForInput($cpanelPage, 'orm_action');
-$assert($cpanelActions === ['auth.disable', 'auth.rotate', 'backup.create', 'backup.restore', 'configure', 'provision', 'start', 'stop'],
+$assert($cpanelActions === ['auth.disable', 'auth.rotate', 'backup.create', 'backup.restore', 'configure', 'provision', 'restart', 'start', 'stop'],
     'keep cPanel mutation forms on the reviewed fixed action set');
 $cpanelAllowlistMatch = [];
 $cpanelAllowlistFound = preg_match('/\$allowedActions\s*=\s*\[([^\]]*)\]/s', $cpanelPage, $cpanelAllowlistMatch);
@@ -124,6 +124,64 @@ $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\Sess
     'require verified account identity and the cPanel session guard for every EA Podman action');
 $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$allowedActions ="),
     'place the cPanel action allowlist behind verified-account and cPanel-session authorization');
+$controllerStart = strpos($cpanelPage, '$actionResult = null;');
+$controllerEnd = strpos($cpanelPage, "if (in_array(\$action, ['auth.rotate', 'auth.disable'], true))", $controllerStart);
+$assert(is_int($controllerStart) && is_int($controllerEnd) && $controllerEnd > $controllerStart,
+    'locate the real account action dispatcher for restart authorization checks');
+$controller = substr($cpanelPage, $controllerStart, $controllerEnd - $controllerStart);
+$dispatchRestart = static function (array $server, array $post, bool $verified, ?array $reply = ['success' => true, 'state' => 'starting', 'version' => 1]) use ($controller): array {
+    $previousServer = $_SERVER;
+    $previousPost = $_POST;
+    $_SERVER = $server;
+    $_POST = $post;
+    $brokerVerified = $verified;
+    $instanceClient = new class($reply) {
+        public array $calls = [];
+        public function __construct(private ?array $reply) {}
+        public function request(string $operation): ?array
+        {
+            $this->calls[] = $operation;
+            return $this->reply;
+        }
+    };
+    try {
+        eval($controller);
+        return [$instanceClient->calls, $actionResult, $restartDispatchAttempted];
+    } finally {
+        $_SERVER = $previousServer;
+        $_POST = $previousPost;
+    }
+};
+$validServer = ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cpsess1234567890/frontend/jupiter/orm/index.live.php'];
+$restartPost = ['orm_action' => 'restart', 'orm_confirm_restart' => '1'];
+[$calls, $outcome, $attempted] = $dispatchRestart($validServer, $restartPost, true);
+$assert($calls === ['instance.restart'] && ($outcome['state'] ?? null) === 'starting' && $attempted,
+    'a confirmed authenticated restart dispatches exactly one fixed operation');
+foreach ([
+    [$validServer, ['orm_action' => 'restart'], true],
+    [$validServer, ['orm_action' => 'restart', 'orm_confirm_restart' => '0'], true],
+    [['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $validServer['REQUEST_URI']], $restartPost, true],
+    [['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/frontend/jupiter/orm/index.live.php'], $restartPost, true],
+    [$validServer, $restartPost, false],
+] as [$server, $post, $verified]) {
+    [$calls, $outcome, $attempted] = $dispatchRestart($server, $post, $verified);
+    $assert($calls === [] && $outcome === null && !$attempted, 'reject restart without confirmation, session guard, or verified account');
+}
+[$calls, $outcome, $attempted] = $dispatchRestart($validServer, $restartPost, true, null);
+$assert($calls === ['instance.restart'] && $outcome === null && $attempted,
+    'distinguish an attempted restart with an unknown broker response from a rejected request');
+$alertStart = strpos($cpanelPage, '<p role="alert"><?php if ($restartDispatchAttempted): ?>');
+$alertEnd = $alertStart === false ? false : strpos($cpanelPage, '</p>', $alertStart);
+$assert(is_int($alertStart) && is_int($alertEnd), 'locate the real unknown-result alert');
+$alertTemplate = substr($cpanelPage, $alertStart, $alertEnd + 4 - $alertStart);
+foreach ([false, true] as $restartDispatchAttempted) {
+    ob_start();
+    eval('?>' . $alertTemplate);
+    $alert = (string) ob_get_clean();
+    $assert($restartDispatchAttempted ? str_contains($alert, 'may still be in progress')
+        : str_contains($alert, 'was not accepted') && !str_contains($alert, 'may still be in progress'),
+        'report uncertainty only after attempting the restart');
+}
 
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [

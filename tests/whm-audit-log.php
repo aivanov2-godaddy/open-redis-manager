@@ -118,6 +118,14 @@ $assert($result['records'][12]['action'] === 'instance.stop' && $result['records
     && $result['records'][14]['action'] === 'instance.configure' && $result['records'][14]['result'] === 'failure'
     && $result['records'][15]['action'] === 'instance.provision',
     'Normalize metadata-only cPanel lifecycle and configuration events from the authenticated account UID.');
+$restartReader = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => 'ok', 'lines' => $identifier === 'orm-broker'
+        ? [$journal('orm-broker', 'account_operation actor_uid=1000 account=acct01 action=instance.restart result=success state=starting', $now - 1)] : [],
+]);
+$restartAudit = $restartReader->read($now - 60, $now, ['account' => 'acct01', 'action' => 'instance.restart']);
+$assert($restartAudit['success'] && $restartAudit['record_count'] === 1
+    && $restartAudit['records'][0]['actor'] === '1000' && $restartAudit['records'][0]['state'] === 'starting',
+    'Recognize a metadata-only accepted account restart and observed state.');
 $restoreAudit = $reader->read($now - 3600, $now, ['account' => 'acct01', 'action' => 'backup.restore', 'result' => 'success']);
 $assert($restoreAudit['record_count'] === 1 && $restoreAudit['records'][0]['source'] === 'orm-broker'
     && $restoreAudit['records'][0]['state'] === 'running',

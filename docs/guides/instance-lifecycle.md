@@ -2,7 +2,7 @@
 
 ## Current behavior
 
-The installed cPanel page supports inspect state, read live metrics, initialize, configure bounded settings, start, and stop for the signed-in account. WHM must first select an installed Redis or Valkey server as the default backend for new ORM instances. The backend choice is stored in a root-owned policy file and does not change existing services.
+The installed cPanel page supports inspect state, read live metrics, initialize, configure bounded settings, start, stop, and request a restart for the signed-in account. Restart requires explicit confirmation, disconnects clients and may discard unsaved cache data. It queues a systemd job; acceptance and the immediately observed state do not prove completion. Refresh and verify service and application status before relying on it. An older broker can reject the operation; ORM does not substitute a stop/start sequence. WHM must first select an installed Redis or Valkey server as the default backend for new ORM instances. The backend choice is stored in a root-owned policy file and does not change existing services.
 
 Each browser request is cross-checked against the local broker. The broker derives the target account from the kernel-supplied Unix peer UID and the trusted cPanel account record. Requests contain no username, path, unit, command, port, or arbitrary configuration values. Initial provisioning may carry only one of five fixed preset IDs; configuration requests carry four typed, bounded fields from a fixed schema. The client sends one newline-terminated frame and closes its write side before dispatch. Mutating requests are rate-limited.
 

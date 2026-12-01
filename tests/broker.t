@@ -21,10 +21,12 @@ use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
 my $request = '{"operation":"identity","version":1}' . "\n";
 is(parse_request($request)->{operation}, 'identity', 'accept the one canonical identity request');
-for my $operation (qw(instance.status instance.auth.status instance.auth.rotate instance.auth.disable instance.provision instance.start instance.stop provider.exposure provider.branding provider.resellers)) {
+for my $operation (qw(instance.status instance.auth.status instance.auth.rotate instance.auth.disable instance.provision instance.start instance.stop instance.restart provider.exposure provider.branding provider.resellers)) {
     my $frame = '{"operation":"' . $operation . '","version":1}' . "\n";
 is(parse_request($frame)->{operation}, $operation, "accept fixed operation $operation");
 }
+ok(!parse_request('{"operation":"instance.restart","username":"other","version":1}' . "\n"),
+    'reject a caller-selected account in a restart frame');
 is(parse_request('{"operation":"fleet.summary","version":1}' . "\n")->{operation},
     'fleet.summary', 'accept the fixed root fleet summary request');
 is(parse_request('{"operation":"fleet.summary.v2","version":1}' . "\n")->{operation},
@@ -710,6 +712,8 @@ my $held_instance_lock = $manager->_acquire_instance_lock($account);
 ok(defined($held_instance_lock), 'acquire the root-owned per-account operation lock');
 is($manager->start($account)->{error}, 'operation_in_progress',
     'serialize service lifecycle requests against migrations and restore operations');
+is($manager->dispatch('instance.restart', $account)->{error}, 'operation_in_progress',
+    'serialize account restart against other per-instance operations');
 is($manager->recovery_start_if_stopped($account)->{error}, 'operation_in_progress',
     'serialize fixed recovery repairs against concurrent per-instance operations');
 close($held_instance_lock) or die "close held instance lock: $!";
@@ -2042,6 +2046,35 @@ my $started_by_handler = JSON::PP->new->decode(Orm::Broker::Handler->handle_fram
 is($started_by_handler->{state}, 'running', 'start the account-scoped unit through the authenticated handler');
 is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.start', 'success', 'running'],
     'audit the cPanel start request');
+my $restart_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.restart', version => 1 }) . "\n";
+my $restarted_by_handler = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $restart_frame, $account->{uid}, $resolver, $manager,
+));
+ok($restarted_by_handler->{success} && $restarted_by_handler->{state} eq 'running',
+    'accept restart for the peer-resolved account without claiming completion');
+is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.restart', 'success', 'running'],
+    'audit the accepted restart and observed state without command details');
+my $restart_calls_before_forged_peer = scalar grep { $_->[0] eq 'restart' } @systemctl_calls;
+my $forged_restart = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $restart_frame, $account->{uid} + 1, $resolver, $manager,
+));
+ok(!$forged_restart->{success}
+    && scalar(grep { $_->[0] eq 'restart' } @systemctl_calls) == $restart_calls_before_forged_peer,
+    'a different peer UID cannot restart the recorded account instance');
+{
+    package Local::RestartEmitter;
+    sub emit { push @{$_[0]->{events}}, [@_[1..$#_]]; return 1; }
+}
+my $restart_emitter = bless { events => [] }, 'Local::RestartEmitter';
+Orm::Broker::Handler::_emit_operation_event($restart_emitter, { operation => 'instance.restart' },
+    { success => JSON::PP::true, backend => 'redis', state => 'running' }, $manager, $account);
+is_deeply($restart_emitter->{events}, [], 'an accepted asynchronous restart does not emit a completed event');
+my %restart_rates;
+my $restart_bucket = Orm::Broker::Server::_rate_bucket_for({ operation => 'instance.restart' }, 1);
+ok(Orm::Broker::Server::_rate_allowed(\%restart_rates, $account->{uid}, 100, 2, 0, 1, $restart_bucket)
+    && Orm::Broker::Server::_rate_allowed(\%restart_rates, $account->{uid}, 100.1, 2, 0, 1, $restart_bucket)
+    && !Orm::Broker::Server::_rate_allowed(\%restart_rates, $account->{uid}, 100.2, 2, 0, 1, $restart_bucket),
+    'account restart uses the bounded mutation rate bucket');
 my $settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lfu', maxclients => 50, timeout => 60 };
 my $config_calls_before_invalid = scalar @config_calls;
 is($manager->dispatch('instance.configure', $account, undef, { %{$settings}, memory_mib => 65 })->{error},
