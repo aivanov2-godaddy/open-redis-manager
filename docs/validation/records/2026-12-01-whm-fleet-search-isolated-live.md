@@ -1,0 +1,11 @@
+# Isolated authenticated WHM fleet search check
+
+On 2026-12-01, an owner-authorized test on one AlmaLinux 10.3 system running cPanel & WHM 138.0 build 29 used the cPanel PHP 8.4.28 runtime and source commit `23ea2886abb49814860231f0a7eb3222fa00d36d`.
+
+A root-only temporary WHM AppConfig route served a copy of the candidate WHM page. Its twelve ORM library prefixes were redirected to a private copy of that commit's classes. The copied PHP broker client's socket constant was redirected to a private socket for the candidate broker. No other changes were made to the copied page or client. The broker and account data operated in a private mount namespace with five synthetic identities and one unverified directory; this did not expose or modify the host's real account inventory. The candidate broker and PHP client passed six existing isolated fixture checks.
+
+Using an authenticated root WHM session, four HTTP GET checks passed: the first filtered page showed four scanned candidates, the unknown-state notice and a filter-preserving next link; the second showed the remaining candidate and a filter-preserving previous link without a next link; a name query matching the later candidate returned a one-candidate scan; and an invalid query displayed the validation message. No state-changing WHM action was submitted.
+
+The vendor AppConfig registration and unregistration tools each reloaded cpsrvd. Afterward the temporary registration, CGI, broker runtime, private source tree and client-side SSO cookie file were removed. Server-side SSO session revocation was not verified. The installed ORM registration remained present and the cPanel service was active. No real account identifiers, session material, response bodies, or screenshots were retained in the repository.
+
+This is one-host authenticated HTTP evidence for a source-derived page and broker using the substitutions above, not a byte-identical installed-package test or a browser visual review. It does not cover other hosts or platform versions. The existing real-broker fixture tests the source client separately; `tests/fleet-page-render.php` also renders the actual page locally with platform and broker doubles. The visual screenshot and broader host validation remain open under [issue #369](https://github.com/aivanov2-godaddy/open-redis-manager/issues/369).
