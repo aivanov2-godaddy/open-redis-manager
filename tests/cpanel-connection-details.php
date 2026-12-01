@@ -154,6 +154,33 @@ $assert(ConnectionDetails::forSocket('demo', '/mnt/disk..v1' . $podSuffix) !== n
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
 $assert(is_string($page), 'read the installed cPanel page template');
+$renderDrupalSection = static function (string $template, string $variable, array $value): string {
+    $startMarker = "<?php if (is_string(\$" . $variable . "['drupal_example'] ?? null)): ?>";
+    $endMarker = '<?php endif; ?>';
+    $start = strpos($template, $startMarker);
+    $end = $start === false ? false : strpos($template, $endMarker, $start);
+    if ($start === false || $end === false) {
+        throw new RuntimeException('Drupal section guard is missing.');
+    }
+    $fragment = substr($template, $start, $end + strlen($endMarker) - $start);
+    $$variable = $value;
+    ob_start();
+    try {
+        eval('?>' . $fragment);
+        return (string) ob_get_contents();
+    } finally {
+        ob_end_clean();
+    }
+};
+foreach (['connectionDetails', 'podmanDetails'] as $detailsVariable) {
+    $assert(trim($renderDrupalSection($page, $detailsVariable, [])) === '',
+        'hide the Drupal section when an older helper omits the field: ' . $detailsVariable);
+    $assert(trim($renderDrupalSection($page, $detailsVariable, ['drupal_example' => 42])) === '',
+        'hide the Drupal section when the field is not a string: ' . $detailsVariable);
+    $rendered = $renderDrupalSection($page, $detailsVariable, ['drupal_example' => '<fixture>']);
+    $assert(str_contains($rendered, '&lt;fixture&gt;') && !str_contains($rendered, '<fixture>'),
+        'render and escape a current Drupal helper: ' . $detailsVariable);
+}
 foreach ([
     'orm-example-php' => 'Copy PHP with PhpRedis example',
     'orm-example-wordpress' => 'Copy WordPress and WooCommerce example',
