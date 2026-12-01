@@ -145,10 +145,12 @@ try {
         }
         if (!is_string($ticket)) {
             fwrite(STDERR, "ORM account-create hook recovery record is unavailable.\n");
+            ormReportAutoProvisionHook('recovery_unavailable');
         }
         $status = ormSendAutoProvision($frame, $request['username']);
         if ($status === 'completed' && is_string($ticket) && !$queue->complete($ticket)) {
             fwrite(STDERR, "ORM account-create hook recovery record needs review.\n");
+            ormReportAutoProvisionHook('recovery_completion_unconfirmed');
         }
         if (!in_array($status, ['completed', 'confirmed_failure'], true)) {
             ormReportAutoProvisionHook($status);

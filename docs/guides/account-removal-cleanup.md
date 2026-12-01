@@ -35,7 +35,13 @@ Review cPanel's protected account records and ORM's audit and instance state bef
 /usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --resolve RECORD_ID --confirm-resolved
 ```
 
-Malformed records, unsafe ownership or modes, unexpected files and lock contention make the queue unavailable rather than being repaired or deleted automatically. Inspect the root-private directory and preserve evidence before correcting it. Uninstall preserves this directory and its records. This is an operator reconciliation queue; it does not provide automatic retry or exactly-once delivery.
+If the process was interrupted while publishing a record, `--list` can report that storage needs inspection. After confirming no ORM hook is running and preserving a root-private copy of the directory, run the narrowly scoped recovery command:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --recover-interrupted --confirm-recovery
+```
+
+This command retains complete interrupted records as pending, including a temporary file linked to its final record. It does not contact the broker or resolve an event. A malformed or partial temporary record, mismatched hard links, unexpected files, unsafe ownership or modes, and lock contention stop recovery; preserve the directory and inspect it as root rather than deleting guessed files. Re-run `--list` and review each recovered record. The queue checks the directory and lock identity before and after each operation, but assumes trusted root processes do not replace them concurrently; it is not fencing against a privileged administrator replacing the lock. The implementation uses PHP 8.1 or later with POSIX identity, `fsync`, and Linux directory sync support. Uninstall preserves this directory and its records. This is an operator reconciliation queue; it does not provide automatic retry or exactly-once delivery.
 
 ## Live validation
 

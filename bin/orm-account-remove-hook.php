@@ -144,10 +144,12 @@ try {
         }
         if (!is_string($ticket)) {
             fwrite(STDERR, "ORM account-removal hook recovery record is unavailable.\n");
+            ormReportRemovalHook('recovery_unavailable');
         }
         $status = ormSendRemovalRequest($frame, $request['username']);
         if ($status === 'completed' && is_string($ticket) && !$queue->complete($ticket)) {
             fwrite(STDERR, "ORM account-removal hook recovery record needs review.\n");
+            ormReportRemovalHook('recovery_completion_unconfirmed');
         }
         if (!in_array($status, ['completed', 'confirmed_failure'], true)) {
             ormReportRemovalHook($status);

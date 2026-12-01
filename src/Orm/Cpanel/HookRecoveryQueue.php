@@ -86,6 +86,56 @@ final class HookRecoveryQueue
         return $this->locked(fn () => $this->readEntries());
     }
 
+    /** Recover only fully formed interrupted writes; no broker request is replayed. */
+    public function recoverInterrupted(): bool
+    {
+        return $this->locked(function ($dir): bool {
+            $names = @scandir($this->directory);
+            if (!is_array($names) || count($names) > self::LIMIT * 2 + 3) return false;
+            $ids = [];
+            $temporary = [];
+            foreach ($names as $name) {
+                if (in_array($name, ['.', '..', '.lock'], true)) continue;
+                if (preg_match('/\A([a-f0-9]{32})\.json\z/', $name, $match) === 1) {
+                    $ids[$match[1]] = true;
+                } elseif (preg_match('/\A\.([a-f0-9]{32})\.tmp\z/', $name, $match) === 1) {
+                    $ids[$match[1]] = true;
+                    $temporary[] = $match[1];
+                } else return false;
+            }
+            if (count($ids) > self::LIMIT) return false;
+            foreach ($temporary as $id) {
+                $tmp = $this->directory . '/.' . $id . '.tmp';
+                $target = $this->directory . '/' . $id . '.json';
+                clearstatcache(true, $tmp);
+                clearstatcache(true, $target);
+                $tmpStat = @lstat($tmp);
+                $targetStat = @lstat($target);
+                $links = is_array($targetStat) ? 2 : 1;
+                if (!$this->safeRecordMetadata($tmp, $links) || (is_array($targetStat)
+                    && (!$this->safeRecordMetadata($target, 2) || $targetStat['dev'] !== $tmpStat['dev']
+                        || $targetStat['ino'] !== $tmpStat['ino']))) return false;
+                $file = @fopen($tmp, 'rb');
+                if (!is_resource($file) || !$this->safeFile($file, $tmp, $links)) return false;
+                $raw = stream_get_contents($file, self::MAX_RECORD_BYTES + 1);
+                $valid = is_string($raw) && $this->decodeRecord($raw, $id) !== null
+                    && $this->safeFile($file, $tmp, $links) && @fsync($file);
+                if (!$valid) { fclose($file); return false; }
+                if ($links === 1 && !@link($tmp, $target)) { fclose($file); return false; }
+                clearstatcache(true, $tmp);
+                clearstatcache(true, $target);
+                $afterTmp = @lstat($tmp);
+                $afterTarget = @lstat($target);
+                if (!is_array($afterTmp) || !is_array($afterTarget) || !$this->safeFile($file, $tmp, 2)
+                    || $afterTmp['dev'] !== $afterTarget['dev'] || $afterTmp['ino'] !== $afterTarget['ino']
+                    || !@unlink($tmp)) { fclose($file); return false; }
+                fclose($file);
+                if (!@fsync($dir)) return false;
+            }
+            return $this->readEntries() !== null;
+        }) === true;
+    }
+
     /** @return array<string,array<string,mixed>>|null */
     private function readEntries(): ?array
     {
@@ -113,35 +163,38 @@ final class HookRecoveryQueue
             if (!$validFile || !is_string($raw) || strlen($raw) > self::MAX_RECORD_BYTES) {
                 return null;
             }
-            try {
-                $record = json_decode($raw, true, 4, JSON_THROW_ON_ERROR);
-            } catch (\Throwable) {
-                return null;
-            }
-            if (!is_array($record) || array_keys($record) !== ['version', 'id', 'action', 'username', 'created_at']
-                || ($record['version'] ?? null) !== 1 || ($record['id'] ?? null) !== $match[1]
-                || !in_array($record['action'] ?? null, ['auto_provision', 'account.remove.cleanup'], true)
-                || !is_string($record['username'] ?? null)
-                || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $record['username']) !== 1
-                || !is_int($record['created_at'] ?? null) || $record['created_at'] < 1
-                || json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) !== $raw) {
-                return null;
-            }
+            $record = $this->decodeRecord($raw, $match[1]);
+            if ($record === null) return null;
             $records[$match[1]] = $record;
         }
         return $records;
     }
 
-    private function safeRecordMetadata(string $path): bool
+    /** @return array<string,mixed>|null */
+    private function decodeRecord(string $raw, string $id): ?array
+    {
+        if (strlen($raw) > self::MAX_RECORD_BYTES) return null;
+        try { $record = json_decode($raw, true, 4, JSON_THROW_ON_ERROR); } catch (\Throwable) { return null; }
+        if (!is_array($record) || array_keys($record) !== ['version', 'id', 'action', 'username', 'created_at']
+            || ($record['version'] ?? null) !== 1 || ($record['id'] ?? null) !== $id
+            || !in_array($record['action'] ?? null, ['auto_provision', 'account.remove.cleanup'], true)
+            || !is_string($record['username'] ?? null)
+            || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $record['username']) !== 1
+            || !is_int($record['created_at'] ?? null) || $record['created_at'] < 1
+            || json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) !== $raw) return null;
+        return $record;
+    }
+
+    private function safeRecordMetadata(string $path, int $links = 1): bool
     {
         clearstatcache(true, $path);
         $stat = @lstat($path);
         return is_array($stat) && ($stat['mode'] & 0170000) === 0100000
-            && $stat['uid'] === 0 && $stat['nlink'] === 1 && ($stat['mode'] & 07777) === 0600
+            && $stat['uid'] === 0 && $stat['nlink'] === $links && ($stat['mode'] & 07777) === 0600
             && $stat['size'] <= self::MAX_RECORD_BYTES;
     }
 
-    private function safeFile($file, string $path): bool
+    private function safeFile($file, string $path, int $links = 1): bool
     {
         clearstatcache(true, $path);
         $opened = fstat($file);
@@ -149,7 +202,7 @@ final class HookRecoveryQueue
         return is_array($opened) && is_array($current)
             && ($opened['mode'] & 0170000) === 0100000 && ($current['mode'] & 0170000) === 0100000
             && $opened['dev'] === $current['dev'] && $opened['ino'] === $current['ino']
-            && $opened['uid'] === 0 && $current['uid'] === 0 && $opened['nlink'] === 1 && $current['nlink'] === 1
+            && $opened['uid'] === 0 && $current['uid'] === 0 && $opened['nlink'] === $links && $current['nlink'] === $links
             && ($opened['mode'] & 07777) === 0600 && ($current['mode'] & 07777) === 0600;
     }
 

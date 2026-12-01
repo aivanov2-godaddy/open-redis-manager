@@ -29,5 +29,13 @@ if ($argc === 4 && $argv[1] === '--resolve' && $argv[3] === '--confirm-resolved'
     fwrite(STDOUT, "Recovery record resolved.\n");
     exit(0);
 }
-fwrite(STDERR, "Usage: orm-hook-recovery.php --list | --resolve RECORD_ID --confirm-resolved\n");
+if ($argc === 3 && $argv[1] === '--recover-interrupted' && $argv[2] === '--confirm-recovery') {
+    if (!$queue->recoverInterrupted()) {
+        fwrite(STDERR, "Interrupted recovery records could not be reconciled safely.\n");
+        exit(1);
+    }
+    fwrite(STDOUT, "Complete interrupted records retained for review.\n");
+    exit(0);
+}
+fwrite(STDERR, "Usage: orm-hook-recovery.php --list | --resolve RECORD_ID --confirm-resolved | --recover-interrupted --confirm-recovery\n");
 exit(2);

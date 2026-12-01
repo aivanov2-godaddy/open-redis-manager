@@ -157,6 +157,8 @@ try {
             $queueResult = file_get_contents($queueTrace);
             unlink($queueTrace);
             $wantOutput = $expected === null || in_array($mode, ['missing', 'malformed'], true) ? '' : "audit:$action:$expected\n";
+            if ($mode === 'queue_enqueue_fail') $wantOutput = "audit:$action:recovery_unavailable\n";
+            if ($mode === 'queue_complete_fail') $wantOutput = "audit:$action:recovery_completion_unconfirmed\n";
             $needsWarning = in_array($mode, ['fail', 'missing', 'malformed'], true);
             $queueWarning = $mode === 'queue_enqueue_fail' ? 'recovery record is unavailable'
                 : ($mode === 'queue_complete_fail' ? 'recovery record needs review' : null);
