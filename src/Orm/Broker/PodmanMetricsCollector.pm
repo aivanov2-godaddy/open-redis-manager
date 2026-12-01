@@ -573,7 +573,10 @@ sub _valid_snapshot {
         return 0 if !defined($snapshot->{metrics}->{$metric}) || $snapshot->{metrics}->{$metric} !~ /\A[0-9]{1,18}\z/
             || $snapshot->{metrics}->{$metric} > $MAX_COUNTER * $MAX_PROBES_PER_RUN;
     }
-    return 0 if $version == 2 && !_valid_counter_window($snapshot->{counter_window}, $snapshot->{sampled_at});
+    if ($version == 2) {
+        return 0 if !_valid_counter_window($snapshot->{counter_window}, $snapshot->{sampled_at});
+        return 0 if $expected_partial && $snapshot->{counter_window}->{status} eq 'measured';
+    }
     return 1;
 }
 
