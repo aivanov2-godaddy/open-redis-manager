@@ -48,7 +48,7 @@ $assert(str_contains($details['litespeed_example'], 'Host: /var/lib/orm-instance
     && str_contains($details['litespeed_example'], 'Port: 0')
     && str_contains($details['litespeed_example'], 'Password: leave blank'),
     'LiteSpeed helper uses its documented Unix socket settings without a password');
-$assert(str_contains($details['laravel_example'], 'REDIS_HOST=/var/lib/orm-instances/demo/redis.sock')
+$assert(str_contains($details['laravel_example'], 'REDIS_HOST="/var/lib/orm-instances/demo/redis.sock"')
     && str_contains($details['laravel_example'], 'REDIS_PORT=0')
     && !str_contains($details['laravel_example'], 'REDIS_PASSWORD'),
     'Laravel helper uses the socket host and port zero without a password');
@@ -99,6 +99,11 @@ $assert(is_array($specialDetails)
     && str_contains($specialDetails['symfony_example'], 'ORM_REDIS_SOCKET_BASE64=' . base64_encode($specialSocket))
     && !str_contains($specialDetails['symfony_example'], $specialSocket),
     'Symfony helper safely represents reserved socket path characters');
+$dotenvSocket = '/home/a space#"\\${CANARY}/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
+$dotenvDetails = ConnectionDetails::forSocket('demo', $dotenvSocket);
+$assert(is_array($dotenvDetails)
+    && str_contains($dotenvDetails['laravel_example'], 'REDIS_HOST="/home/a space#\\"\\\\\\${CANARY}/demo/ea-podman.d/ea-redis62.demo.01/redis.sock"'),
+    'Laravel helper quotes and escapes whitespace, comments, quotes, backslashes, and interpolation');
 $assert(ConnectionDetails::forSocket('demo', '/home/other/ea-podman.d/ea-redis62.other.01/redis.sock') === null
     && ConnectionDetails::forSocket('demo', '/var/lib/orm-instances/other/redis.sock') === null
     && ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/../redis.sock') === null,
