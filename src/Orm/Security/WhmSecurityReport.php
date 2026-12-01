@@ -632,6 +632,13 @@ final class WhmSecurityReport
             || $metrics['sampled_count'] + $metrics['skipped_count'] !== $metrics['discovered_count']) {
             return false;
         }
+        $incompleteCoverage = $metrics['unmeasured_count'] > 0 || $metrics['skipped_count'] > 0
+            || $metrics['unverified_account_count'] > 0;
+        $expectedPartial = !$metrics['scan_complete'] || $incompleteCoverage;
+        if (($metrics['scan_complete'] && $incompleteCoverage)
+            || $metrics['partial'] !== $expectedPartial) {
+            return false;
+        }
         if (!is_array($metrics['backend_counts'] ?? null) || !is_array($metrics['sampled_backend_counts'] ?? null)) {
             return false;
         }
@@ -666,8 +673,12 @@ final class WhmSecurityReport
                 return false;
             }
         }
-        if ($metrics['version'] === 2 && !self::validPodmanCounterWindow($metrics['counter_window'] ?? null, $metrics['sampled_at'], $generatedAt)) {
-            return false;
+        if ($metrics['version'] === 2) {
+            $counterWindow = $metrics['counter_window'] ?? null;
+            if (!self::validPodmanCounterWindow($counterWindow, $metrics['sampled_at'], $generatedAt)
+                || ($expectedPartial && $counterWindow['status'] === 'measured')) {
+                return false;
+            }
         }
         return true;
     }

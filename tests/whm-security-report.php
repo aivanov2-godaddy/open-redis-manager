@@ -148,6 +148,53 @@ $assert(($measuredPodmanFindings['podman_eviction_rate']['severity'] ?? null) ==
     && !str_contains(json_encode($measuredPodmanReport, JSON_THROW_ON_ERROR), 'counter-baseline')
     && !isset($measuredPodmanReport['unmeasured']['ea_podman_counter_rates']),
     'report continuity-verified Podman counter deltas against advisory thresholds without exposing baseline identifiers');
+$partialMeasuredPodmanFleet = $measuredPodmanFleet;
+$partialMeasuredPodmanFleet['podman_metrics']['backend_counts'] = ['redis' => 3, 'valkey' => 1];
+$partialMeasuredPodmanFleet['podman_metrics']['discovered_count'] = 4;
+$partialMeasuredPodmanFleet['podman_metrics']['partial'] = true;
+$partialMeasuredPodmanFleet['podman_metrics']['scan_complete'] = false;
+$partialMeasuredPodmanFleet['podman_metrics']['skipped_count'] = 1;
+$partialMeasuredPodmanFleet['podman_metrics']['unverified_account_count'] = 1;
+$partialMeasuredPodmanReport = WhmSecurityReport::build(
+    $partialMeasuredPodmanFleet,
+    $audit,
+    $now,
+    $podmanThresholdPolicy
+);
+$partialMeasuredPodmanFindings = array_column($partialMeasuredPodmanReport['findings'], null, 'category');
+$assert($partialMeasuredPodmanReport['partial']
+    && ($partialMeasuredPodmanFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+    && ($partialMeasuredPodmanFindings['podman_counter_rates_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($partialMeasuredPodmanFindings['podman_eviction_rate'])
+    && !isset($partialMeasuredPodmanFindings['podman_operation_rate'])
+    && !isset($partialMeasuredPodmanFindings['podman_authentication_failures'])
+    && isset($partialMeasuredPodmanReport['unmeasured']['ea_podman_counter_rates']),
+    'do not evaluate a measured Podman counter window when its snapshot reports incomplete fleet coverage');
+$emptyPartialMeasuredFleet = $measuredPodmanFleet;
+$emptyPartialMeasuredFleet['podman_metrics']['partial'] = true;
+$emptyPartialMeasuredFleet['podman_metrics']['scan_complete'] = false;
+$emptyPartialMeasuredReport = WhmSecurityReport::build(
+    $emptyPartialMeasuredFleet,
+    $audit,
+    $now,
+    $podmanThresholdPolicy
+);
+$emptyPartialMeasuredFindings = array_column($emptyPartialMeasuredReport['findings'], null, 'category');
+$assert($emptyPartialMeasuredReport['partial']
+    && ($emptyPartialMeasuredFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+    && ($emptyPartialMeasuredFindings['podman_counter_rates_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($emptyPartialMeasuredFindings['podman_eviction_rate'])
+    && !isset($emptyPartialMeasuredFindings['podman_operation_rate']),
+    'do not trust a measured counter window when an incomplete scan returns no skipped or unmeasured counts');
+$mismarkedPartialPodmanFleet = $fleet;
+$mismarkedPartialPodmanFleet['podman_metrics']['partial'] = false;
+$mismarkedPartialPodmanFleet['podman_metrics']['scan_complete'] = false;
+$mismarkedPartialPodmanReport = WhmSecurityReport::build($mismarkedPartialPodmanFleet, $audit, $now);
+$mismarkedPartialPodmanFindings = array_column($mismarkedPartialPodmanReport['findings'], null, 'category');
+$assert($mismarkedPartialPodmanReport['partial']
+    && ($mismarkedPartialPodmanFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($mismarkedPartialPodmanFindings['podman_metrics_coverage']),
+    'reject Podman snapshots whose partial flag contradicts scan completeness');
 $assert(($byCategory['memory_pressure']['count'] ?? null) === 1
     && ($byCategory['client_pressure']['count'] ?? null) === 2
     && ($byCategory['low_hit_ratio']['count'] ?? null) === 1
