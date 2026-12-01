@@ -12,13 +12,15 @@ The public guide does not state the exact session path, the expected owner, grou
 
 ## Read-only host inventory
 
-A read-only inventory of standard cPanel/WHM plugin registrations and installed package names found the ORM plugin and Redis/Valkey runtime components, but no separately registered or packaged reference Redis Manager product. The search was limited to standard application-registration and package locations; it does not rule out unregistered files staged elsewhere.
+A read-only inventory of standard cPanel/WHM plugin registrations and installed package names found the ORM plugin and Redis/Valkey runtime components, but no separately registered or packaged reference Redis Manager product.
+
+An additional owner-authorized, read-only path-name search covered the system and account-home filesystems for Redis/Valkey manager and cPanel Redis product names. It excluded session stores, logs, and temporary directories. The matches were ORM's own registration, assets, and source/package copies, plus generic framework files named `RedisManager.php`; no separate reference product was found. This was a bounded filename/directory-name search, not a search of file contents, and it cannot rule out a renamed product or files that do not match those names.
 
 The vendor's [installation guide](https://cpanelredismanager.com/documentation.php) requires a valid license and says the deployment command is provided after activation. No license-specific command or reference package was supplied for this inspection, so the reference product could not be installed or inspected.
 
 ## Result and limits
 
-No reference session path or per-component metadata policy was verified. No session filenames or contents were read, and no account, permission, service, or configuration state was changed. The host inventory does not establish that the standard cPanel PHP or authentication-session stores are the reference plugin's target.
+No reference session path or per-component metadata policy was verified. No session filenames or contents were read or changed. The reference-product inventory did not modify plugin registrations or session-store state. The host inventory does not establish that the standard cPanel PHP or authentication-session stores are the reference plugin's target.
 
 Keep issue #333 open. Implementation of repair requires either a licensed reference installation available for inspection or authoritative vendor evidence for the exact target and supported ownership/permission policy. Do not infer the target from cPanel's global session stores.
 
