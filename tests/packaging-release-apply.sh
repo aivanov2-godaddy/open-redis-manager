@@ -595,6 +595,48 @@ grep -q 'failed integrity validation\|unfinished updater transaction' "$test_roo
 
 # Recovery requires an exact preview and explicit transaction ID. The hard-kill
 # point is between atomic replacement and its journal checkpoint.
+checkpoint='inspecting complete-phase candidate without mutation'
+complete_root="$test_root/complete-inspection"
+cp -a -- "$target_root" "$complete_root"
+complete_workspace="$complete_root/var/cpanel/orm/updates/$(basename -- "$interrupted_workspace")"
+sed -i 's/^phase|.*/phase|complete/' "$complete_workspace/journal"
+while IFS='|' read -r key action source target mode digest previous; do
+    [[ "$key" == whm_appconfig ]] && continue
+    mkdir -p -- "$(dirname -- "$complete_root$target")"
+    install -m "$mode" -- "$release_root/$source" "$complete_root$target"
+done <"$complete_workspace/actions.txt"
+{
+    printf 'orm-install-manifest-v3\nversion|%s\n' "$release_version"
+    while IFS='|' read -r key action source target mode digest previous; do
+        [[ "$key" != whm_appconfig ]] || digest="$(awk -F'|' '$1 == "whm_appconfig" { print $3 }' "$complete_workspace/install-manifest.old")"
+        printf '%s|%s|%s|%s\n' "$key" "$mode" "$digest" "$target"
+    done <"$complete_workspace/actions.txt"
+} >"$complete_root${ORM_INSTALL_MANIFEST}"
+chmod 0600 "$complete_root${ORM_INSTALL_MANIFEST}"
+before_complete="$(tree_snapshot "$complete_root")"
+bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$complete_workspace")" "$complete_root" >"$test_root/complete-preview.out" 2>&1 \
+    || { cat "$test_root/complete-preview.out" >&2; exit 1; }
+grep -q 'does not verify audit, broker state, durability, or commit' "$test_root/complete-preview.out" || exit 1
+if bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$complete_workspace")" "$complete_root" >/dev/null 2>&1; then
+    printf 'complete-phase rollback was accepted.\n' >&2; exit 1
+fi
+[[ "$before_complete" == "$(tree_snapshot "$complete_root")" ]] || { printf 'complete inspection changed the fixture.\n' >&2; exit 1; }
+appconfig_target="$(awk -F'|' '$1 == "whm_appconfig" { print $4 }' "$complete_workspace/actions.txt")"
+appconfig_mode="$(awk -F'|' '$1 == "whm_appconfig" { print $5 }' "$complete_workspace/actions.txt")"
+chmod 0666 "$complete_root$appconfig_target"
+if bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$complete_workspace")" "$complete_root" >/dev/null 2>&1; then
+    printf 'complete inspection accepted unsafe AppConfig mode.\n' >&2; exit 1
+fi
+chmod "$appconfig_mode" "$complete_root$appconfig_target"
+ln "$complete_root$appconfig_target" "$complete_root$appconfig_target.hardlink"
+if bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$complete_workspace")" "$complete_root" >/dev/null 2>&1; then
+    printf 'complete inspection accepted hard-linked AppConfig.\n' >&2; exit 1
+fi
+rm -- "$complete_root$appconfig_target.hardlink"
+printf 'unexpected content\n' >"$complete_root$first_target"
+if bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$complete_workspace")" "$complete_root" >/dev/null 2>&1; then
+    printf 'complete inspection accepted a mismatched candidate.\n' >&2; exit 1
+fi
 checkpoint='previewing interrupted release recovery'
 if ! bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery-preview.out" 2>&1; then
     cat "$test_root/recovery-preview.out" >&2
