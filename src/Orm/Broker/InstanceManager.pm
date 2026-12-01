@@ -282,7 +282,7 @@ sub fleet_summary {
         fresh_accounts => 0, stale_accounts => 0, missing_accounts => 0,
         memory_used_bytes => 0, connected_clients => 0,
         high_memory_accounts => 0, high_client_accounts => 0, low_hit_ratio_accounts => 0,
-        alert_accounts => 0, latest_sampled_at => 0,
+        alert_accounts => 0, latest_sampled_at => 0, oldest_sampled_at => 0,
         rate_accounts => 0, rate_missing_accounts => 0, eviction_activity_accounts => 0,
         max_evictions_per_window => 0, max_operations_per_second => 0,
         rate_window_min_seconds => 0, rate_window_max_seconds => 0,
@@ -364,6 +364,8 @@ sub fleet_summary {
         $metrics{connected_clients} += $sample->{connected_clients};
         $metrics{latest_sampled_at} = $sample->{sampled_at}
             if $sample->{sampled_at} > $metrics{latest_sampled_at};
+        $metrics{oldest_sampled_at} = $sample->{sampled_at}
+            if !$metrics{oldest_sampled_at} || $sample->{sampled_at} < $metrics{oldest_sampled_at};
         my $settings = $item->{manifest}->{settings};
         my $highMemory = ref($settings) eq 'HASH' && $settings->{memory_mib} > 0
             && $sample->{memory_used_bytes} >= $settings->{memory_mib} * 1024 * 1024 * 0.85;

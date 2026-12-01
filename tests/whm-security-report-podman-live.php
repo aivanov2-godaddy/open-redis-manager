@@ -71,6 +71,7 @@ $metrics = [
     'high_client_accounts' => 0,
     'high_memory_accounts' => 0,
     'latest_sampled_at' => 0,
+    'oldest_sampled_at' => 0,
     'low_hit_ratio_accounts' => 0,
     'max_auth_failures_per_window' => 0,
     'max_evictions_per_window' => 0,

@@ -27,6 +27,11 @@ is(parse_request($frame)->{operation}, $operation, "accept fixed operation $oper
 }
 is(parse_request('{"operation":"fleet.summary","version":1}' . "\n")->{operation},
     'fleet.summary', 'accept the fixed root fleet summary request');
+is(parse_request('{"operation":"fleet.summary.v2","version":1}' . "\n")->{operation},
+    'fleet.summary.v2', 'accept the fixed versioned root fleet summary request');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v2' }, 1),
+    Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1),
+    'share the rate limit between legacy and versioned fleet summaries');
 my $auto_provision_frame = '{"operation":"fleet.auto_provision","username":"ormauto","version":1}' . "\n";
 is(parse_request($auto_provision_frame)->{username}, 'ormauto',
     'accept the canonical root account-create provisioning frame');
@@ -1695,6 +1700,9 @@ is_deeply([@{$measured_security_sample}{qw(auth_failures_delta auth_window_secon
     [7, 3600, $security_now - 7200],
     'derive anonymous backend authentication-failure deltas over their own bounded sample window');
 my $measured_fleet_summary = $manager->fleet_summary([$account]);
+ok($measured_fleet_summary->{metrics}->{fresh_accounts} == 1
+    && $measured_fleet_summary->{metrics}->{oldest_sampled_at} == $measured_fleet_summary->{metrics}->{latest_sampled_at},
+    'report the same oldest and newest timestamp for a single fresh sample');
 ok($measured_fleet_summary && $measured_fleet_summary->{metrics}->{rate_accounts} == 1
     && $measured_fleet_summary->{backend_counts}->{redis} == 1
     && $measured_fleet_summary->{backend_counts}->{valkey} == 0
@@ -1712,6 +1720,7 @@ ok($measured_fleet_summary && $measured_fleet_summary->{metrics}->{rate_accounts
     && $measured_fleet_summary->{backend_metrics}->{redis}->{rate_missing_accounts} == 0,
     'aggregate fleet and backend-specific bounded counter rates without retaining account identities');
 my $empty_fleet_summary = $manager->fleet_summary([]);
+is($empty_fleet_summary->{metrics}->{oldest_sampled_at}, 0, 'use zero oldest timestamp for an empty fleet');
 is_deeply($empty_fleet_summary->{backend_counts}, { redis => 0, valkey => 0 },
     'report zero Redis and Valkey accounts for an empty managed fleet');
 is_deeply([$empty_fleet_summary->{backend_metrics}->{redis}->{rate_missing_accounts},

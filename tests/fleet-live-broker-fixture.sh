@@ -102,8 +102,11 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-PERL5LIB="$repo_root/src" perl -MOrm::Broker::Server -e 'Orm::Broker::Server->run()' \
-    >&"$broker_log" 2>&1 &
+if [[ "${ORM_FIXTURE_MIXED:-0}" == 1 ]]; then
+    PERL5LIB="$repo_root/src" perl "$repo_root/tests/fleet-live-mixed-broker.pl" >&"$broker_log" 2>&1 &
+else
+    PERL5LIB="$repo_root/src" perl -MOrm::Broker::Server -e 'Orm::Broker::Server->run()' >&"$broker_log" 2>&1 &
+fi
 broker_pid=$!
 exec {broker_log}>&-
 for _ in {1..100}; do
@@ -112,7 +115,11 @@ for _ in {1..100}; do
     sleep 0.1
 done
 [[ -S /run/orm/broker.sock ]] || { printf 'The isolated broker did not open its socket.\n' >&2; exit 1; }
-timeout 90s /usr/local/cpanel/3rdparty/bin/php "$repo_root/tests/fleet-live-broker-fixture.php"
+if [[ "${ORM_FIXTURE_MIXED:-0}" == 1 ]]; then
+    timeout 90s /usr/local/cpanel/3rdparty/bin/php "$repo_root/tests/fleet-live-mixed-report.php"
+else
+    timeout 90s /usr/local/cpanel/3rdparty/bin/php "$repo_root/tests/fleet-live-broker-fixture.php"
+fi
 sleep 1.1
 cd /
 timeout --signal=KILL 10s setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/cpanel/3rdparty/bin/php -r '
@@ -127,4 +134,15 @@ if (!is_array($result) || ($result["success"] ?? null) !== false || ($result["er
     fwrite(STDERR, "Unprivileged fixture did not receive the expected authorization denial.\n"); exit(1);
 }
 echo "Unprivileged fleet search denied.\n";
+$socket = stream_socket_client("unix:///run/orm/broker.sock", $errno, $error, 3);
+if (!$socket) { fwrite(STDERR, "Unprivileged versioned-summary fixture could not connect.\n"); exit(1); }
+stream_set_timeout($socket, 3);
+fwrite($socket, "{\"operation\":\"fleet.summary.v2\",\"version\":1}\n");
+stream_socket_shutdown($socket, STREAM_SHUT_WR);
+$result = json_decode(stream_get_contents($socket), true);
+fclose($socket);
+if (!is_array($result) || ($result["success"] ?? null) !== false || ($result["error"] ?? null) !== "not_authorized") {
+    fwrite(STDERR, "Unprivileged versioned summary did not receive the expected authorization denial.\n"); exit(1);
+}
+echo "Unprivileged versioned fleet summary denied.\n";
 '

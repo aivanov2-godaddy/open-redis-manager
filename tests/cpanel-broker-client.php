@@ -868,6 +868,47 @@ $assert($summaryRequests[0] === "{\"operation\":\"fleet.summary\",\"version\":1}
     && ($summaryResult['partial'] ?? false) && $summaryResult['metrics']['missing_accounts'] === 1
     && array_key_exists('backend_counts', $summaryResult) && $summaryResult['backend_counts'] === null,
     'Request the root fleet summary, preserve missing data as partial, and normalize legacy broker counts to unavailable.');
+$v2Payload = json_decode($summaryResponse, true, 8, JSON_THROW_ON_ERROR);
+$v2Payload['metrics']['oldest_sampled_at'] = 1794759990;
+$v2Requests = [];
+$v2Client = new BrokerClient(static function (string $request) use (&$v2Requests, &$v2Payload): string {
+    $v2Requests[] = $request;
+    return json_encode($v2Payload, JSON_THROW_ON_ERROR) . "\n";
+});
+$v2Result = $v2Client->requestFleetSummary(true);
+$assert($v2Requests === ["{\"operation\":\"fleet.summary.v2\",\"version\":1}\n"]
+    && ($v2Result['metrics']['oldest_sampled_at'] ?? null) === 1794759990,
+    'Request and preserve the oldest sample from the versioned fleet operation.');
+$v2Payload['metrics']['oldest_sampled_at'] = 1794760001;
+$assert($v2Client->requestFleetSummary(true) === null, 'Reject an oldest timestamp after the newest sample.');
+$v2Payload['metrics']['oldest_sampled_at'] = 0;
+$assert($v2Client->requestFleetSummary(true) === null, 'Reject a missing oldest timestamp when fresh accounts exist.');
+$v2Payload['managed_count'] = 0;
+$v2Payload['unconfigured_count'] = 3;
+$v2Payload['state_counts']['running'] = 0;
+$v2Payload['state_counts']['stopped'] = 0;
+foreach (array_keys($v2Payload['metrics']) as $field) { $v2Payload['metrics'][$field] = 0; }
+$v2Payload['partial'] = false;
+$assert(($v2Client->requestFleetSummary(true)['metrics']['oldest_sampled_at'] ?? null) === 0,
+    'Accept zero timestamps for a verified empty fleet.');
+$v2Payload['metrics']['latest_sampled_at'] = 1;
+$assert($v2Client->requestFleetSummary(true) === null, 'Reject fabricated samples for an empty fleet.');
+$fallbackRequests = [];
+$fallbackClient = new BrokerClient(static function (string $request) use (&$fallbackRequests, $summaryResponse): string {
+    $fallbackRequests[] = $request;
+    return count($fallbackRequests) === 1 ? "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n" : $summaryResponse;
+});
+$fallback = $fallbackClient->requestFleetSummary(true);
+$assert(count($fallbackRequests) === 2 && is_array($fallback)
+    && !array_key_exists('oldest_sampled_at', $fallback['metrics']),
+    'Fall back to the legacy shape only for an explicitly unsupported versioned request.');
+$failedRequests = [];
+$failedClient = new BrokerClient(static function (string $request) use (&$failedRequests): string {
+    $failedRequests[] = $request;
+    return "{\"error\":\"operation_failed\",\"success\":false,\"version\":1}\n";
+});
+$assert($failedClient->requestFleetSummary(true) === null && count($failedRequests) === 1,
+    'Do not mask a versioned broker failure by retrying the legacy operation.');
 $unsafeSummary = new BrokerClient(static fn (string $request): string =>
     str_replace('"partial":true', '"partial":true,"secret":"x"', $summaryResponse));
 $assert($unsafeSummary->requestFleetSummary() === null, 'Reject extra fields in the fleet summary response.');

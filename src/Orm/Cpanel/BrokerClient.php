@@ -776,9 +776,10 @@ final class BrokerClient
     }
 
     /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
-    public function requestFleetSummary(): ?array
+    public function requestFleetSummary(bool $withOldest = false): ?array
     {
-        $request = "{\"operation\":\"fleet.summary\",\"version\":1}\n";
+        $request = $withOldest ? "{\"operation\":\"fleet.summary.v2\",\"version\":1}\n"
+            : "{\"operation\":\"fleet.summary\",\"version\":1}\n";
         $response = $this->exchange === null
             ? $this->exchangeWithLocalBroker($request, 60)
             : ($this->exchange)($request);
@@ -790,6 +791,9 @@ final class BrokerClient
             $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
         } catch (Throwable) {
             return null;
+        }
+        if ($withOldest && $decoded === ['error' => 'invalid_request', 'success' => false, 'version' => 1]) {
+            return $this->requestFleetSummary();
         }
         if (!is_array($decoded) || ($decoded['success'] ?? null) !== true || ($decoded['version'] ?? null) !== 1
             || !is_bool($decoded['partial'] ?? null)) {
@@ -861,6 +865,9 @@ final class BrokerClient
         $legacyMetricKeys = ['alert_accounts', 'connected_clients', 'fresh_accounts', 'high_client_accounts',
             'high_memory_accounts', 'latest_sampled_at', 'low_hit_ratio_accounts',
             'memory_used_bytes', 'missing_accounts', 'stale_accounts'];
+        if ($withOldest) {
+            $legacyMetricKeys[] = 'oldest_sampled_at';
+        }
         $rateMetricKeys = ['eviction_activity_accounts', 'max_evictions_per_window', 'max_operations_per_second',
             'rate_accounts', 'rate_missing_accounts', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
             'rate_window_max_seconds', 'rate_window_min_seconds'];
@@ -882,7 +889,7 @@ final class BrokerClient
         $metricKeys = $hasAuthRateMetrics ? $authExtendedMetricKeys
             : ($hasRateMetrics ? $extendedMetricKeys : $legacyMetricKeys);
         foreach ($metricKeys as $field) {
-            $maximum = in_array($field, ['memory_used_bytes', 'connected_clients', 'latest_sampled_at'], true)
+            $maximum = in_array($field, ['memory_used_bytes', 'connected_clients', 'latest_sampled_at', 'oldest_sampled_at'], true)
                 ? self::MAX_DIAGNOSTIC_INTEGER : 10000;
             if (in_array($field, ['max_evictions_per_window', 'max_operations_per_second'], true)) {
                 $maximum = self::MAX_DIAGNOSTIC_INTEGER;
@@ -901,6 +908,13 @@ final class BrokerClient
                 || $decoded['metrics'][$field] > $maximum) {
                 return null;
             }
+        }
+        if ($withOldest && (($decoded['metrics']['fresh_accounts'] === 0
+                    && ($decoded['metrics']['oldest_sampled_at'] !== 0 || $decoded['metrics']['latest_sampled_at'] !== 0))
+                || ($decoded['metrics']['fresh_accounts'] > 0
+                    && ($decoded['metrics']['oldest_sampled_at'] < 1
+                        || $decoded['metrics']['oldest_sampled_at'] > $decoded['metrics']['latest_sampled_at'])))) {
+            return null;
         }
         $expectedPartial = $decoded['unverified_count'] > 0 || $decoded['state_counts']['unavailable'] > 0
             || $decoded['metrics']['stale_accounts'] > 0 || $decoded['metrics']['missing_accounts'] > 0;

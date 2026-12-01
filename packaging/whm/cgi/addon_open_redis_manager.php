@@ -145,7 +145,7 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     if (!$rate['allowed']) {
         $securityReportMessage = ['type' => 'error', 'text' => 'Security reports are limited to one request per minute. Retry in ' . $rate['retry_after'] . ' seconds.'];
     } else {
-        $securityFleet = $fleetClient->requestFleetSummary();
+        $securityFleet = $fleetClient->requestFleetSummary(true);
         $generatedAt = time();
         $securityAudit = (new \Orm\Security\WhmAuditLog())->read(
             max(0, $generatedAt - 86400), $generatedAt

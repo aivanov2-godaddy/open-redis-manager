@@ -107,11 +107,14 @@ final class WhmSecurityReport
             && is_int($metrics['low_hit_ratio_accounts'] ?? null) && $metrics['low_hit_ratio_accounts'] >= 0
             && $metrics['low_hit_ratio_accounts'] <= $metrics['fresh_accounts']
             && is_int($metrics['latest_sampled_at'] ?? null)
+            && is_int($metrics['oldest_sampled_at'] ?? null)
             && (($fleet['managed_count'] === 0 && $metrics['fresh_accounts'] === 0
-                    && $metrics['latest_sampled_at'] === 0)
+                    && $metrics['latest_sampled_at'] === 0 && $metrics['oldest_sampled_at'] === 0)
                 || ($metrics['fresh_accounts'] > 0 && $metrics['latest_sampled_at'] > 0
+                    && $metrics['oldest_sampled_at'] > 0
+                    && $metrics['oldest_sampled_at'] <= $metrics['latest_sampled_at']
                     && $metrics['latest_sampled_at'] <= $generatedAt
-                    && $metrics['latest_sampled_at'] >= $generatedAt - self::METRIC_WINDOW_SECONDS));
+                    && $metrics['oldest_sampled_at'] >= $generatedAt - self::METRIC_WINDOW_SECONDS));
         $ratesValid = ($fleet['success'] ?? null) === true && is_array($metrics)
             && is_int($fleet['managed_count'] ?? null)
             && $fleet['managed_count'] >= 0 && $fleet['managed_count'] <= 10000
@@ -289,15 +292,16 @@ final class WhmSecurityReport
         }
 
         if ($fleetValid) {
-            $sampledAt = $metrics['latest_sampled_at'];
+            $oldestSampledAt = $metrics['oldest_sampled_at'];
+            $latestSampledAt = $metrics['latest_sampled_at'];
             self::appendMetricFinding($findings, 'memory_pressure', $metrics['high_memory_accounts'], 'warning',
-                'At least 85% of the configured memory ceiling', $sampledAt,
+                'At least 85% of the configured memory ceiling', $oldestSampledAt, $latestSampledAt,
                 'Review memory growth and eviction behavior. Ask the provider about the package ceiling before increasing the limit.');
             self::appendMetricFinding($findings, 'client_pressure', $metrics['high_client_accounts'], 'warning',
-                'At least 85% of the configured client ceiling', $sampledAt,
+                'At least 85% of the configured client ceiling', $oldestSampledAt, $latestSampledAt,
                 'Review application connection pooling. Ask the provider before increasing the client ceiling.');
             self::appendMetricFinding($findings, 'low_hit_ratio', $metrics['low_hit_ratio_accounts'], 'review',
-                'Cumulative hit ratio below 50% after at least 100 key lookups', $sampledAt,
+                'Cumulative hit ratio below 50% after at least 100 key lookups', $oldestSampledAt, $latestSampledAt,
                 'Review cache-key reuse and workload behavior; the cumulative ratio resets when Redis restarts.');
         } else {
             $findings[] = self::finding('metrics_unavailable', 'unknown', null,
@@ -750,12 +754,13 @@ final class WhmSecurityReport
 
     /** @param list<array<string,mixed>> $findings */
     private static function appendMetricFinding(array &$findings, string $category, int $count, string $severity,
-        string $evidence, int $sampledAt, string $recommendation): void
+        string $evidence, int $oldestSampledAt, int $latestSampledAt, string $recommendation): void
     {
         if ($count > 0) {
-            $sampleTime = gmdate('Y-m-d\TH:i:s\Z', $sampledAt);
+            $oldestSampleTime = gmdate('Y-m-d\TH:i:s\Z', $oldestSampledAt);
+            $latestSampleTime = gmdate('Y-m-d\TH:i:s\Z', $latestSampledAt);
             $findings[] = self::finding($category, $severity, $count, $evidence,
-                $recommendation, $sampleTime, $sampleTime, $sampleTime);
+                $recommendation, $latestSampleTime, $oldestSampleTime, $latestSampleTime);
         }
     }
 

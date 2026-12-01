@@ -253,7 +253,8 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             state_counts => { running => 0, stopped => 0, starting => 0, stopping => 0, failed => 0, unavailable => 0 },
             metrics => { fresh_accounts => 0, stale_accounts => 0, missing_accounts => 0,
                 memory_used_bytes => 0, connected_clients => 0, high_memory_accounts => 0,
-                high_client_accounts => 0, low_hit_ratio_accounts => 0, alert_accounts => 0, latest_sampled_at => 0 },
+                high_client_accounts => 0, low_hit_ratio_accounts => 0, alert_accounts => 0, latest_sampled_at => 0,
+                oldest_sampled_at => 0 },
             partial => JSON::PP::false, success => JSON::PP::true, version => 1,
         };
     }
@@ -387,6 +388,13 @@ like(Orm::Broker::Handler->handle_frame($summaryRequest, 0, undef, undef, $summa
     qr/"unverified_count":2/, 'allow root to request the bounded fleet aggregate');
 like(Orm::Broker::Handler->handle_frame($summaryRequest, 10001, undef, undef, $summaryInventory),
     qr/"error":"not_authorized"/, 'keep fleet aggregates root-only');
+unlike(Orm::Broker::Handler->handle_frame($summaryRequest, 0, undef, undef, $summaryInventory),
+    qr/"oldest_sampled_at"/, 'keep the original fleet summary response backward compatible');
+my $summaryV2Request = '{"operation":"fleet.summary.v2","version":1}' . "\n";
+like(Orm::Broker::Handler->handle_frame($summaryV2Request, 0, undef, undef, $summaryInventory),
+    qr/"oldest_sampled_at":0/, 'include the oldest timestamp in the versioned fleet summary');
+like(Orm::Broker::Handler->handle_frame($summaryV2Request, 10001, undef, undef, $summaryInventory),
+    qr/"error":"not_authorized"/, 'keep the versioned fleet aggregate root-only');
 
 my $diagnostics_request = '{"command_class":"dbsize","operation":"fleet.diagnostics","username":"acct01","version":1}' . "\n";
 is(parse_request($diagnostics_request)->{operation}, 'fleet.diagnostics', 'parse the fixed read-only diagnostics request');

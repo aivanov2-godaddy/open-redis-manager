@@ -27,6 +27,7 @@ $fleet = [
         'high_client_accounts' => 2,
         'low_hit_ratio_accounts' => 1,
         'latest_sampled_at' => $now - 60,
+        'oldest_sampled_at' => $now - 120,
         'rate_accounts' => 5,
         'rate_missing_accounts' => 0,
         'eviction_activity_accounts' => 2,
@@ -257,9 +258,16 @@ $assert($mismarkedPartialPodmanReport['partial']
 $assert(($byCategory['memory_pressure']['count'] ?? null) === 1
     && ($byCategory['client_pressure']['count'] ?? null) === 2
     && ($byCategory['low_hit_ratio']['count'] ?? null) === 1
-    && $byCategory['memory_pressure']['window_start_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 60)
+    && $byCategory['memory_pressure']['window_start_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 120)
+    && $byCategory['memory_pressure']['sampled_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 60)
     && $byCategory['memory_pressure']['window_end_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 60),
-    'report bounded memory, client, and low-hit-ratio evidence with the exact snapshot instant');
+    'report the oldest and newest sample bounds and latest sample time for mixed-age fleet metrics');
+foreach (['client_pressure', 'low_hit_ratio'] as $metricCategory) {
+    $assert($byCategory[$metricCategory]['window_start_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 120)
+        && $byCategory[$metricCategory]['window_end_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 60)
+        && $byCategory[$metricCategory]['sampled_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 60),
+        'preserve mixed-age sample bounds for ' . $metricCategory);
+}
 $assert(($byCategory['eviction_rate']['count'] ?? null) === 2
     && str_contains($byCategory['eviction_rate']['evidence'], '3600–7200 seconds')
     && str_contains($byCategory['eviction_rate']['evidence'], gmdate('Y-m-d\TH:i:s\Z', $now - 7200))
@@ -403,6 +411,7 @@ $assert($legacyReport['partial'] && $legacyCategories['eviction_rate']['count'] 
 $staleFleet = $fleet;
 $staleFleet['metrics']['fresh_accounts'] = 0;
 $staleFleet['metrics']['latest_sampled_at'] = 0;
+$staleFleet['metrics']['oldest_sampled_at'] = 0;
 $staleFleet['metrics']['high_memory_accounts'] = 0;
 $staleFleet['metrics']['high_client_accounts'] = 0;
 $staleFleet['metrics']['low_hit_ratio_accounts'] = 0;
@@ -435,7 +444,7 @@ $assert($partialMetricsReport['partial'],
 $emptyMetricsFleet = $fleet;
 $emptyMetricsFleet['managed_count'] = 0;
 foreach (['fresh_accounts', 'high_memory_accounts', 'high_client_accounts', 'low_hit_ratio_accounts',
-    'latest_sampled_at'] as $field) {
+    'latest_sampled_at', 'oldest_sampled_at'] as $field) {
     $emptyMetricsFleet['metrics'][$field] = 0;
 }
 $emptyMetricsReport = WhmSecurityReport::build($emptyMetricsFleet, $audit, $now);
@@ -447,6 +456,20 @@ $inconsistentEmptyReport = WhmSecurityReport::build($emptyMetricsFleet, $audit, 
 $inconsistentEmptyCategories = array_column($inconsistentEmptyReport['findings'], null, 'category');
 $assert(isset($inconsistentEmptyCategories['metrics_unavailable']),
     'reject a sample timestamp when the managed fleet contains no samples');
+
+$oldestExpiredFleet = $fleet;
+$oldestExpiredFleet['metrics']['oldest_sampled_at'] = $now - 901;
+$expiredReport = WhmSecurityReport::build($oldestExpiredFleet, $audit, $now);
+$expiredCategories = array_column($expiredReport['findings'], null, 'category');
+$assert($expiredReport['partial'] && isset($expiredCategories['metrics_unavailable'])
+    && !isset($expiredCategories['memory_pressure']),
+    'do not let a newer sample conceal another sample older than the evidence window');
+$missingOldestFleet = $fleet;
+unset($missingOldestFleet['metrics']['oldest_sampled_at']);
+$missingOldestReport = WhmSecurityReport::build($missingOldestFleet, $audit, $now);
+$missingOldestCategories = array_column($missingOldestReport['findings'], null, 'category');
+$assert($missingOldestReport['partial'] && isset($missingOldestCategories['metrics_unavailable']),
+    'treat a legacy broker without oldest-sample evidence as unknown');
 
 $unsupportedAuthFleet = $fleet;
 $unsupportedAuthFleet['metrics']['auth_rate_accounts'] = 0;
