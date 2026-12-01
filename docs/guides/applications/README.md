@@ -10,6 +10,7 @@ Use the Unix socket path (and port `0` where the client requires one), database,
 - [LiteSpeed Cache](litespeed-cache.md) — WordPress object-cache connection.
 - [Laravel](laravel.md) — cache, sessions, and queues.
 - [Drupal](drupal.md) — Redis module connection over the account socket.
+- [Joomla](joomla.md) — Redis cache connection and database isolation.
 - [Symfony](symfony.md) — a named application cache pool.
 - [Magento](magento.md) — cache backend configuration.
 - [PHP with phpredis](php.md) — a direct connection example.

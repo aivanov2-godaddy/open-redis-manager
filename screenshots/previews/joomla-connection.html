@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ORM connection details preview</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 Arial, sans-serif; color: #172235; background: #f3f6fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .topbar { height: 66px; padding: 0 32px; display: flex; align-items: center; gap: 14px; background: #fff; border-bottom: 1px solid #dce3ec; }
+    .brand-icon { width: 36px; height: 36px; }
+    .topbar small { color: #59677c; }
+    main { width: min(980px, calc(100% - 40px)); margin: 40px auto; }
+    .crumb { color: #59677c; font-size: 13px; margin-bottom: 22px; }
+    h1 { font-size: 29px; margin: 0 0 8px; }
+    .intro { margin: 0 0 24px; color: #59677c; }
+    .verified { color: #176b3a; font-weight: 600; margin-bottom: 22px; }
+    .card { padding: 26px 30px; border: 1px solid #dce3ec; border-radius: 12px; background: #fff; box-shadow: 0 4px 18px rgb(23 34 53 / 6%); }
+    .row { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e7ecf2; padding-bottom: 18px; margin-bottom: 18px; }
+    .state { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: #e9f7ef; color: #176b3a; font-weight: 700; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #24a15a; }
+    h2 { margin: 0 0 12px; font-size: 21px; }
+    .sub { color: #59677c; margin: 0 0 20px; }
+    dl { display: grid; grid-template-columns: 190px 1fr; gap: 12px 18px; margin: 0 0 20px; }
+    dt { color: #59677c; }
+    dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+    code { font: 14px/1.5 Consolas, monospace; }
+    .codebox { padding: 17px; border-radius: 8px; background: #f2f5f9; color: #19273b; white-space: pre-wrap; }
+    details { margin-top: 14px; }
+    summary { cursor: pointer; font-weight: 700; }
+    .copy-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+    .copy-button { padding: 7px 11px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #263b57; font-size: 13px; cursor: pointer; }
+    .copy-status { min-height: 1.5em; color: #176b3a; }
+    .notice { margin-top: 18px; padding: 14px 16px; border: 1px solid #cfe0ff; border-radius: 8px; color: #34527d; background: #f5f8ff; }
+    .footer { text-align: center; color: #7b8798; font-size: 12px; margin-top: 24px; }
+    @media(max-width: 600px) { main { width: calc(100% - 24px); margin: 24px auto; } .topbar { padding: 0 16px; } .card { padding: 20px 18px; } dl { grid-template-columns: 1fr; gap: 4px; } dd { margin-bottom: 9px; } }
+  </style>
+</head>
+<body>
+  <header class="topbar"><img class="brand-icon" src="../../assets/orm-mark.svg" alt=""><strong>Open Redis Manager</strong><span>cPanel · demo</span></header>
+  <main>
+    <div class="crumb">Software › Open Redis Manager › Overview</div>
+    <h1>Your cache instance</h1>
+    <p class="intro">Account-scoped connection settings for the applications you run.</p>
+    <p class="verified">Verified demo account: <code>demo</code></p>
+    <section class="card">
+      <div class="row"><h2>Instance status</h2><span class="state"><span class="dot"></span>Running</span></div>
+      <section aria-labelledby="connection-title">
+        <h2 id="connection-title">Connection details</h2>
+        <p class="sub">Use these values from applications running under this cPanel account. The sample shows AUTH disabled.</p>
+        <dl>
+          <dt>Endpoint</dt><dd>Private Unix socket</dd>
+          <dt>Socket path</dt><dd><code>/var/lib/orm-instances/demo/redis.sock</code></dd>
+          <dt>Default database</dt><dd>0</dd>
+          <dt>Authentication</dt><dd>Disabled · optional per-account password</dd>
+        </dl>
+        <div class="notice"><strong>Redis AUTH · Disabled</strong><p>AUTH is off by default. Enable, disable, or rotate it while the cache is running. ORM briefly restarts the service and shows a generated password once after verification. Update your application's protected settings immediately. If the password is lost, rotate it again; disabling AUTH requires applications to remove their password before reconnecting.</p><button class="copy-button" type="button" disabled>Enable AUTH and generate password</button></div>
+        <details open>
+          <summary>Joomla</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Joomla connection settings" data-target="joomla-example" data-label="Joomla">Copy settings</button></div>
+          <pre class="codebox"><code id="joomla-example">Cache handler: Redis
+Redis server host: /var/lib/orm-instances/demo/redis.sock
+Redis server port: 6379 (required by the form; ignored for a Unix socket)
+Redis database: choose a database dedicated to this Joomla cache
+Redis authentication: verify whether this instance requires a password</code></pre>
+          <p class="sub">Joomla cache cleanup can delete unrelated keys in the selected database. Use a dedicated database or instance. Connection status is not verified.</p>
+        </details>
+        <details>
+          <summary>PHP with PhpRedis</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy PHP with PhpRedis example" data-target="php-example" data-label="PHP with PhpRedis">Copy example</button></div>
+          <pre class="codebox"><code id="php-example">$redis = new Redis();
+$redis-&gt;connect('/var/lib/orm-instances/demo/redis.sock');
+$redis-&gt;select(0);</code></pre>
+        </details>
+        <details>
+          <summary>WordPress and WooCommerce · Redis Object Cache</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy WordPress and WooCommerce example" data-target="wordpress-example" data-label="WordPress and WooCommerce">Copy settings</button></div>
+          <pre class="codebox"><code id="wordpress-example">define( 'WP_REDIS_SCHEME', 'unix' );
+define( 'WP_REDIS_PATH', '/var/lib/orm-instances/demo/redis.sock' );
+define( 'WP_REDIS_DATABASE', 0 );
+define( 'WP_REDIS_PREFIX', 'replace_with_site_prefix:' );</code></pre>
+          <p class="sub">WooCommerce uses the WordPress object cache. Verify checkout, cart, and invalidation behavior before enabling broadly.</p>
+        </details>
+        <details>
+          <summary>LiteSpeed Cache for WordPress</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy LiteSpeed Cache settings" data-target="litespeed-example" data-label="LiteSpeed Cache">Copy settings</button></div>
+          <pre class="codebox"><code id="litespeed-example">Method: Redis
+Host: /var/lib/orm-instances/demo/redis.sock
+Port: 0
+Redis Database ID: 0
+Password: leave blank while AUTH is disabled</code></pre>
+          <p class="sub">Confirm the selected LiteSpeed Cache and PHP versions support Redis over a Unix socket.</p>
+        </details>
+        <details>
+          <summary>Laravel</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Laravel environment settings" data-target="laravel-example" data-label="Laravel">Copy settings</button></div>
+          <pre class="codebox"><code id="laravel-example">REDIS_CLIENT=phpredis
+REDIS_HOST="/var/lib/orm-instances/demo/redis.sock"
+REDIS_PORT=0
+REDIS_DB=0</code></pre>
+          <p class="sub">Enable cache, session, queue, or rate-limit use separately in your application.</p>
+        </details>
+        <details>
+          <summary>Symfony application cache</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Symfony cache settings" data-target="symfony-example" data-label="Symfony cache">Copy settings</button></div>
+          <pre class="codebox"><code id="symfony-example"># Application environment
+ORM_REDIS_SOCKET_BASE64=L3Zhci9saWIvb3JtLWluc3RhbmNlcy9kZW1vL3JlZGlzLnNvY2s=
+
+# config/packages/cache.yaml
+framework:
+    cache:
+        pools:
+            cache.orm:
+                adapter: cache.adapter.redis
+                provider: app.orm_redis_provider
+
+services:
+    app.orm_redis_provider:
+        class: Redis
+        factory: ['App\Cache\OrmRedisFactory', 'create']
+        arguments:
+            - '%env(base64:ORM_REDIS_SOCKET_BASE64)%'</code></pre>
+          <p>Save this factory as <code>src/Cache/OrmRedisFactory.php</code> in your Symfony application:</p>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Symfony Redis factory" data-target="symfony-factory" data-label="Symfony Redis factory">Copy factory</button></div>
+          <pre class="codebox"><code id="symfony-factory">&lt;?php
+namespace App\Cache;
+
+final class OrmRedisFactory
+{
+    public static function create(string $socket, #[\SensitiveParameter] ?string $password = null): \Redis
+    {
+        if ($socket === '' || $socket[0] !== '/' || str_contains($socket, "\0")
+            || ($password !== null &amp;&amp; ($password === '' || strlen($password) &gt; 512))) {
+            throw new \RuntimeException('Redis cache connection failed.');
+        }
+        $redis = new \Redis();
+        try {
+            if ($redis-&gt;connect($socket, 0, 2.0, null, 0, 2.0) !== true
+                || ($password !== null &amp;&amp; $redis-&gt;auth($password) !== true)) {
+                throw new \RuntimeException('Redis cache connection failed.');
+            }
+            $pong = $redis-&gt;ping();
+            if ($pong !== true &amp;&amp; $pong !== '+PONG' &amp;&amp; $pong !== 'PONG') {
+                throw new \RuntimeException('Redis cache connection failed.');
+            }
+            return $redis;
+        } catch (\Throwable) {
+            try { $redis-&gt;close(); } catch (\Throwable) {}
+            throw new \RuntimeException('Redis cache connection failed.');
+        }
+    }
+}</code></pre>
+          <p class="sub">This creates a named cache pool and requires PHP 8.2 or newer and PhpRedis in the site's PHP runtime. Configure any AUTH password separately in your protected environment.</p>
+        </details>
+        <details>
+          <summary>Magento / Adobe Commerce</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Magento connection values" data-target="magento-example" data-label="Magento / Adobe Commerce">Copy values</button></div>
+          <pre class="codebox"><code id="magento-example">server=/var/lib/orm-instances/demo/redis.sock
+port=0
+default_cache_database=0
+page_cache_database=1 (if enabled)
+session_database=2 (if enabled)</code></pre>
+          <p class="sub">Select the release-specific Redis or Valkey command family. Cloud deployments require their deployment configuration workflow.</p>
+        </details>
+        <details>
+          <summary>Node.js with node-redis</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Node.js with node-redis example" data-target="node-example" data-label="Node.js with node-redis">Copy example</button></div>
+          <pre class="codebox"><code id="node-example">import { createClient } from 'redis';
+const client = createClient({ socket: { path: "/var/lib/orm-instances/demo/redis.sock" } });
+await client.connect();</code></pre>
+        </details>
+        <details>
+          <summary>Python with redis-py</summary>
+          <div class="copy-actions"><button class="copy-button" type="button" aria-label="Copy Python with redis-py example" data-target="python-example" data-label="Python with redis-py">Copy example</button></div>
+          <pre class="codebox"><code id="python-example">import redis
+
+client = redis.Redis(unix_socket_path='/var/lib/orm-instances/demo/redis.sock', db=0)
+client.ping()</code></pre>
+        </details>
+        <p id="copy-status" class="copy-status" role="status" aria-live="polite"></p>
+        <p class="notice">Only processes running as this cPanel account can access the socket. TCP is disabled. AUTH does not replace account isolation; same-account applications can access the instance configuration. Helpers only copy settings and never edit application files. Confirm PHP socket visibility if CageFS or containers are enabled.</p>
+      </section>
+    </section>
+    <p class="footer">Preview screenshot uses synthetic demo data; no cPanel or Redis service is connected.</p>
+  </main>
+  <script>
+    (() => {
+      const status = document.getElementById('copy-status');
+      document.querySelectorAll('.copy-button').forEach(button => {
+        button.addEventListener('click', async () => {
+          try {
+            if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+            await navigator.clipboard.writeText(document.getElementById(button.dataset.target).innerText);
+            status.textContent = `${button.dataset.label} copied.`;
+          } catch {
+            status.textContent = 'Clipboard access is unavailable. Select and copy the example manually.';
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -48,6 +48,11 @@ $assert(str_contains($details['litespeed_example'], 'Host: /var/lib/orm-instance
     && str_contains($details['litespeed_example'], 'Port: 0')
     && str_contains($details['litespeed_example'], 'Password: leave blank'),
     'LiteSpeed helper uses its documented Unix socket settings without a password');
+$assert(str_contains($details['joomla_example'], 'Redis server host: /var/lib/orm-instances/demo/redis.sock')
+    && str_contains($details['joomla_example'], 'Redis server port: 6379')
+    && str_contains($details['joomla_example'], 'database dedicated')
+    && str_contains($details['joomla_example'], 'verify whether this instance requires a password'),
+    'Joomla helper provides the socket and a valid form port without exposing credentials');
 $assert(str_contains($details['laravel_example'], 'REDIS_HOST="/var/lib/orm-instances/demo/redis.sock"')
     && str_contains($details['laravel_example'], 'REDIS_PORT=0')
     && !str_contains($details['laravel_example'], 'REDIS_PASSWORD'),
@@ -80,6 +85,9 @@ $assert(str_contains($authDetails['wordpress_example'], 'WP_REDIS_PASSWORD')
     && str_contains($authDetails['laravel_example'], 'REDIS_PASSWORD=${ORM_REDIS_PASSWORD}')
     && str_contains($authDetails['magento_values'], 'password=<paste the rotated ORM password>'),
     'include password guidance for WordPress, LiteSpeed, Laravel, and Magento');
+$assert(str_contains($authDetails['joomla_example'], 'supply the instance password')
+    && !str_contains($authDetails['joomla_example'], 'actual-secret-canary'),
+    'Joomla AUTH guidance does not embed credentials');
 $assert(str_contains($authDetails['symfony_example'], "- '%env(ORM_REDIS_PASSWORD)%'")
     && str_contains($authDetails['symfony_example'], "factory: ['App\\Cache\\OrmRedisFactory', 'create']"),
     'Symfony helper supplies AUTH separately from the socket');
@@ -115,6 +123,10 @@ $assert(str_contains($authDetails['symfony_factory'], 'connect($socket, 0, 2.0, 
 $assert(!str_contains(implode("\n", $authDetails), 'actual-secret-canary'),
     'never put a credential value into generated helper text');
 $podmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock');
+$assert(is_array($podmanDetails)
+    && str_contains($podmanDetails['joomla_example'], 'Redis server host: /home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')
+    && str_contains($podmanDetails['joomla_example'], 'verify whether this instance requires a password'),
+    'Joomla Podman guidance does not assume container authentication is disabled');
 $assert(is_array($podmanDetails)
     && $podmanDetails['socket_path'] === '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock'
     && str_contains($podmanDetails['php_example'], "->connect('/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')"),
@@ -154,13 +166,13 @@ $assert(ConnectionDetails::forSocket('demo', '/mnt/disk..v1' . $podSuffix) !== n
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
 $assert(is_string($page), 'read the installed cPanel page template');
-$renderDrupalSection = static function (string $template, string $variable, array $value): string {
-    $startMarker = "<?php if (is_string(\$" . $variable . "['drupal_example'] ?? null)): ?>";
+$renderHelperSection = static function (string $template, string $variable, string $field, array $value): string {
+    $startMarker = "<?php if (is_string(\$" . $variable . "['" . $field . "'] ?? null)): ?>";
     $endMarker = '<?php endif; ?>';
     $start = strpos($template, $startMarker);
     $end = $start === false ? false : strpos($template, $endMarker, $start);
     if ($start === false || $end === false) {
-        throw new RuntimeException('Drupal section guard is missing.');
+        throw new RuntimeException('Helper section guard is missing.');
     }
     $fragment = substr($template, $start, $end + strlen($endMarker) - $start);
     $$variable = $value;
@@ -173,20 +185,25 @@ $renderDrupalSection = static function (string $template, string $variable, arra
     }
 };
 foreach (['connectionDetails', 'podmanDetails'] as $detailsVariable) {
-    $assert(trim($renderDrupalSection($page, $detailsVariable, [])) === '',
-        'hide the Drupal section when an older helper omits the field: ' . $detailsVariable);
-    $assert(trim($renderDrupalSection($page, $detailsVariable, ['drupal_example' => 42])) === '',
-        'hide the Drupal section when the field is not a string: ' . $detailsVariable);
-    $rendered = $renderDrupalSection($page, $detailsVariable, ['drupal_example' => '<fixture>']);
-    $assert(str_contains($rendered, '&lt;fixture&gt;') && !str_contains($rendered, '<fixture>'),
-        'render and escape a current Drupal helper: ' . $detailsVariable);
+    foreach (['drupal_example', 'joomla_example'] as $field) {
+        $assert(trim($renderHelperSection($page, $detailsVariable, $field, [])) === '',
+            'hide the section when an older helper omits the field: ' . $detailsVariable . ' ' . $field);
+        $assert(trim($renderHelperSection($page, $detailsVariable, $field, [$field => 42])) === '',
+            'hide the section when the field is not a string: ' . $detailsVariable . ' ' . $field);
+        $rendered = $renderHelperSection($page, $detailsVariable, $field, [$field => '<fixture>']);
+        $assert(str_contains($rendered, '&lt;fixture&gt;') && !str_contains($rendered, '<fixture>'),
+            'render and escape a current helper: ' . $detailsVariable . ' ' . $field);
+    }
 }
+$assert(substr_count($page, 'Joomla cache cleanup can delete unrelated keys') === 2,
+    'both Joomla helpers warn about database-wide cache cleanup');
 foreach ([
     'orm-example-php' => 'Copy PHP with PhpRedis example',
     'orm-example-wordpress' => 'Copy WordPress and WooCommerce example',
     'orm-example-litespeed' => 'Copy LiteSpeed Cache settings',
     'orm-example-laravel' => 'Copy Laravel environment settings',
     'orm-example-drupal' => 'Copy Drupal connection settings',
+    'orm-example-joomla' => 'Copy Joomla connection settings',
     'orm-example-symfony' => 'Copy Symfony cache settings',
     'orm-example-symfony-factory' => 'Copy Symfony Redis factory',
     'orm-example-magento' => 'Copy Magento connection values',

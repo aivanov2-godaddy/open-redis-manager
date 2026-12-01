@@ -674,6 +674,13 @@ try {
                         <p class="orm-note">Configure the Drupal Redis module and any container password separately. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/drupal.md">Drupal guide</a>. Connection status is not verified.</p>
                       </details>
                       <?php endif; ?>
+                      <?php if (is_string($podmanDetails['joomla_example'] ?? null)): ?>
+                      <details>
+                        <summary>Joomla</summary>
+                        <pre><code><?= htmlspecialchars($podmanDetails['joomla_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                        <p class="orm-note">Joomla cache cleanup can delete unrelated keys in the selected database. Use a dedicated database or instance. Review container authentication in the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/joomla.md">Joomla guide</a>. Connection status is not verified.</p>
+                      </details>
+                      <?php endif; ?>
                       <details>
                         <summary>Symfony application cache</summary>
                         <pre><code><?= htmlspecialchars($podmanDetails['symfony_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
@@ -938,6 +945,14 @@ try {
                     <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Drupal connection settings" data-copy-target="orm-example-drupal" data-copy-label="Drupal">Copy settings</button></div>
                     <pre><code id="orm-example-drupal"><?= htmlspecialchars($connectionDetails['drupal_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                     <p class="orm-note">Configure the Drupal Redis module separately. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/drupal.md">Drupal guide</a>. Connection status is not verified.</p>
+                  </details>
+                  <?php endif; ?>
+                  <?php if (is_string($connectionDetails['joomla_example'] ?? null)): ?>
+                  <details>
+                    <summary>Joomla</summary>
+                    <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Joomla connection settings" data-copy-target="orm-example-joomla" data-copy-label="Joomla">Copy settings</button></div>
+                    <pre><code id="orm-example-joomla"><?= htmlspecialchars($connectionDetails['joomla_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                    <p class="orm-note">Joomla cache cleanup can delete unrelated keys in the selected database. Use a dedicated database or instance. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/joomla.md">Joomla guide</a>. Connection status is not verified.</p>
                   </details>
                   <?php endif; ?>
                   <details>
