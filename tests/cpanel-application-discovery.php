@@ -67,6 +67,12 @@ try {
     $found = ApplicationDiscovery::scan($home, [$docroot]);
     $assert($found === ['available' => true, 'applications' => ['WordPress'], 'roots_inspected' => 1, 'truncated' => false], 'Detect WordPress from fixed markers only.');
     $assert(!str_contains(json_encode($found, JSON_THROW_ON_ERROR), 'secret-fixture'), 'Never return application configuration contents.');
+    foreach (['', 'relative-home', "/tmp/bad\0home", '/' . str_repeat('a', 4096)] as $invalidHome) {
+        $assert(!ApplicationDiscovery::scan($invalidHome, [])['available'], 'Reject invalid home input before filesystem lookup.');
+    }
+    if (DIRECTORY_SEPARATOR === '/') {
+        $assert(!ApplicationDiscovery::scan('C:/relative-on-unix', [])['available'], 'Reject a drive-letter path on Unix.');
+    }
 
     $traversal = ApplicationDiscovery::scan($home, [$home . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'outside']);
     $assert($traversal['applications'] === [], 'Reject a document root containing parent traversal.');
@@ -109,21 +115,33 @@ try {
         $currentUser = @posix_getpwuid(posix_geteuid());
         $username = is_array($currentUser) ? ($currentUser['name'] ?? null) : null;
         if (is_string($username) && preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) === 1) {
-            $fakeApi = new class($home, $apiRoot) {
-                public function __construct(private string $home, private string $docroot) {}
+            $fakeApi = new class($apiRoot) {
+                public function __construct(private string $docroot) {}
                 public function uapi(string $module, string $function, array $parameters): array
                 {
-                    if ($module === 'Variables' && $function === 'get_user_information' && $parameters === ['name' => 'homedir']) {
-                        return ['cpanelresult' => ['result' => ['status' => 1, 'data' => ['homedir' => $this->home]]]];
-                    }
                     if ($module === 'DomainInfo' && $function === 'domains_data' && $parameters === ['format' => 'hash']) {
                         return ['cpanelresult' => ['result' => ['status' => 1, 'data' => ['addon_domains' => [['documentroot' => $this->docroot]]]]]];
                     }
                     throw new RuntimeException('Unexpected LiveAPI call.');
                 }
             };
-            $apiResult = ApplicationDiscovery::fromLiveApi($fakeApi, $username);
-            $assert($apiResult['available'] && in_array('WordPress', $apiResult['applications'], true), 'Use only the authenticated LiveAPI home and domain roots.');
+            $identity = static fn (int $uid): array => ['uid' => $uid, 'name' => $username, 'dir' => $home];
+            $apiResult = ApplicationDiscovery::fromLiveApi($fakeApi, $username, $identity);
+            $assert($apiResult['available'] && in_array('WordPress', $apiResult['applications'], true), 'Use the executing account home and authenticated LiveAPI domain roots.');
+            $assert(!ApplicationDiscovery::fromLiveApi($fakeApi, $username,
+                static fn (int $uid): array => ['uid' => $uid + 1, 'name' => $username, 'dir' => $home])['available'],
+                'Reject a passwd record with a different UID.');
+            $assert(!ApplicationDiscovery::fromLiveApi($fakeApi, $username,
+                static fn (int $uid): array => ['uid' => $uid, 'name' => 'other', 'dir' => $home])['available'],
+                'Reject a passwd record with a different account name.');
+            $assert(!ApplicationDiscovery::fromLiveApi($fakeApi, $username,
+                static fn (int $uid): array => ['uid' => $uid, 'name' => $username])['available'],
+                'Reject a passwd record without a home directory.');
+            foreach (['', 'relative-home', '/', "/tmp/bad\0home", '/' . str_repeat('a', 4096)] as $invalidHome) {
+                $assert(!ApplicationDiscovery::fromLiveApi($fakeApi, $username,
+                    static fn (int $uid): array => ['uid' => $uid, 'name' => $username, 'dir' => $invalidHome])['available'],
+                    'Reject an empty, relative, root, control-character, or oversized account home.');
+            }
 
             $failedApi = new class {
                 public function uapi(string $module, string $function, array $parameters): array
@@ -131,7 +149,7 @@ try {
                     return ['cpanelresult' => ['result' => ['status' => 0, 'data' => []]]];
                 }
             };
-            $assert(!ApplicationDiscovery::fromLiveApi($failedApi, $username)['available'], 'Fail closed when cPanel domain metadata is unavailable.');
+            $assert(!ApplicationDiscovery::fromLiveApi($failedApi, $username, $identity)['available'], 'Fail closed when cPanel domain metadata is unavailable.');
         }
     }
 } finally {
