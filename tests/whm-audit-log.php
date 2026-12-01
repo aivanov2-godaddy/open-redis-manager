@@ -155,6 +155,25 @@ $removalAudit = $removalAuditReader->read($now - 60, $now, ['action' => 'account
 $assert($removalAudit['record_count'] === 1 && $removalAudit['records'][0]['action'] === 'account.remove.cleanup'
     && $removalAudit['records'][0]['account'] === 'acct02',
     'Recognize and filter account-removal cleanup audit events without exporting raw hook data.');
+$hookJournal = static fn (string $message, int $timestamp, string $uid): string => json_encode([
+    'SYSLOG_IDENTIFIER' => 'orm-whm', 'MESSAGE' => $message, '_UID' => $uid,
+    '__REALTIME_TIMESTAMP' => (string) ($timestamp * 1000000),
+], JSON_THROW_ON_ERROR);
+$hookDeliveryReader = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => 'ok',
+    'lines' => $identifier === 'orm-whm' ? [
+        $hookJournal('account_hook actor_uid=0 account=global action=account.remove.cleanup result=unknown state=delivery_unconfirmed', $now - 1, '0'),
+        $hookJournal('account_hook actor_uid=0 account=global action=auto_provision result=unknown state=delivery_unconfirmed', $now - 2, '0'),
+        $hookJournal('account_hook actor_uid=0 account=global action=account.remove.cleanup result=success state=delivery_unconfirmed', $now - 3, '0'),
+        $hookJournal('account_hook actor_uid=0 account=../root action=auto_provision result=unknown state=delivery_unconfirmed', $now - 4, '0'),
+        $hookJournal('account_hook actor_uid=0 account=global action=auto_provision result=unknown state=delivery_unconfirmed', $now - 5, '1000'),
+    ] : [],
+]);
+$hookDeliveryAudit = $hookDeliveryReader->read($now - 60, $now, ['account' => 'global']);
+$assert($hookDeliveryAudit['record_count'] === 2 && $hookDeliveryAudit['records'][0]['result'] === 'unknown'
+    && $hookDeliveryAudit['records'][0]['state'] === 'delivery_unconfirmed'
+    && $hookDeliveryAudit['sources'][1]['unrecognized_rows'] === 3,
+    'Report only fixed root hook-delivery events and reject malformed, spoofed, or falsely successful rows.');
 $ownershipRecoveryReader = new WhmAuditLog(static fn (): array => [
     'status' => 'ok',
     'lines' => [$journal('orm-broker', 'fleet_operation actor_uid=0 account=acct02 action=recovery.ownership_fix result=success state=stopped', $now - 1)],
@@ -213,6 +232,17 @@ $assert(is_string($safeJson) && !str_contains($safeJson, 'raw_message') && !str_
 $assert(WhmAuditLog::toJson(['success' => false]) === null, 'Refuse exporting failed query results.');
 
 $capturedUpdateEvents = [];
+$capturedHookEvents = [];
+$captureHookEvent = static function (string $identifier, string $message) use (&$capturedHookEvents): bool {
+    $capturedHookEvents[] = [$identifier, $message];
+    return true;
+};
+$assert(WhmAuditEventWriter::accountHookDeliveryUnconfirmed('auto_provision', $captureHookEvent)
+    && WhmAuditEventWriter::accountHookDeliveryUnconfirmed('account.remove.cleanup', $captureHookEvent)
+    && !WhmAuditEventWriter::accountHookDeliveryUnconfirmed('unknown', $captureHookEvent)
+    && count($capturedHookEvents) === 2
+    && $capturedHookEvents[0] === ['orm-whm', 'account_hook actor_uid=0 account=global action=auto_provision result=unknown state=delivery_unconfirmed'],
+    'Write only validated fixed hook delivery events.');
 $captureUpdateEvent = static function (string $identifier, string $message) use (&$capturedUpdateEvents): bool {
     $capturedUpdateEvents[] = [$identifier, $message];
     return true;

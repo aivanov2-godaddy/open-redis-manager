@@ -502,6 +502,7 @@ final class WhmAuditLog
         }
         if (!is_array($row) || ($row['SYSLOG_IDENTIFIER'] ?? null) !== $identifier
             || !is_string($row['MESSAGE'] ?? null)
+            || (str_starts_with($row['MESSAGE'], 'account_hook ') && ($row['_UID'] ?? null) !== '0')
             || !is_string($row['__REALTIME_TIMESTAMP'] ?? null)
             || preg_match('/\A[0-9]{1,20}\z/', $row['__REALTIME_TIMESTAMP']) !== 1) {
             return null;
@@ -533,6 +534,7 @@ final class WhmAuditLog
             ];
         } else {
             $patterns = [
+                '/\Aaccount_hook actor_uid=0 account=global action=(?<action>auto_provision|account\.remove\.cleanup) result=(?<result>unknown) state=(?<state>delivery_unconfirmed)\z/',
                 '/\Aprovider_policy actor_uid=0 account=global action=(?<action>provider\.(?:default|package\.save|package\.remove|reseller\.save|reseller\.remove|branding\.save)) result=(?<result>success) state=(?<state>updated)\z/',
                 '/\Abackend_policy actor_uid=0 account=global action=(?<action>backend\.select) result=(?<result>success|failure) state=(?<state>redis|valkey|unavailable)\z/',
                 '/\Aprovider_events actor_uid=0 account=global action=(?<action>provider\.events\.configure) result=(?<result>success|failure) state=(?<state>(?:enabled|disabled)(?:,key_rotated)?|rejected)\z/',

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountRemoveHook.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
 
 const ORM_REMOVE_HOOK_MAX_EVENT_BYTES = 16384;
 const ORM_REMOVE_HOOK_MAX_FRAME_BYTES = 4096;
@@ -79,15 +80,18 @@ function ormSendRemovalRequest(string $frame): bool
 }
 
 // Account deletion is already committed at this post stage. Never make cleanup
-// failure a reason to interrupt cPanel's removal flow; the broker audits it.
+// failure a reason to interrupt cPanel's removal flow.
 try {
     $event = ormReadRemovalHookEvent();
     $request = $event === null ? null : \Orm\Cpanel\AccountRemoveHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountRemoveHook::brokerFrame($request);
-    if ($frame !== null) {
-        ormSendRemovalRequest($frame);
+    if ($frame !== null && !ormSendRemovalRequest($frame)) {
+        if (!\Orm\Security\WhmAuditEventWriter::accountHookDeliveryUnconfirmed('account.remove.cleanup')) {
+            fwrite(STDERR, "ORM account-removal hook delivery and audit are unconfirmed.\n");
+        }
     }
 } catch (Throwable) {
-    // cPanel account removal is not reversible here; cleanup remains best-effort.
+    // Account removal has already committed; the hook cannot roll it back.
+    fwrite(STDERR, "ORM account-removal hook could not complete.\n");
 }
 exit(0);

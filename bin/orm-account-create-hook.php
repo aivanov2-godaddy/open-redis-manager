@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountCreateHook.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
 
 const ORM_HOOK_MAX_EVENT_BYTES = 16384;
 const ORM_HOOK_MAX_FRAME_BYTES = 4096;
@@ -84,10 +85,13 @@ try {
     $event = ormReadHookEvent();
     $request = $event === null ? null : \Orm\Cpanel\AccountCreateHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountCreateHook::brokerFrame($request);
-    if ($frame !== null) {
-        ormSendAutoProvision($frame);
+    if ($frame !== null && !ormSendAutoProvision($frame)) {
+        if (!\Orm\Security\WhmAuditEventWriter::accountHookDeliveryUnconfirmed('auto_provision')) {
+            fwrite(STDERR, "ORM account-create hook delivery and audit are unconfirmed.\n");
+        }
     }
 } catch (Throwable) {
-    // The broker owns the auditable result. A post-create hook is best-effort.
+    // Account creation has already committed; the hook cannot roll it back.
+    fwrite(STDERR, "ORM account-create hook could not complete.\n");
 }
 exit(0);
