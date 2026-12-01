@@ -22,7 +22,7 @@ checks = {
         "if ($checkSourceMatch || $confirmReportWrite || $confirmPolicyRoundtrip)" in script
         and "ORM_EXPECTED_SOURCE_ROOT" in script
         and "packaging/release-install-map.txt" in script
-        and "src/Orm/Broker/*.pm" in script
+        and "ormReportBrokerSourceMap($sourceRoot)" in script
         and "hash_file('sha256', $path)" in script
         and "hash_equals($sourceHash, $installedHash)" in script
         and "Live WHM mutation smoke requires exact installed/source matches" in script
@@ -81,7 +81,7 @@ checks = {
         for source in broker_sources
     ),
     "Podman counter smoke source-checks before creating temporary state": (
-        "'/root/whm-live-security-report-form.php', '--check-source-match'" in counter_window
+        "[PHP_BINARY, $formHarness, '--check-source-match']" in counter_window
         and counter_window.index("'--check-source-match'") < counter_window.index("$accountRoot = sys_get_temp_dir()")
         and counter_window.index("'--check-source-match'") < counter_window.index("mkdir(ORM_SAMPLER_STATE")
         and "The installed report path does not match the reviewed ORM source checkout." in counter_window

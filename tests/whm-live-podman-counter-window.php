@@ -39,7 +39,15 @@ if (!is_string($account) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $account) !=
     exit(2);
 }
 
-$sourceCheck = proc_open([PHP_BINARY, '/root/whm-live-security-report-form.php', '--check-source-match'],
+$configuredSourceRoot = getenv('ORM_EXPECTED_SOURCE_ROOT');
+$sourceRoot = realpath(is_string($configuredSourceRoot) && $configuredSourceRoot !== ''
+    ? $configuredSourceRoot : dirname(__DIR__));
+$formHarness = is_string($sourceRoot) ? $sourceRoot . '/tests/whm-live-security-report-form.php' : '';
+if (!is_file($formHarness)) {
+    fwrite(STDERR, "The reviewed ORM source checkout and report harness are required.\n");
+    exit(2);
+}
+$sourceCheck = proc_open([PHP_BINARY, $formHarness, '--check-source-match'],
     [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $sourceCheckPipes);
 if (!is_resource($sourceCheck)) {
     fwrite(STDERR, "The installed report source-match preflight could not start.\n");
@@ -244,7 +252,7 @@ try {
 
     usleep(1_100_000);
     if (!$runEvidenceCheck(
-        ['/root/whm-live-security-report-form.php', '--confirm-report-write'],
+        [$formHarness, '--confirm-report-write'],
         'Live WHM Podman report form passed:'
     )) {
         throw new RuntimeException('The authenticated WHM report-form evidence check failed');

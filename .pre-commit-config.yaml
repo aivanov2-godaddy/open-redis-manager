@@ -185,3 +185,9 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: whm-live-report-source-map-checks
+        name: WHM report broker source map fixtures
+        entry: python tests/whm-live-report-source-map-checks.py
+        language: system
+        pass_filenames: false
+        always_run: true
