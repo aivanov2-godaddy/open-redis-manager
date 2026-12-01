@@ -432,6 +432,21 @@ $partialMetricsFleet['metrics']['fresh_accounts'] = 4;
 $partialMetricsReport = WhmSecurityReport::build($partialMetricsFleet, $audit, $now);
 $assert($partialMetricsReport['partial'],
     'mark missing fresh fleet metrics partial even when the source incorrectly claims complete coverage');
+$emptyMetricsFleet = $fleet;
+$emptyMetricsFleet['managed_count'] = 0;
+foreach (['fresh_accounts', 'high_memory_accounts', 'high_client_accounts', 'low_hit_ratio_accounts',
+    'latest_sampled_at'] as $field) {
+    $emptyMetricsFleet['metrics'][$field] = 0;
+}
+$emptyMetricsReport = WhmSecurityReport::build($emptyMetricsFleet, $audit, $now);
+$emptyMetricsCategories = array_column($emptyMetricsReport['findings'], null, 'category');
+$assert(!isset($emptyMetricsCategories['metrics_unavailable']),
+    'accept a verified empty managed fleet with no fabricated sample timestamp');
+$emptyMetricsFleet['metrics']['latest_sampled_at'] = $now;
+$inconsistentEmptyReport = WhmSecurityReport::build($emptyMetricsFleet, $audit, $now);
+$inconsistentEmptyCategories = array_column($inconsistentEmptyReport['findings'], null, 'category');
+$assert(isset($inconsistentEmptyCategories['metrics_unavailable']),
+    'reject a sample timestamp when the managed fleet contains no samples');
 
 $unsupportedAuthFleet = $fleet;
 $unsupportedAuthFleet['metrics']['auth_rate_accounts'] = 0;

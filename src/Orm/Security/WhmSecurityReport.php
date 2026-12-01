@@ -106,9 +106,12 @@ final class WhmSecurityReport
             && $metrics['high_client_accounts'] <= $metrics['fresh_accounts']
             && is_int($metrics['low_hit_ratio_accounts'] ?? null) && $metrics['low_hit_ratio_accounts'] >= 0
             && $metrics['low_hit_ratio_accounts'] <= $metrics['fresh_accounts']
-            && is_int($metrics['latest_sampled_at'] ?? null) && $metrics['latest_sampled_at'] > 0
-            && $metrics['fresh_accounts'] > 0 && $metrics['latest_sampled_at'] <= $generatedAt
-            && $metrics['latest_sampled_at'] >= $generatedAt - self::METRIC_WINDOW_SECONDS;
+            && is_int($metrics['latest_sampled_at'] ?? null)
+            && (($fleet['managed_count'] === 0 && $metrics['fresh_accounts'] === 0
+                    && $metrics['latest_sampled_at'] === 0)
+                || ($metrics['fresh_accounts'] > 0 && $metrics['latest_sampled_at'] > 0
+                    && $metrics['latest_sampled_at'] <= $generatedAt
+                    && $metrics['latest_sampled_at'] >= $generatedAt - self::METRIC_WINDOW_SECONDS));
         $ratesValid = ($fleet['success'] ?? null) === true && is_array($metrics)
             && is_int($fleet['managed_count'] ?? null)
             && $fleet['managed_count'] >= 0 && $fleet['managed_count'] <= 10000
