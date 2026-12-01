@@ -1199,6 +1199,47 @@ orm_active_instance_units_exist() {
     return 1
 }
 
+# 0 means no observed ORM jobs or transitional ORM units, 1 means busy,
+# and 2 means systemd output could not be verified. This is not a quiesce lock.
+orm_maintenance_systemd_idle() {
+    local status=0
+    "$ORM_PERL" -e '
+        use strict; use warnings;
+        my $systemctl = shift;
+        local %ENV = (LC_ALL => "C", LANG => "C", SYSTEMD_COLORS => "0", PATH => "/usr/sbin:/usr/bin:/sbin:/bin");
+        my @queries = (
+            [qw(list-jobs --no-legend --no-pager --plain)],
+            [qw(list-units --all --state=activating,deactivating,reloading --type=service,timer --no-legend --no-pager --plain), "orm-*"]
+        );
+        for my $index (0 .. $#queries) {
+            open my $fh, "-|", "/usr/bin/timeout", "--signal=KILL", "5s", $systemctl, @{$queries[$index]} or exit 2;
+            my $output = "";
+            while (1) {
+                my $n = read($fh, my $chunk, 4096);
+                if (!defined($n)) { close $fh; exit 2 }
+                last if $n == 0;
+                $output .= $chunk;
+                if (length($output) > 65536) { close $fh; exit 2 }
+            }
+            close $fh or exit 2;
+            my $busy = 0;
+            for my $line (split /\n/, $output, -1) {
+                next if $line =~ /\A[ \t]*\z/;
+                if ($index == 0) {
+                    $line =~ /\A[ \t]*[0-9]+[ \t]+([!-~]+)[ \t]+[A-Za-z0-9_-]+[ \t]+(?:running|waiting)[ \t]*\z/ or exit 2;
+                    $busy = 1 if index($1, "orm-") == 0;
+                } else {
+                    $line =~ /\A[ \t]*orm-[!-~]+[ \t]+[A-Za-z0-9_-]+[ \t]+(?:activating|deactivating|reloading)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/ or exit 2;
+                    $busy = 1;
+                }
+            }
+            exit 1 if $busy;
+        }
+        exit 0;
+    ' "$ORM_SYSTEMCTL" 2>/dev/null || status=$?
+    case "$status" in 0|1) return "$status" ;; *) return 2 ;; esac
+}
+
 orm_instances_exist() {
     local path entries owner mode
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
