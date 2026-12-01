@@ -100,6 +100,15 @@ sub auto_provision_enabled {
         && $rule->{auto_provision} ? 1 : 0;
 }
 
+sub cache_install_decision {
+    my ($self, $account) = @_;
+    my $effective = $self->effective_for($account);
+    return undef if ref($effective) ne 'HASH';
+    my @violations;
+    push @violations, 'package_disabled' if !$effective->{enabled};
+    return $self->_decision($effective, \@violations, $account, 'instance.podman.install');
+}
+
 sub reseller_rules {
     my ($self) = @_;
     my $policy = $self->_read_policy();

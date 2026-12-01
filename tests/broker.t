@@ -21,7 +21,7 @@ use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
 my $request = '{"operation":"identity","version":1}' . "\n";
 is(parse_request($request)->{operation}, 'identity', 'accept the one canonical identity request');
-for my $operation (qw(instance.status instance.auth.status instance.auth.rotate instance.auth.disable instance.provision instance.start instance.stop instance.restart provider.exposure provider.branding provider.resellers)) {
+for my $operation (qw(instance.status instance.auth.status instance.auth.rotate instance.auth.disable instance.provision instance.start instance.stop instance.restart provider.cache.install.allowed provider.exposure provider.branding provider.resellers)) {
     my $frame = '{"operation":"' . $operation . '","version":1}' . "\n";
 is(parse_request($frame)->{operation}, $operation, "accept fixed operation $operation");
 }
@@ -55,6 +55,10 @@ ok(!parse_request('{"operation":"fleet.account_removed","username":"../root","ve
 is(Orm::Broker::Server::_rate_bucket_for({
     operation => 'fleet.account_removed', username => 'ormgone',
 }, 60), 'fleet.account_removed:ormgone', 'rate-limit account cleanup independently per username');
+is(parse_request('{"operation":"provider.cache.install.allowed","version":1}' . "\n")->{operation},
+    'provider.cache.install.allowed', 'accept an account-scoped provider cache policy query');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'provider.cache.install.allowed' }, 1),
+    'provider.cache.install.allowed', 'rate-limit provider cache policy checks independently');
 is(parse_request('{"operation":"provider.events.status","version":1}' . "\n")->{operation},
     'provider.events.status', 'accept root provider event configuration status');
 is(parse_request('{"operation":"provider.events.queue.status","version":1}' . "\n")->{operation},
@@ -279,6 +283,9 @@ my $policy_account = { name => 'policyacct', uid => 43210, gid => $test_gid, pla
 my $default_decision = $provider_policy->provision_decision($policy_account, 64);
 ok($default_decision && $default_decision->{allowed} && $default_decision->{mode} eq 'report-only'
     && $default_decision->{max_memory_mib} == 64, 'missing provider policy uses the non-blocking report-only default');
+my $default_cache_decision = $provider_policy->cache_install_decision($policy_account);
+ok($default_cache_decision && $default_cache_decision->{allowed},
+    'allow account cache installation under the default report-only provider policy');
 my $enforced_package_policy = {
     version => 1,
     mode => 'enforce',
@@ -300,6 +307,10 @@ ok($within_limit && $within_limit->{allowed}, 'allow provisioning within the pac
 my $disabled_package = $provider_policy->provision_decision({%{$policy_account}, plan => 'blocked'}, 8);
 ok($disabled_package && !$disabled_package->{allowed}
     && $disabled_package->{violations}->[0] eq 'package_disabled', 'deny new provisioning for a disabled package');
+my $disabled_cache = $provider_policy->cache_install_decision({%{$policy_account}, plan => 'blocked'});
+ok($disabled_cache && !$disabled_cache->{allowed}
+    && $disabled_cache->{violations}->[0] eq 'package_disabled',
+    'deny account cache installation when enforce mode disables the cPanel package');
 my $config_limit = $provider_policy->memory_decision($policy_account, 32);
 ok($config_limit && !$config_limit->{allowed}, 'enforce the package memory ceiling on later configuration requests');
 $enforced_package_policy->{mode} = 'report-only';
@@ -309,8 +320,11 @@ close($provider_policy_file) or die "close report-only provider policy: $!";
 chmod(0600, $provider_policy_path) or die "chmod report-only provider policy: $!";
 my $reported_only = $provider_policy->provision_decision({%{$policy_account}, plan => 'blocked'}, 32);
 ok($reported_only && $reported_only->{allowed} && @{$reported_only->{violations}} == 2
-    && $reported_only->{mode} eq 'warn' && @policy_audit == 4,
+    && $reported_only->{mode} eq 'warn' && @policy_audit == 6,
     'migrate version-one report-only policy to compatible warnings without blocking package provisioning');
+my $reported_cache = $provider_policy->cache_install_decision({%{$policy_account}, plan => 'blocked'});
+ok($reported_cache && $reported_cache->{allowed} && $reported_cache->{violations}->[0] eq 'package_disabled',
+    'keep report-only provider policy non-blocking for account cache installation');
 like($policy_audit[-1], qr/\Aprovider_policy actor_uid=43210 account=policyacct action=policy\.violation result=warn state=/,
     'emit provider policy violations with the trusted account actor and a fixed structured audit schema');
 $enforced_package_policy->{version} = 3;
@@ -627,6 +641,9 @@ my $manager = Orm::Broker::InstanceManager->new(
         return (1, '');
     },
 );
+my $cache_install_policy = $manager->dispatch('provider.cache.install.allowed', $policy_account);
+ok($cache_install_policy && $cache_install_policy->{success} && $cache_install_policy->{allowed},
+    'resolve provider cache-install eligibility from the authenticated account policy');
 my @config_get_cli_calls;
 my %config_get_cli_values = (
     maxmemory => '50331648',

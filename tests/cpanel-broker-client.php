@@ -98,6 +98,24 @@ $badExposure = new BrokerClient(static fn (string $request): string =>
     "{\"exposure\":\"secret\",\"success\":true,\"version\":1}\n"
 );
 $assert($badExposure->request('provider.exposure') === null, 'Reject an unknown exposure enum.');
+$policyRequests = [];
+$policyClient = new BrokerClient(static function (string $request) use (&$policyRequests): string {
+    $policyRequests[] = $request;
+    return "{\"allowed\":true,\"success\":true,\"version\":1}\n";
+});
+$assert($policyClient->providerCacheInstallAllowed() === true
+    && $policyRequests[0] === "{\"operation\":\"provider.cache.install.allowed\",\"version\":1}\n",
+    'Query account-specific provider cache eligibility without caller-selected identity.');
+$deniedPolicy = new BrokerClient(static fn (string $request): string =>
+    "{\"allowed\":false,\"success\":true,\"version\":1}\n"
+);
+$assert($deniedPolicy->providerCacheInstallAllowed() === false,
+    'Preserve an explicit provider policy denial.');
+$unavailablePolicy = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"provider_policy_unavailable\",\"success\":false,\"version\":1}\n"
+);
+$assert($unavailablePolicy->providerCacheInstallAllowed() === null,
+    'Fail closed when the provider policy cannot be verified.');
 $eventStatusRequests = [];
 $eventStatusClient = new BrokerClient(static function (string $request) use (&$eventStatusRequests): string {
     $eventStatusRequests[] = $request;

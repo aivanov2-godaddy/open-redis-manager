@@ -29,6 +29,7 @@ final class BrokerClient
         'backup.create',
         'backup.restore',
         'provider.exposure',
+        'provider.cache.install.allowed',
         'provider.branding',
         'provider.resellers',
         'provider.events.status',
@@ -138,6 +139,10 @@ final class BrokerClient
         $keys = array_keys($decoded);
         sort($keys);
         if ($decoded['success']) {
+            if ($operation === 'provider.cache.install.allowed') {
+                return $keys === ['allowed', 'success', 'version'] && is_bool($decoded['allowed'])
+                    ? $decoded : null;
+            }
             if ($operation === 'provider.backend.selected') {
                 return $keys === ['queued', 'success', 'version'] && is_bool($decoded['queued'])
                     ? $decoded : null;
@@ -529,6 +534,14 @@ final class BrokerClient
     public function providerEventStatus(): ?array
     {
         return $this->request('provider.events.status');
+    }
+
+    /** Return null when provider policy cannot be verified; callers must fail closed. */
+    public function providerCacheInstallAllowed(): ?bool
+    {
+        $result = $this->request('provider.cache.install.allowed');
+        return is_array($result) && ($result['success'] ?? false) === true
+            && is_bool($result['allowed'] ?? null) ? $result['allowed'] : null;
     }
 
     public function providerBackendSelected(string $backend): ?array

@@ -152,6 +152,7 @@ sub run {
                         || $request->{operation} eq 'fleet.recovery.scan'
                         || $request->{operation} eq 'provider.resellers' ? 1
                     : ($request->{operation} eq 'instance.status' || $request->{operation} eq 'instance.metrics'
+                        || $request->{operation} eq 'provider.cache.install.allowed'
                         || $request->{operation} eq 'metrics.history') ? 4
                     : ($request->{operation} eq 'instance.auth.rotate' || $request->{operation} eq 'instance.auth.disable'
                         || $request->{operation} eq 'backup.create' || $request->{operation} eq 'backup.restore'
@@ -282,6 +283,7 @@ sub _rate_bucket_for {
     return 'fleet.backup.batch' if $operation =~ /\Afleet\.backup\.batch\./;
     return 'provider.resellers' if $operation eq 'provider.resellers';
     return 'provider.exposure' if $operation eq 'provider.exposure';
+    return 'provider.cache.install.allowed' if $operation eq 'provider.cache.install.allowed';
     return 'provider.branding' if $operation eq 'provider.branding';
     return 'instance.status:' . $username if $operation eq 'instance.status';
     return 'instance.auth.change:' . $username
