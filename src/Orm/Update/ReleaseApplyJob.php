@@ -153,7 +153,7 @@ final class ReleaseApplyJob
                 }
                 if (in_array($job['state'], ['queued', 'running'], true)) {
                     $created = strtotime($job['createdAt']);
-                    if (($created === false || time() - $created > 60) && !self::unitIsActive($job['id'], $runner)) {
+                    if (($created === false || time() - $created > 60) && self::unitIsInactive($job['id'], $runner)) {
                         $state = glob(self::STATE_ROOT . '/transaction.*') !== []
                             ? 'recovery_required' : 'interrupted';
                         $job['state'] = $state;
@@ -274,7 +274,7 @@ final class ReleaseApplyJob
             if (in_array($record['state'], ['queued', 'running'], true)) {
                 $created = strtotime($record['createdAt']);
                 $age = $created === false ? PHP_INT_MAX : time() - $created;
-                if ($age > 60 && !self::unitIsActive($jobId, $runner)) {
+                if ($age > 60 && self::unitIsInactive($jobId, $runner)) {
                     $hasTransaction = glob(self::STATE_ROOT . '/transaction.*') !== [];
                     $record['state'] = $hasTransaction ? 'recovery_required' : 'interrupted';
                     $record['finishedAt'] = gmdate('Y-m-d\TH:i:s\Z');
@@ -659,12 +659,18 @@ final class ReleaseApplyJob
         }
     }
 
-    private static function unitIsActive(string $id, ?callable $runner): bool
+    private static function unitIsInactive(string $id, ?callable $runner): bool
     {
-        $argv = ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'is-active', '--quiet', 'orm-release-apply-' . $id . '.service'];
+        $argv = ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'is-active', 'orm-release-apply-' . $id . '.service'];
         $environment = ['HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C', 'PATH' => '/usr/sbin:/usr/bin:/sbin:/bin'];
-        $result = $runner === null ? self::execute($argv, $environment) : $runner($argv, $environment);
-        return is_array($result) && ($result['exit_code'] ?? null) === 0;
+        try {
+            $result = $runner === null ? self::execute($argv, $environment) : $runner($argv, $environment);
+        } catch (\Throwable) {
+            return false;
+        }
+        return is_array($result) && ($result['exit_code'] ?? null) === 3
+            && is_string($result['stdout'] ?? null)
+            && in_array($result['stdout'], ["inactive\n", 'inactive', "failed\n", 'failed'], true);
     }
 
     private static function brokerServiceState(?callable $runner): string

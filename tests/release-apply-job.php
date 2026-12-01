@@ -173,6 +173,24 @@ $record = [
     'candidateVersion' => '0.2.0', 'artifactSha256' => str_repeat('a', 64),
 ];
 $assert(ReleaseApplyJob::normalizeRecord($record, $id) !== null, 'a valid bounded job record is accepted');
+$unitInactive = new ReflectionMethod(ReleaseApplyJob::class, 'unitIsInactive');
+foreach ([
+    [['exit_code' => 3, 'stdout' => "inactive\n"], true],
+    [['exit_code' => 3, 'stdout' => "failed\n"], true],
+    [['exit_code' => 0, 'stdout' => "active\n"], false],
+    [['exit_code' => 3, 'stdout' => "unknown\n"], false],
+    [['exit_code' => 4, 'stdout' => "unknown\n"], false],
+    [['exit_code' => 1, 'stdout' => ''], false],
+    [['exit_code' => 124, 'stdout' => ''], false],
+    [['exit_code' => 3, 'stdout' => ''], false],
+    [['exit_code' => 3, 'stdout' => "inactive\nextra\n"], false],
+    [null, false],
+] as [$systemdResult, $expectedInactive]) {
+    $assert($unitInactive->invoke(null, $id, static fn () => $systemdResult) === $expectedInactive,
+        'only an explicitly inactive systemd result permits reconciliation');
+}
+$assert($unitInactive->invoke(null, $id, static function (): never { throw new RuntimeException('probe failed'); }) === false,
+    'a systemd probe exception leaves the job unresolved');
 $tampered = $record;
 $tampered['actor'] = 'browser';
 $assert(ReleaseApplyJob::normalizeRecord($tampered, $id) === null, 'unexpected record fields are rejected');
@@ -292,6 +310,24 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $queuedRecord['createdAt'] = gmdate('Y-m-d\TH:i:s\Z', time() - 120);
     $assert(file_put_contents($jobFile, json_encode($queuedRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false
         && chmod($jobFile, 0600), 'prepare a protected stale-job fixture for reconciliation');
+    $unknown = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
+        static fn (array $argv, array $environment): array => ['exit_code' => 124, 'stdout' => '']);
+    $assert(($unknown['state'] ?? null) === 'queued' && $reconciliationAudits === [],
+        'an unavailable systemd probe does not reconcile or audit a stale job');
+    $unknownSubmit = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        static fn (array $argv, array $environment): array => ['exit_code' => 4, 'stdout' => "unknown\n"]);
+    $assert(($unknownSubmit['ok'] ?? true) === false && ($unknownSubmit['jobId'] ?? null) === $queued['jobId'],
+        'unknown systemd state blocks a replacement job');
+    $queuedRecord['state'] = 'running';
+    $assert(file_put_contents($jobFile, json_encode($queuedRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false,
+        'prepare running-state fixture');
+    $unknownRunning = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
+        static fn (array $argv, array $environment): array => ['exit_code' => 1, 'stdout' => '']);
+    $assert(($unknownRunning['state'] ?? null) === 'running' && $reconciliationAudits === [],
+        'a failed systemd query preserves a running job');
+    $queuedRecord['state'] = 'queued';
+    $assert(file_put_contents($jobFile, json_encode($queuedRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false,
+        'restore queued-state fixture');
     $reconciled = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
         static fn (array $argv, array $environment): array => ['exit_code' => 3, 'stdout' => 'inactive'],
         static function (string $state) use (&$reconciliationAudits): bool {
