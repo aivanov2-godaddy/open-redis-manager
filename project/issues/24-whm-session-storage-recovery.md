@@ -15,6 +15,12 @@ Platform research confirms that cPanel's **global EasyApache 4 PHP session store
 
 A read-only inventory on the owner-designated cPanel 138.0 build 29 test host observed the global EA4 session root at 0711 root:root and its per-version directories at 1733 root:root. The separate cPanel authentication-session root and immediate directories were 0700 root:root. The inspected directories had no extended ACL entries or immutable flags. Explicit EA4 session.save_path configuration entries pointed into the documented global tree. No session filenames or contents were read and no state was changed. This does not identify either global store as the reference plugin's target. See the [sanitized inventory](../../docs/validation/records/2026-11-30-cpanel-session-store-inventory.md).
 
+### Reference documentation and installed-product inventory (2026-12-01)
+
+The current public documentation (v2.6.11) further describes leaving healthy accounts alone, correcting parent directories owned by root, retaining existing `.cpanel` permission and filesystem-protection settings, logging repairs, and detecting CloudLinux-related isolation and PHP environments. It still does not publish the session path or expected metadata for each path component. The updated paraphrased [reference feature inventory](../../docs/reference-site/features.md) records those claims.
+
+A read-only inventory of standard cPanel/WHM plugin registrations and installed package names on the owner-designated test host found ORM and Redis/Valkey runtime components, but no separately registered or packaged reference Redis Manager product. This inventory does not rule out files staged outside the standard plugin locations. The vendor's install guide requires a valid license and says the deployment command is supplied after activation; no license-specific command or reference package was supplied for this inspection. No reference product was installed, no session paths or contents were inspected, and the host was not changed. See the [sanitized reference-runtime inventory](../../docs/validation/records/2026-12-01-reference-session-recovery-inventory.md).
+
 ## Acceptance criteria
 
 - Verify the exact session-storage path and expected metadata on supported cPanel/WHM hosts before implementing repair.
