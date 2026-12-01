@@ -1,0 +1,30 @@
+<?php
+declare(strict_types=1);
+
+$page = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
+$start = is_string($page) ? strpos($page, '<section aria-labelledby="orm-native-install-title">') : false;
+$end = $start === false ? false : strpos($page, '</section>', $start);
+if ($start === false || $end === false) { throw new RuntimeException('Native installer section not found'); }
+$template = substr($page, $start, $end + strlen('</section>') - $start);
+$render = static function (?array $nativeInstallResult) use ($template): string {
+    ob_start();
+    try { eval('?>' . $template); return (string) ob_get_clean(); }
+    catch (Throwable $e) { ob_end_clean(); throw $e; }
+};
+$empty = $render(['state' => 'none']);
+if (!str_contains($empty, 'value="native.install"') || !str_contains($empty, 'name="native_confirm" value="1" required')
+    || !str_contains($empty, 'ORM does not provide a package transaction preview')
+    || !str_contains($empty, 'resolves current dependencies at execution time')
+    || !str_contains($empty, 'configured DNF plugins')) {
+    throw new RuntimeException('The empty-job state lacks confirmation or transaction disclosure');
+}
+foreach (['prepared', 'running', 'recovery_required', 'running_or_unknown', 'unavailable', 'succeeded', 'denied'] as $state) {
+    $html = $render(['state' => $state]);
+    if (str_contains($html, 'value="native.install"') || !str_contains($html, 'value="native.status"')) {
+        throw new RuntimeException('The install form must remain hidden while state is ' . $state);
+    }
+    if (in_array($state, ['recovery_required', 'running_or_unknown'], true) && !str_contains($html, 'Do not retry')) {
+        throw new RuntimeException('Uncertain states must prohibit automatic retry');
+    }
+}
+echo "Native install UI state checks passed: 8\n";

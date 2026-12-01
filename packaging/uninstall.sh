@@ -10,6 +10,7 @@ fi
 orm_require_root_and_platform
 orm_acquire_lifecycle_lock "$0" "$@"
 orm_no_retained_update_transaction || orm_die 'a retained or unverifiable signed update transaction requires recovery review before packaging operations.'
+orm_native_install_is_idle || orm_die 'native package job state is active or unverified; review it before packaging operations.'
 if orm_installation_is_absent; then
     if ! (
         archive="$(mktemp "${TMPDIR:-/tmp}/orm-cpanel-plugin.XXXXXXXX.tar.gz")"

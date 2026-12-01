@@ -65,8 +65,8 @@ close $required_handle
     or die "ORM release archive: could not finish reading required-file manifest.\n";
 scalar(keys %required) >= 40
     or die "ORM release archive: required-file manifest is incomplete.\n";
-# Optional until the future native installer is shipped. Keep these exact;
-# adding them to the required manifest would reject this compatibility release.
+# The compatibility release recognizes these source paths as optional. This
+# release's required-file manifest makes them mandatory for its own artifacts.
 my %optional = map { $_ => 1 } qw(
     src/Orm/Backend/NativeInstall.php
     bin/native_package_cli.py
@@ -196,11 +196,6 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
-    /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
-    /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
-    /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
-    /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
-    /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php
@@ -265,6 +260,11 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
     /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl

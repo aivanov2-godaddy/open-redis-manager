@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Exercise the unintegrated queue without launching systemd or DNF."""
+
+import contextlib
+import multiprocessing
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
+import native_package_cli as cli
+from native_package_journal import JournalError, NativePackageJournal
+
+def compete_for_lifecycle(path, queue):
+    with patch.object(cli, 'LIFECYCLE_LOCK', path):
+        try:
+            with cli._lifecycle_lock():
+                queue.put('unexpected success')
+        except BlockingIOError:
+            queue.put('blocked')
+
+
+def check_contention(context):
+    with tempfile.TemporaryDirectory(prefix='orm-native-lifecycle-', dir='/root') as root:
+        lock_path = os.path.join(root, 'lock')
+        queue = context.Queue()
+        with patch.object(cli, 'LIFECYCLE_LOCK', lock_path), cli._lifecycle_lock():
+            contender = context.Process(target=compete_for_lifecycle, args=(lock_path, queue))
+            contender.start()
+            assert queue.get(timeout=5) == 'blocked'
+            contender.join(5)
+            assert contender.exitcode == 0
+
+
+def check_update_interlock():
+    with tempfile.TemporaryDirectory(prefix='orm-update-gate-', dir='/root') as root:
+        updates = os.path.join(root, 'updates')
+        state = os.path.join(root, 'native-install')
+        lock_path = os.path.join(root, 'lifecycle.lock')
+        with patch.object(cli, 'UPDATE_DIR', updates), patch.object(cli, 'STATE_PARENT', root), \
+                patch.object(cli, 'STATE_DIR', state), patch.object(cli, 'LIFECYCLE_LOCK', lock_path), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli.subprocess, 'run') as launch:
+            assert cli._no_retained_update_transaction()
+            os.mkdir(updates, 0o700)
+            assert cli._no_retained_update_transaction()
+            with patch.object(cli.os, 'scandir', side_effect=PermissionError):
+                assert not cli._no_retained_update_transaction()
+            with open(os.path.join(updates, 'update-audit.jsonl'), 'w', encoding='utf-8'):
+                pass
+            assert cli._no_retained_update_transaction()
+            transaction = os.path.join(updates, 'transaction.fixture')
+            os.mkdir(transaction)
+            assert not cli._no_retained_update_transaction()
+            try:
+                cli.submit()
+                raise AssertionError('retained update allowed native submit')
+            except JournalError:
+                pass
+            assert not os.path.exists(state), 'blocked submit created a job'
+            launch.assert_not_called()
+            os.rmdir(transaction)
+            os.symlink('/dev/null', transaction)
+            assert not cli._no_retained_update_transaction()
+            os.unlink(transaction)
+            os.chmod(updates, 0o777)
+            assert not cli._no_retained_update_transaction()
+            os.chmod(updates, 0o700)
+            os.rename(updates, updates + '.real')
+            os.symlink(updates + '.real', updates)
+            assert not cli._no_retained_update_transaction()
+            os.unlink(updates)
+            os.chmod(root, 0o1777)
+            assert not cli._no_retained_update_transaction()
+            os.chmod(root, 0o700)
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+    for method in ('spawn', 'forkserver'):
+        if method in multiprocessing.get_all_start_methods():
+            check_contention(multiprocessing.get_context(method))
+    check_update_interlock()
+
+    for fail in (False, True):
+        with tempfile.TemporaryDirectory(prefix='orm-native-queue-', dir='/root') as root:
+            state = os.path.join(root, 'native-install')
+            launches = []
+
+            def fake_run(argv, **kwargs):
+                launches.append(argv)
+                with NativePackageJournal(state) as journal:
+                    assert journal.read()['state'] == 'prepared'  # durable before dispatch
+                if fail:
+                    raise subprocess.TimeoutExpired(argv, 15)
+                return subprocess.CompletedProcess(argv, 0)
+
+            with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                    patch.object(cli, '_fixed_platform', return_value=True), \
+                    patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                    patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                    patch.object(cli.secrets, 'token_hex', return_value='a' * 32), \
+                    patch.object(cli.subprocess, 'run', side_effect=fake_run):
+                assert cli.status() == {'state': 'none'}
+                assert not os.path.exists(state), 'status must not create persistent state'
+                result = cli.submit()
+                assert result == {'state': 'running_or_unknown' if fail else 'prepared'}
+                assert launches[0][-2:] == ['worker', 'a' * 32]
+                assert all('valkey' not in arg for arg in launches[0])
+                assert '--property=TimeoutStartSec=0' not in launches[0]
+                try:
+                    cli.submit()
+                    raise AssertionError('duplicate transaction was accepted')
+                except JournalError:
+                    pass
+                assert len(launches) == 1
+                assert cli.status() == {'state': 'prepared'}
+
+    with patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+            patch.object(cli, 'run_prepared', side_effect=RuntimeError('worker failed')):
+        assert cli.main(['worker', 'a' * 32]) == 1, 'failed worker must exit nonzero'
+
+    print('Native package queue persistence and ambiguous-launch checks passed.')
+
+
+if __name__ == '__main__':
+    main()

@@ -54,6 +54,7 @@ orm_acquire_lifecycle_lock "$0" "$@"
 orm_no_retained_update_transaction || orm_die 'a retained or unverifiable signed update transaction requires recovery review before packaging operations.'
 command -v python3 >/dev/null 2>&1 || orm_die 'Python 3 is required to verify the generated cPanel registration safely.'
 orm_cleanup_retired_upgrade_tombstones
+orm_native_install_is_idle || orm_die 'native package job state is active or unverified; review it before packaging operations.'
 if orm_installation_matches_current_package; then
     printf 'Open Redis Manager already matches this package; no legacy upgrade was needed.\n'
     exit 0
