@@ -115,6 +115,13 @@ def check_update_interlock():
             os.chmod(job_path, 0o600)
             assert not cli._no_retained_update_transaction(), 'malformed state type must fail closed'
             record['state'] = 'succeeded'
+            record['candidateVersion'] = '0.0.0-0.' + '--.' * 400
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'malformed long version must fail closed'
+            record['candidateVersion'] = '0.2.0'
             with open(job_path, 'w', encoding='utf-8') as stream:
                 json.dump(record, stream, separators=(',', ':'))
                 stream.write('\n')

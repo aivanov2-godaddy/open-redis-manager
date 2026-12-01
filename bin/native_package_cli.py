@@ -22,12 +22,6 @@ STATE_DIR = STATE_PARENT + '/native-install'
 UPDATE_DIR = '/var/cpanel/orm/updates'
 MAX_UPDATE_JOB_RECORDS = 100
 MAX_UPDATE_JOB_BYTES = 8192
-UPDATE_JOB_VERSION = re.compile(
-    r'\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
-    r'(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
-    r'(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?'
-    r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z'
-)
 UPDATE_JOB_TIMESTAMP = re.compile(r'\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z')
 WORKER_PATH = '/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py'
 UNIT = 'orm-native-backend-install'
@@ -130,6 +124,31 @@ def _unique_json_object(pairs):
     return result
 
 
+def _valid_update_job_version(value):
+    """Validate the updater's SemVer shape in linear time."""
+    if not isinstance(value, str):
+        return False
+    core, has_build, build = value.partition('+')
+    allowed_identifiers = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-'
+    if has_build and (not build or any(not part or any(char not in allowed_identifiers for char in part)
+                                      for part in build.split('.'))):
+        return False
+    release, has_prerelease, prerelease = core.partition('-')
+    release_parts = release.split('.')
+    if len(release_parts) != 3:
+        return False
+    if any(not part or not part.isascii() or not part.isdigit()
+           or (len(part) > 1 and part.startswith('0')) for part in release_parts):
+        return False
+    if has_prerelease:
+        prerelease_parts = prerelease.split('.')
+        if any(not part or any(char not in allowed_identifiers for char in part)
+               or (part.isascii() and part.isdigit() and len(part) > 1 and part.startswith('0'))
+               for part in prerelease_parts):
+            return False
+    return True
+
+
 def _update_job_record_is_terminal(directory_fd, name, expected_id):
     try:
         before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
@@ -160,10 +179,8 @@ def _update_job_record_is_terminal(directory_fd, name, expected_id):
             or record.get('schema') != 'orm-update-job-v1' or record.get('id') != expected_id
             or not isinstance(record.get('state'), str)
             or record.get('state') not in {'queued', 'running', 'succeeded', 'failed', 'recovery_required', 'interrupted'}
-            or not isinstance(record.get('installedVersion'), str)
-            or UPDATE_JOB_VERSION.fullmatch(record['installedVersion']) is None
-            or not isinstance(record.get('candidateVersion'), str)
-            or UPDATE_JOB_VERSION.fullmatch(record['candidateVersion']) is None
+            or not _valid_update_job_version(record.get('installedVersion'))
+            or not _valid_update_job_version(record.get('candidateVersion'))
             or not isinstance(record.get('artifactSha256'), str)
             or re.fullmatch(r'[a-f0-9]{64}', record['artifactSha256']) is None
             or not isinstance(record.get('createdAt'), str)
