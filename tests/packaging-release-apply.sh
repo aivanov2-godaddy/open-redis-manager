@@ -167,6 +167,10 @@ fi
     printf 'conflict preflight mutated the installation fixture.\n' >&2
     exit 1
 }
+perl -MJSON::PP -e '
+    my @rows = grep { ($_->{outcome} // "") eq "rejected" } map { decode_json($_) } <>;
+    die "rejected transaction identity invalid\n" unless @rows == 1 && ($rows[0]{transactionId} // "") =~ /\Atransaction\.[A-Za-z0-9]{8}\z/;
+' "$target_root/var/cpanel/orm/updates/update-audit.jsonl"
 
 # Broker changes are not applied by the fixture transaction; they must fail before mutation.
 prepare_installation "$target_root" "$manifest"
@@ -223,6 +227,11 @@ grep -q '"outcome":"rolled_back"' "$target_root/var/cpanel/orm/updates/update-au
     cat "$test_root/rollback.out" >&2
     exit 1
 }
+perl -MJSON::PP -e '
+    my @rows = map { decode_json($_) } <>;
+    my @matches = grep { ($_->{outcome} // "") eq "rolled_back" } @rows;
+    die "rollback transaction identity invalid\n" unless @matches == 1 && ($matches[0]{transactionId} // "") =~ /\Atransaction\.[A-Za-z0-9]{8}\z/;
+' "$target_root/var/cpanel/orm/updates/update-audit.jsonl"
 
 # A known allowlisted target absent from an older v3 manifest is added by a signed update.
 prepare_installation "$target_root" "$manifest"
@@ -329,6 +338,11 @@ perl -MJSON::PP -e 'while (my $line = <>) { chomp $line; my $record = decode_jso
     printf 'audit log contains a line that is not one valid JSON object.\n' >&2
     exit 1
 }
+perl -MJSON::PP -e '
+    my @rows = map { decode_json($_) } <>;
+    die "legacy record changed\n" if exists $rows[0]{transactionId};
+    die "missing generated transaction identity\n" unless ($rows[1]{transactionId} // "") =~ /\Atransaction\.[A-Za-z0-9]{8}\z/;
+' "$audit_file" || { printf 'update audit transaction identity is invalid.\n' >&2; exit 1; }
 
 # A handled termination immediately after either atomic rename must still
 # include that rename in rollback. The mv wrapper signals its parent only
