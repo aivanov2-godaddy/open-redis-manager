@@ -11,6 +11,8 @@
 
 ## Before recovery
 
+Current install, upgrade, uninstall, and manifest adoption refuse to run while a signed-update transaction workspace remains or its state directory cannot be verified. Recovery remains available. Older installed packaging code does not enforce this check, and the check does not prove that the interrupted updater or its helpers have stopped.
+
 1. Do not start another update, install, upgrade, or uninstall operation.
 2. Confirm no updater process is still running and take a server snapshot using the host's normal procedure.
 3. As root, inspect the retained workspace, `journal`, `actions.txt`, `backup/`, and `install-manifest.old`. Do not follow symlinks or run commands copied from the workspace.

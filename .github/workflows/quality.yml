@@ -113,6 +113,8 @@ jobs:
         run: sudo bash tests/packaging-release-apply-job.sh
       - name: Check packaging upgrade integrity and rollback
         run: sudo bash tests/packaging-upgrade.sh
+      - name: Check retained update transaction fence
+        run: sudo bash tests/packaging-stale-updates.sh
       - name: Check live cPanel smoke-test entry point
         run: python tests/cpanel-live-smoke.py --help >/dev/null
       - name: Check live cPanel and WHM session-token smoke entry point
