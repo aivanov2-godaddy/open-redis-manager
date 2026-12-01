@@ -17,7 +17,9 @@
 
 **Updated:** 2026-12-01
 
-**Release candidate:** `0.1.0-rc.19` packages source commit `42752473f5b48341908352ed5223df08c8a13049` (merged through PR #339). Its signed update passed on one owner-designated disposable test system. It is not a public release; the broader host-support, authenticated workflow, and compatibility gates remain open. See the [sanitized RC19 validation record](validation/records/2026-11-30-rc19-source-matched-update-live.md).
+**Upcoming test candidate:** `0.1.0-rc.20` is being prepared for a signed update on the owner-designated disposable cPanel host. This version has not yet been built, signed, applied, or validated. It is not a public release. The RC19 installed verifier does not recognize the two new account-removal hook paths; the transition requires the reviewed source CLI preview and a conflict-free transaction. Hook registration is a separate, verified installer step. Review the [transition assessment](validation/rc20-transition-assessment.md) before applying it.
+
+**Previous candidate:** `0.1.0-rc.19` packages source commit `42752473f5b48341908352ed5223df08c8a13049` (merged through PR #339). Its signed update passed on one owner-designated disposable test system. It is not a public release; the broader host-support, authenticated workflow, and compatibility gates remain open. See the [sanitized RC19 validation record](validation/records/2026-11-30-rc19-source-matched-update-live.md).
 
 **Previous candidate:** `0.1.0-rc.18` packages the merged source through PR #303 for source-matched disposable-host validation. It includes backend attribution for Redis/Valkey security findings and expanded cPanel/WHM session-token verification. This candidate is not a public release; the 0.1.0 host-support, valid-token action, and compatibility gates remain open.
 
