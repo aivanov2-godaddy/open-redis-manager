@@ -2,8 +2,11 @@ use strict;
 use warnings;
 use Test::More;
 use File::Temp qw(tempdir);
+use IO::Socket::UNIX;
+use JSON::PP ();
 use lib 'src';
 use Orm::Broker::PodmanMetricsCollector;
+use Socket qw(SOCK_STREAM);
 
 if ($^O ne 'linux') {
     plan skip_all => 'live Redis-compatible Unix-socket probes require Linux';
@@ -60,6 +63,54 @@ is($snapshot->{backend_counts}->{$backend}, 1, 'attribute the live instance to i
 is($snapshot->{backend_counts}->{$other_backend}, 0, 'do not attribute it to the other backend');
 ok($snapshot->{metrics}->{memory_used_bytes} > 0, 'accept the service memory metric without exposing its value');
 ok($snapshot->{counter_window}->{status} eq 'unknown', 'keep the first live counter window unknown');
+
+sleep 1;
+for (1 .. 20) {
+    my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket_path)
+        or die "could not open the isolated live service socket\n";
+    my $request = "*1\r\n\$4\r\nPING\r\n";
+    my $written = syswrite($socket, $request, length($request));
+    if (!defined($written) || $written != length($request)) {
+        close($socket);
+        die "could not submit fixed keyless service probe\n";
+    }
+    my $reply = '';
+    while (length($reply) < 7) {
+        my $read = sysread($socket, my $chunk, 7 - length($reply));
+        if (!defined($read) || !$read) {
+            close($socket);
+            die "the isolated live service did not complete its fixed PING response\n";
+        }
+        $reply .= $chunk;
+    }
+    close($socket);
+    die "the isolated live service returned an unexpected fixed PING response\n" if $reply ne "+PONG\r\n";
+}
+pass('generate keyless command-counter traffic without reading or writing keys');
+
+my $measured = $collector->collect();
+ok($measured->{success} && $measured->{scan_complete} && !$measured->{partial},
+    'produce a second complete live snapshot');
+is($measured->{counter_window}->{status}, 'measured', 'measure counters only after two complete samples');
+is($measured->{counter_window}->{process_count}, 1, 'match exactly the isolated service process');
+ok($measured->{counter_window}->{window_seconds} >= 1
+    && $measured->{counter_window}->{max_operations_per_second} > 0,
+    'derive a bounded nonzero operation rate from live service counters');
+
+my $payload = JSON::PP->new->canonical(1)->encode($measured);
+unlike($payload, qr/\Q$account\E|\Q$container\E|\Q$home\E|\Q$socket_path\E/,
+    'keep account, container, home, and socket identifiers out of the report input');
+my $php_status;
+{
+    local $SIG{PIPE} = 'IGNORE';
+    open(my $report_runner, '|-', 'php', 'tests/whm-security-report-podman-live.php')
+        or die "PHP CLI is required for the live report integration\n";
+    binmode($report_runner);
+    print {$report_runner} $payload or die "could not pass the anonymous live snapshot to the report check\n";
+    close($report_runner);
+    $php_status = $? >> 8;
+}
+is($php_status, 0, 'build a complete report-only WHM finding from the live collector snapshot');
 
 done_testing();
 
