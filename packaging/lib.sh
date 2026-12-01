@@ -126,13 +126,16 @@ orm_account_remove_hook_state() {
     local listing
     [[ -x "$ORM_MANAGE_HOOKS" ]] || return 3
     listing="$("$ORM_MANAGE_HOOKS" list 2>/dev/null)" || return 3
-    printf '%s\n' "$listing" | awk -v expected="$ORM_ACCOUNT_REMOVE_HOOK --run" '
+    printf '%s\n' "$listing" | awk -v script="$ORM_ACCOUNT_REMOVE_HOOK" -v expected="$ORM_ACCOUNT_REMOVE_HOOK --run" '
         function finish_block() {
-            if (hook == expected) {
+            if (target_seen) {
                 appearances++
-                if (category == "Whostmgr" && event == "Accounts::Remove" && stage == "post" && exectype == "script") matches++
+                if (category == "Whostmgr" && event == "Accounts::Remove" && stage == "post" && exectype == "script" \
+                    && escalate == "0" && hook == expected && stage_count == 1 && type_count == 1 \
+                    && escalate_count == 1 && hook_count == 1 && check_count == 0) matches++
             }
-            hook=""; stage=""; exectype=""
+            hook=""; stage=""; exectype=""; escalate=""; target_seen=0
+            stage_count=0; type_count=0; escalate_count=0; hook_count=0; check_count=0
         }
         /^[[:space:]]*--[[:space:]]*$/ { finish_block(); next }
         /^[^[:space:]].*:[[:space:]]*$/ {
@@ -143,9 +146,16 @@ orm_account_remove_hook_state() {
             if (index(candidate, "::") > 0) { finish_block(); event=candidate }
             next
         }
-        /^[[:space:]]+stage:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+stage:[[:space:]]*/, "", value); stage=value; next }
-        /^[[:space:]]+exectype:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+exectype:[[:space:]]*/, "", value); exectype=value; next }
-        /^[[:space:]]+hook:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+hook:[[:space:]]*/, "", value); hook=value; next }
+        /^[[:space:]]+stage:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+stage:[[:space:]]*/, "", value); stage=value; stage_count++; next }
+        /^[[:space:]]+exectype:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+exectype:[[:space:]]*/, "", value); exectype=value; type_count++; next }
+        /^[[:space:]]+escalateprivs:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+escalateprivs:[[:space:]]*/, "", value); escalate=value; escalate_count++; next }
+        /^[[:space:]]+check:[[:space:]]*/ { check_count++; next }
+        /^[[:space:]]+hook:[[:space:]]*/ {
+            value=$0; sub(/^[[:space:]]+hook:[[:space:]]*/, "", value)
+            hook=value; hook_count++
+            if (value == script || (index(value, script) == 1 && substr(value, length(script) + 1, 1) ~ /[[:space:]]/)) target_seen=1
+            next
+        }
         END {
             finish_block()
             if (appearances == 0) exit 1
