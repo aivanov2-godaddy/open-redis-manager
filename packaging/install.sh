@@ -11,7 +11,8 @@ orm_require_root_and_platform
 orm_acquire_lifecycle_lock "$0" "$@"
 if orm_installation_matches_current_package; then
     orm_ensure_account_create_hook || orm_die 'could not verify or register the non-blocking account-create hook.'
-    printf 'Open Redis Manager already matches this package; account-create hook registration is verified.\n'
+    orm_ensure_account_remove_hook || orm_die 'could not verify or register the account-removal cleanup hook.'
+    printf 'Open Redis Manager already matches this package; account lifecycle hook registrations are verified.\n'
     exit 0
 fi
 orm_require_provider_event_tls
@@ -29,6 +30,9 @@ cleanup_on_error() {
     if [[ "$status" -ne 0 ]]; then
         if [[ "$ORM_ACCOUNT_HOOK_ADDED" -eq 1 ]]; then
             orm_remove_account_create_hook >/dev/null 2>&1 || true
+        fi
+        if [[ "$ORM_ACCOUNT_REMOVE_HOOK_ADDED" -eq 1 ]]; then
+            orm_remove_account_remove_hook >/dev/null 2>&1 || true
         fi
         if [[ "$broker_started" -eq 1 ]]; then
             "$ORM_SYSTEMCTL" disable --now orm-broker.service >/dev/null 2>&1 || true
@@ -97,5 +101,6 @@ podman_metrics_timer_started=1
 registered_whm=1
 "$ORM_REGISTER_APPCONFIG" "$ORM_PACKAGE_ROOT/whm/open_redis_manager.conf"
 orm_ensure_account_create_hook || orm_die 'could not register the non-blocking account-create hook.'
+orm_ensure_account_remove_hook || orm_die 'could not register the account-removal cleanup hook.'
 orm_write_install_manifest "$ORM_INSTALL_MANIFEST"
 printf 'Open Redis Manager installed. Account-scoped lifecycle, hourly usage history, and backup/restore controls are available; disposable-host validation is still required.\n'

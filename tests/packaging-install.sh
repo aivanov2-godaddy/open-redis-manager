@@ -23,6 +23,7 @@ configure_case() {
     ORM_CPANEL_ROOT="$test_root/cpanel"
     ORM_MANAGE_HOOKS="$ORM_CPANEL_ROOT/bin/manage_hooks"
     ORM_ACCOUNT_CREATE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-create-hook.php"
+    ORM_ACCOUNT_REMOVE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-remove-hook.php"
     TEST_HOOK_REGISTRY="$test_root/manage-hooks.state"
     ORM_INSTALL_PLUGIN="$test_root/bin/install_plugin"
     ORM_UNINSTALL_PLUGIN="$test_root/bin/uninstall_plugin"
@@ -59,7 +60,7 @@ configure_case() {
     TMPDIR="$TEST_TMPDIR"
     PATH="$test_root/bin:$base_path"
     export TEST_ROOT TEST_TMPDIR TEST_PLUGIN_STATE TEST_APPCONFIG_STATE TEST_SYSTEMCTL_STATE TEST_PACKAGE_APPCONFIG
-    export TEST_HOOK_REGISTRY TMPDIR PATH ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK
+    export TEST_HOOK_REGISTRY TMPDIR PATH ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK ORM_ACCOUNT_REMOVE_HOOK
     export ORM_CPANEL_ROOT ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG
     export ORM_IS_REGISTERED ORM_CPanel_THEME ORM_CPanel_LIVE ORM_WHM_CGI ORM_WHM_ICONS ORM_3RDPARTY
     export ORM_INSTALL_MANIFEST ORM_APPCONFIG ORM_LIFECYCLE_LOCK ORM_SYSTEMCTL ORM_BROKER_BIN ORM_BROKER_LIB
@@ -125,20 +126,39 @@ set -Eeuo pipefail
 case "${1:-}" in
     list)
         if [[ -f "$TEST_HOOK_REGISTRY" ]]; then
-            printf 'Whostmgr:\n   Accounts::Create:\n      stage: post\n      exectype: script\n      hook: %s --run\n' "$(<"$TEST_HOOK_REGISTRY")"
+            while IFS='|' read -r hook event stage escalate; do
+                printf 'Whostmgr:\n   %s:\n      stage: %s\n      exectype: script\n' "$event" "$stage"
+                [[ "$escalate" != 1 ]] || printf '      escalateprivs: 1\n'
+                printf '      hook: %s --run\n      --\n' "$hook"
+            done <"$TEST_HOOK_REGISTRY"
         else
             printf 'Whostmgr:\n'
         fi
         ;;
     add)
-        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_CREATE_HOOK" && -x "$3" ]]
-        [[ " $* " == *' --category Whostmgr '* && " $* " == *' --event Accounts::Create '* \
+        [[ "$2" == script && -x "$3" && " $* " == *' --category Whostmgr '* \
             && " $* " == *' --stage post '* && " $* " == *' --action=--run '* ]]
-        printf '%s\n' "$ORM_ACCOUNT_CREATE_HOOK" >"$TEST_HOOK_REGISTRY"
+        if [[ "$3" == "$ORM_ACCOUNT_CREATE_HOOK" && " $* " == *' --event Accounts::Create '* ]]; then
+            printf '%s|Accounts::Create|post|0\n' "$3" >>"$TEST_HOOK_REGISTRY"
+        elif [[ "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" && " $* " == *' --event Accounts::Remove '* \
+            && " $* " != *' --escalateprivs '* ]]; then
+            printf '%s|Accounts::Remove|post|0\n' "$3" >>"$TEST_HOOK_REGISTRY"
+        else
+            exit 65
+        fi
         ;;
     delete)
-        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_CREATE_HOOK" ]]
-        rm -f -- "$TEST_HOOK_REGISTRY"
+        [[ "$2" == script ]]
+        if [[ "$3" == "$ORM_ACCOUNT_CREATE_HOOK" && " $* " == *' --event Accounts::Create '* ]]; then
+            event='Accounts::Create'
+        elif [[ "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" && " $* " == *' --event Accounts::Remove '* ]]; then
+            event='Accounts::Remove'
+        else
+            exit 66
+        fi
+        temp="$TEST_HOOK_REGISTRY.tmp"
+        awk -F'|' -v hook="$3" -v event="$event" '$1 != hook || $2 != event' "$TEST_HOOK_REGISTRY" >"$temp"
+        if [[ -s "$temp" ]]; then mv -- "$temp" "$TEST_HOOK_REGISTRY"; else rm -f -- "$temp" "$TEST_HOOK_REGISTRY"; fi
         ;;
     *) exit 2 ;;
 esac
@@ -205,8 +225,8 @@ write_installer_runner() {
         printf 'export TMPDIR=%q\nexport PATH=%q\n' "$TMPDIR" "$PATH"
         printf 'export ORM_CPANEL_ROOT=%q\nexport ORM_INSTALL_PLUGIN=%q\nexport ORM_UNINSTALL_PLUGIN=%q\n' \
             "$ORM_CPANEL_ROOT" "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN"
-        printf 'export ORM_MANAGE_HOOKS=%q\nexport ORM_ACCOUNT_CREATE_HOOK=%q\nexport TEST_HOOK_REGISTRY=%q\n' \
-            "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$TEST_HOOK_REGISTRY"
+        printf 'export ORM_MANAGE_HOOKS=%q\nexport ORM_ACCOUNT_CREATE_HOOK=%q\nexport ORM_ACCOUNT_REMOVE_HOOK=%q\nexport TEST_HOOK_REGISTRY=%q\n' \
+            "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$ORM_ACCOUNT_REMOVE_HOOK" "$TEST_HOOK_REGISTRY"
         printf 'export ORM_REGISTER_APPCONFIG=%q\nexport ORM_UNREGISTER_APPCONFIG=%q\nexport ORM_IS_REGISTERED=%q\n' \
             "$ORM_REGISTER_APPCONFIG" "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED"
         printf 'export ORM_CPanel_THEME=%q\nexport ORM_CPanel_LIVE=%q\nexport ORM_WHM_CGI=%q\nexport ORM_WHM_ICONS=%q\nexport ORM_3RDPARTY=%q\n' \
@@ -231,7 +251,7 @@ write_installer_runner() {
 orm_require_root_and_platform() {
     [[ "$(id -u)" -eq 0 ]] || orm_die 'test runner must be root.'
     local path key source target mode
-    for path in "$ORM_CPANEL_ROOT" "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" \
+    for path in "$ORM_CPANEL_ROOT" "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$ORM_ACCOUNT_REMOVE_HOOK" \
         "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN" "$ORM_REGISTER_APPCONFIG" \
         "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED" "$ORM_APPCONFIG" "$ORM_INSTALL_MANIFEST" \
         "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL" "$ORM_BROKER_SOCKET" \
@@ -295,8 +315,10 @@ orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || { printf 'fresh install
     || { printf 'fresh install manifest did not record the package version.\n' >&2; exit 1; }
 [[ "$(cat "$TEST_PLUGIN_STATE")" == installed && "$(cat "$TEST_APPCONFIG_STATE")" == 1 ]] \
     || { printf 'fresh install did not register cPanel and WHM entries.\n' >&2; exit 1; }
-[[ "$(cat "$TEST_HOOK_REGISTRY")" == "$ORM_ACCOUNT_CREATE_HOOK" && -x "$ORM_ACCOUNT_CREATE_HOOK" ]] \
-    || { printf 'fresh install did not register its account-create hook.\n' >&2; exit 1; }
+grep -Fqx "$ORM_ACCOUNT_CREATE_HOOK|Accounts::Create|post|0" "$TEST_HOOK_REGISTRY" \
+    && grep -Fqx "$ORM_ACCOUNT_REMOVE_HOOK|Accounts::Remove|post|0" "$TEST_HOOK_REGISTRY" \
+    && [[ -x "$ORM_ACCOUNT_CREATE_HOOK" && -x "$ORM_ACCOUNT_REMOVE_HOOK" ]] \
+    || { printf 'fresh install did not register both account lifecycle hooks.\n' >&2; exit 1; }
 orm_appconfig_matches_package "$ORM_APPCONFIG" || { printf 'fresh install AppConfig does not match the package.\n' >&2; exit 1; }
 source_package_root="$ORM_PACKAGE_ROOT"
 ORM_PACKAGE_ROOT="$TEST_ROOT/package-without-template"

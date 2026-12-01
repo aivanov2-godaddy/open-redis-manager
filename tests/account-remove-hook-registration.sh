@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+source "$repo_root/packaging/lib.sh"
+test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-account-remove-hook.XXXXXXXX")"
+trap 'rm -rf -- "$test_root"' EXIT
+
+ORM_MANAGE_HOOKS="$test_root/manage_hooks"
+ORM_ACCOUNT_REMOVE_HOOK="$(command -v bash)"
+export ORM_MANAGE_HOOKS ORM_ACCOUNT_REMOVE_HOOK
+export ORM_HOOK_REGISTRY="$test_root/registry"
+
+cat >"$ORM_MANAGE_HOOKS" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+case "${1:-}" in
+    list)
+        printf 'Whostmgr:\n'
+        if [[ -f "$ORM_HOOK_REGISTRY" ]]; then
+            while IFS='|' read -r hook stage exectype escalate; do
+                printf '   Accounts::Remove:\n      stage: %s\n      exectype: %s\n      escalateprivs: %s\n      hook: %s --run\n      --\n' \
+                    "$stage" "$exectype" "$escalate" "$hook"
+            done <"$ORM_HOOK_REGISTRY"
+        fi
+        ;;
+    add)
+        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" ]]
+        [[ " $* " == *' --manual '* && " $* " == *' --category Whostmgr '* \
+            && " $* " == *' --event Accounts::Remove '* && " $* " == *' --stage post '* \
+            && " $* " == *' --action=--run '* && " $* " != *' --escalateprivs '* ]]
+        printf '%s|post|script|0\n' "$ORM_ACCOUNT_REMOVE_HOOK" >>"$ORM_HOOK_REGISTRY"
+        [[ "${ORM_FAIL_ADD_AFTER_WRITE:-0}" != 1 ]]
+        ;;
+    delete)
+        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" ]]
+        [[ " $* " == *' --manual '* && " $* " == *' --category Whostmgr '* \
+            && " $* " == *' --event Accounts::Remove '* && " $* " == *' --stage post '* \
+            && " $* " == *' --action=--run '* && " $* " != *' --escalateprivs '* ]]
+        rm -f -- "$ORM_HOOK_REGISTRY"
+        [[ "${ORM_FAIL_DELETE_AFTER_REMOVE:-0}" != 1 ]]
+        ;;
+    *) exit 2 ;;
+esac
+SH
+chmod 0755 "$ORM_MANAGE_HOOKS"
+
+orm_ensure_account_remove_hook
+[[ "$ORM_ACCOUNT_REMOVE_HOOK_ADDED" -eq 1 ]]
+orm_account_remove_hook_state
+ORM_ACCOUNT_REMOVE_HOOK_ADDED=0
+orm_ensure_account_remove_hook
+[[ "$ORM_ACCOUNT_REMOVE_HOOK_ADDED" -eq 0 ]]
+
+registered_hook="$ORM_ACCOUNT_REMOVE_HOOK"
+missing_hook="$test_root/missing-account-remove-hook"
+ORM_ACCOUNT_REMOVE_HOOK="$missing_hook"
+if orm_ensure_account_remove_hook; then
+    printf 'a missing account-removal executable was incorrectly accepted.\n' >&2
+    exit 1
+fi
+[[ "$(<"$ORM_HOOK_REGISTRY")" == "$registered_hook|post|script|0" && ! -e "$missing_hook" ]] \
+    || { printf 'missing-hook validation changed the registration or created a target.\n' >&2; exit 1; }
+ORM_ACCOUNT_REMOVE_HOOK="$registered_hook"
+
+printf '%s\n' "$registered_hook|post|script|0" >>"$ORM_HOOK_REGISTRY"
+state=0
+orm_account_remove_hook_state || state=$?
+[[ "$state" -eq 2 ]]
+if orm_ensure_account_remove_hook; then
+    printf 'duplicate account-removal hooks were incorrectly accepted.\n' >&2
+    exit 1
+fi
+printf '%s|post|script|0\n' "$registered_hook" >"$ORM_HOOK_REGISTRY"
+
+orm_remove_account_remove_hook
+[[ "$ORM_ACCOUNT_REMOVE_HOOK_REMOVED" -eq 1 ]]
+state=0
+orm_account_remove_hook_state || state=$?
+[[ "$state" -eq 1 ]]
+
+ORM_ACCOUNT_REMOVE_HOOK_ADDED=0
+export ORM_FAIL_ADD_AFTER_WRITE=1
+if orm_ensure_account_remove_hook; then
+    printf 'partial account-removal hook registration was incorrectly reported as success.\n' >&2
+    exit 1
+fi
+unset ORM_FAIL_ADD_AFTER_WRITE
+[[ "$ORM_ACCOUNT_REMOVE_HOOK_ADDED" -eq 1 ]]
+orm_remove_account_remove_hook
+
+ORM_ACCOUNT_REMOVE_HOOK_ADDED=0
+orm_ensure_account_remove_hook
+export ORM_FAIL_DELETE_AFTER_REMOVE=1
+orm_remove_account_remove_hook
+unset ORM_FAIL_DELETE_AFTER_REMOVE
+[[ "$ORM_ACCOUNT_REMOVE_HOOK_REMOVED" -eq 1 ]]
+state=0
+orm_account_remove_hook_state || state=$?
+[[ "$state" -eq 1 ]]
+
+printf 'Account removal hook registration checks passed.\n'

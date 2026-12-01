@@ -121,6 +121,41 @@ sub auto_provision {
     return \%response;
 }
 
+sub account_removed {
+    my ($self, $username) = @_;
+    my $action = 'account.remove.cleanup';
+    return _fleet_failure('invalid_request', 'invalid', $action, 0)
+        if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $manager = $self->{instance_manager};
+    my $result = eval { $manager->remove_removed_account($username) }
+        if defined($manager) && eval { $manager->can('remove_removed_account') };
+    if (ref($result) ne 'HASH') {
+        my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
+        return _fleet_failure('operation_failed', $username, $action, $audited);
+    }
+    my $outcome = defined($result->{outcome}) && !ref($result->{outcome})
+        && $result->{outcome} =~ /\A(?:removed|not_managed|already_clean|cleanup_pending)\z/
+        ? $result->{outcome} : 'cleanup_pending';
+    my $success = $result->{success} && $outcome ne 'cleanup_pending';
+    my $audit_result = $success ? 'success'
+        : defined($result->{error}) && !ref($result->{error})
+            && $result->{error} =~ /\A(?:account_still_present|identity_reused|service_unavailable|operation_in_progress|manifest_unavailable|storage_unavailable)\z/
+            ? $result->{error} : 'cleanup_pending';
+    my $state = $success && $outcome eq 'not_managed' ? 'not_configured'
+        : $success ? 'stopped' : 'unavailable';
+    my $audited = _audit_event($self, 0, $username, $action, $audit_result, $state);
+    my %response = (
+        action => $action,
+        audit_logged => $audited ? JSON::PP::true : JSON::PP::false,
+        outcome => $outcome,
+        success => $success ? JSON::PP::true : JSON::PP::false,
+        username => $username,
+        version => 1,
+    );
+    $response{error} = $audit_result if !$success;
+    return \%response;
+}
+
 sub backup {
     my ($self, $username, $action, $backup_id) = @_;
     return _failure('invalid_request') if !defined($username) || ref($username)
@@ -927,7 +962,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 

@@ -160,12 +160,14 @@ sub run {
                         || $request->{operation} eq 'fleet.backup.restore'
                         || $request->{operation} =~ /\Afleet\.backup\.batch\./
                         || $request->{operation} eq 'fleet.auto_provision'
+                        || $request->{operation} eq 'fleet.account_removed'
                         || $request->{operation} eq 'fleet.migrate'
                         || $request->{operation} eq 'fleet.auth.rotate'
                         || $request->{operation} eq 'fleet.recovery.repair') ? 1
                     : $MUTATION_RATE_LIMIT_PER_SECOND;
                 my $rate_window = ($request->{operation} eq 'instance.auth.rotate' || $request->{operation} eq 'instance.auth.disable'
-                    || $request->{operation} eq 'fleet.auto_provision') ? 60
+                    || $request->{operation} eq 'fleet.auto_provision'
+                    || $request->{operation} eq 'fleet.account_removed') ? 60
                     : $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.command'
                         || $request->{operation} eq 'fleet.migration.preflight' ? 5
                     : $request->{operation} eq 'fleet.recovery.scan' ? 15
@@ -174,7 +176,7 @@ sub run {
                     || $request->{operation} eq 'fleet.backup.create' || $request->{operation} eq 'fleet.backup.restore'
                     || $request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
                     || $request->{operation} eq 'fleet.recovery.repair') ? 60 : 1;
-                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.summary|fleet\.auto_provision|fleet\.diagnostics|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
+                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.summary|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
                 if (!_rate_allowed(\%rates, $peer_uid, $now, $limit, $root_read, $rate_window, $rate_bucket)) {
                     if ($request->{operation} eq 'fleet.diagnostics') {
@@ -273,6 +275,7 @@ sub _rate_bucket_for {
     my $username = $request->{username} // '';
     return 'fleet.control' if $operation eq 'fleet.control';
     return 'fleet.auto_provision:' . $username if $operation eq 'fleet.auto_provision';
+    return 'fleet.account_removed:' . $username if $operation eq 'fleet.account_removed';
     return 'fleet.list' if $operation eq 'fleet.list';
     return 'fleet.summary' if $operation eq 'fleet.summary';
     return 'fleet.backup.batch' if $operation =~ /\Afleet\.backup\.batch\./;

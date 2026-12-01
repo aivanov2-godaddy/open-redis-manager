@@ -1,5 +1,6 @@
 # Unreleased development notes
 
+- cPanel account removal now has a root-run post hook and broker cleanup path. It checks account and group identity reuse, verifies the exact ORM instance template and enablement link, stops per-account services, and removes only bounded ORM-owned files while preserving shared state. Disposable fixture tests cover retries, identity reuse, service failures, symlinks, hard links, and unexpected directories. Current-source callback and cleanup/retry behavior passed on one disposable cPanel 138.0 build 29 host; if an account process is still exiting, the hook leaves verified paths root-private and an administrator must retry after confirming the process has stopped and the 60-second broker rate limit has expired. See the [validation record](validation/records/2026-12-01-account-removal-current-source.md).
 - The signed updater now preserves newline-delimited JSON audit records when appending release events. Regression coverage verifies an existing record and the newly appended record each decode independently.
 - WHM recovery can scan the bounded ORM account data tree and restore account ownership and private modes for directories, single-link regular files, and the canonical Redis socket while the service is stopped or failed. It preserves file bytes and refuses symlinks, hard links, other special files, unexpected owners/groups, cross-device paths, and resource-limit overflow. Live cPanel validation remains open.
 
@@ -12,7 +13,7 @@
 - The signed-update UI and guide now explain that an installed fixed allowlist cannot preview later packages with new paths, and direct RC17-to-RC18 transitions through the reviewed root-only CLI bootstrap. Signature, allowlist, and manifest conflict checks remain mandatory.
 - The provider-policy broker accepts legacy empty JSON arrays for package and reseller maps as empty maps while continuing to reject non-empty arrays. Existing policy files are read compatibly without a package-update migration.
 
-**Updated:** 2026-11-30
+**Updated:** 2026-12-01
 
 **Release candidate:** `0.1.0-rc.19` packages source commit `42752473f5b48341908352ed5223df08c8a13049` (merged through PR #339). Its signed update passed on one owner-designated disposable test system. It is not a public release; the broader host-support, authenticated workflow, and compatibility gates remain open. See the [sanitized RC19 validation record](validation/records/2026-11-30-rc19-source-matched-update-live.md).
 

@@ -21,6 +21,11 @@ sub new {
             return undef if !@entry || !defined($entry[0]) || !defined($entry[2]);
             return { name => $entry[0], uid => $entry[2], gid => $entry[3] };
         },
+        lookup_gid => $args{lookup_gid} // sub {
+            my @entry = getgrgid($_[0]);
+            return undef if !@entry || !defined($entry[0]) || !defined($entry[2]);
+            return { name => $entry[0], gid => $entry[2] };
+        },
     }, $class;
 }
 
@@ -84,6 +89,48 @@ sub resolve_name {
     my $account = $self->resolve_account($entry->{uid});
     return undef if ref($account) ne 'HASH' || $account->{name} ne $username || $account->{gid} != $entry->{gid};
     return $account;
+}
+
+sub identity_available {
+    my ($self, $username, $uid) = @_;
+    return undef if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+        || !defined($uid) || ref($uid) || $uid !~ /\A[1-9][0-9]*\z/;
+
+    my $name_used = $self->username_in_use($username);
+    return undef if !defined($name_used);
+    return 0 if $name_used;
+    my $uid_used = $self->uid_in_use($uid);
+    return defined($uid_used) && !$uid_used ? 1 : defined($uid_used) ? 0 : undef;
+}
+
+sub username_in_use {
+    my ($self, $username) = @_;
+    return undef if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my ($entry, $failed);
+    eval { $entry = $self->{lookup_name}->($username); 1 } or $failed = 1;
+    return undef if $failed || (defined($entry) && ref($entry) ne 'HASH');
+    return ref($entry) eq 'HASH' ? 1 : 0;
+}
+
+sub uid_in_use {
+    my ($self, $uid) = @_;
+    return undef if !defined($uid) || ref($uid) || $uid !~ /\A[1-9][0-9]*\z/;
+    my ($entry, $failed);
+    eval { $entry = $self->{lookup}->($uid); 1 } or $failed = 1;
+    return undef if $failed || (defined($entry) && ref($entry) ne 'HASH');
+    return ref($entry) eq 'HASH' ? 1 : 0;
+}
+
+sub gid_in_use {
+    my ($self, $gid) = @_;
+    return undef if !defined($gid) || ref($gid) || $gid !~ /\A[0-9]+\z/;
+    my ($entry, $failed);
+    eval { $entry = $self->{lookup_gid}->($gid); 1 } or $failed = 1;
+    return undef if $failed || (defined($entry) && ref($entry) ne 'HASH');
+    return 0 if !defined($entry);
+    return undef if !defined($entry->{gid}) || ref($entry->{gid}) || $entry->{gid} !~ /\A[0-9]+\z/
+        || $entry->{gid} != $gid;
+    return 1;
 }
 
 1;
