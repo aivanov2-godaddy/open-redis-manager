@@ -31,7 +31,7 @@ foreach ([
     require_once $path;
 }
 
-$fleet = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary();
+$fleet = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary(true, true);
 $now = time();
 $audit = (new \Orm\Security\WhmAuditLog())->read(max(0, $now - 86400), $now);
 $policy = (new \Orm\Security\WhmSecurityReportPolicyStore())->load();

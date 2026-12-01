@@ -199,7 +199,7 @@ try {
     }
     $result['measured_window'] = true;
 
-    $fleet = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary();
+    $fleet = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary(true, true);
     $podman = is_array($fleet['podman_metrics'] ?? null) ? $fleet['podman_metrics'] : [];
     $brokerWindow = is_array($podman['counter_window'] ?? null) ? $podman['counter_window'] : [];
     if (!is_array($fleet) || ($fleet['success'] ?? false) !== true

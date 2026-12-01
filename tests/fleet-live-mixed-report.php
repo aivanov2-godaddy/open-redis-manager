@@ -4,11 +4,18 @@ require_once __DIR__ . '/../src/Orm/Cpanel/BrokerClient.php';
 require_once __DIR__ . '/../src/Orm/Security/WhmSecurityReport.php';
 require_once __DIR__ . '/../src/Orm/Security/WhmSecurityReportPolicyStore.php';
 
-$summary = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary(true);
+$summary = (new \Orm\Cpanel\BrokerClient())->requestFleetSummary(true, true);
 if (!is_array($summary) || $summary['managed_count'] !== 2
     || $summary['metrics']['fresh_accounts'] !== 2
     || $summary['metrics']['latest_sampled_at'] - $summary['metrics']['oldest_sampled_at'] !== 60) {
     throw new \RuntimeException('The broker did not return the two synthetic sample bounds.');
+}
+foreach (['rate', 'auth_rate'] as $prefix) {
+    $field = $prefix . '_window_earliest_end_at';
+    if ($summary['metrics'][$field] !== $summary['metrics']['oldest_sampled_at']
+        || $summary['backend_metrics']['redis'][$field] !== $summary['metrics'][$field]) {
+        throw new \RuntimeException('The broker did not preserve the synthetic oldest counter endpoint.');
+    }
 }
 $report = \Orm\Security\WhmSecurityReport::build($summary, [
     'success' => true, 'partial' => false, 'records' => [], 'sources' => [],

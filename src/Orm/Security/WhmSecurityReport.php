@@ -132,18 +132,25 @@ final class WhmSecurityReport
             && is_int($metrics['rate_window_earliest_start_at'] ?? null) && $metrics['rate_window_earliest_start_at'] >= 0
             && $metrics['rate_window_earliest_start_at'] <= 9_999_999_999
             && is_int($metrics['rate_window_latest_end_at'] ?? null) && $metrics['rate_window_latest_end_at'] >= 0
-            && $metrics['rate_window_latest_end_at'] <= 9_999_999_999;
+            && $metrics['rate_window_latest_end_at'] <= 9_999_999_999
+            && is_int($metrics['rate_window_earliest_end_at'] ?? null) && $metrics['rate_window_earliest_end_at'] >= 0
+            && $metrics['rate_window_earliest_end_at'] <= 9_999_999_999;
         if ($ratesValid && $metrics['rate_accounts'] === 0) {
             $ratesValid = $metrics['max_evictions_per_window'] === 0
                 && $metrics['max_operations_per_second'] === 0
                 && $metrics['rate_window_min_seconds'] === 0 && $metrics['rate_window_max_seconds'] === 0
                 && $metrics['rate_window_earliest_start_at'] === 0 && $metrics['rate_window_latest_end_at'] === 0
+                && $metrics['rate_window_earliest_end_at'] === 0
                 && $metrics['eviction_activity_accounts'] === 0;
         } elseif ($ratesValid) {
             $ratesValid = $metrics['rate_window_min_seconds'] >= 1
                 && $metrics['rate_window_max_seconds'] >= $metrics['rate_window_min_seconds']
                 && $metrics['rate_window_max_seconds'] <= self::MAX_RATE_WINDOW_SECONDS
                 && $metrics['rate_window_earliest_start_at'] <= $metrics['rate_window_latest_end_at']
+                && $metrics['rate_window_earliest_end_at'] >= $generatedAt - self::MAX_RATE_WINDOW_SECONDS
+                && $metrics['rate_window_earliest_end_at'] > 0
+                && $metrics['rate_window_earliest_end_at'] >= $metrics['rate_window_earliest_start_at']
+                && $metrics['rate_window_earliest_end_at'] <= $metrics['rate_window_latest_end_at']
                 && $metrics['rate_window_latest_end_at'] <= $generatedAt
                 && $metrics['rate_window_latest_end_at'] >= $generatedAt - self::MAX_RATE_WINDOW_SECONDS;
         }
@@ -162,19 +169,27 @@ final class WhmSecurityReport
             && $metrics['auth_rate_window_earliest_start_at'] <= 9_999_999_999
             && is_int($metrics['auth_rate_window_latest_end_at'] ?? null)
             && $metrics['auth_rate_window_latest_end_at'] >= 0
-            && $metrics['auth_rate_window_latest_end_at'] <= 9_999_999_999;
+            && $metrics['auth_rate_window_latest_end_at'] <= 9_999_999_999
+            && is_int($metrics['auth_rate_window_earliest_end_at'] ?? null)
+            && $metrics['auth_rate_window_earliest_end_at'] >= 0
+            && $metrics['auth_rate_window_earliest_end_at'] <= 9_999_999_999;
         if ($authRatesValid && $metrics['auth_rate_accounts'] === 0) {
             $authRatesValid = $metrics['max_auth_failures_per_window'] === 0
                 && $metrics['auth_rate_window_min_seconds'] === 0
                 && $metrics['auth_rate_window_max_seconds'] === 0
                 && $metrics['auth_rate_window_earliest_start_at'] === 0
                 && $metrics['auth_rate_window_latest_end_at'] === 0
+                && $metrics['auth_rate_window_earliest_end_at'] === 0
                 && $metrics['auth_failure_accounts'] === 0;
         } elseif ($authRatesValid) {
             $authRatesValid = $metrics['auth_rate_window_min_seconds'] >= 1
                 && $metrics['auth_rate_window_max_seconds'] >= $metrics['auth_rate_window_min_seconds']
                 && $metrics['auth_rate_window_max_seconds'] <= self::MAX_RATE_WINDOW_SECONDS
                 && $metrics['auth_rate_window_earliest_start_at'] <= $metrics['auth_rate_window_latest_end_at']
+                && $metrics['auth_rate_window_earliest_end_at'] >= $generatedAt - self::MAX_RATE_WINDOW_SECONDS
+                && $metrics['auth_rate_window_earliest_end_at'] > 0
+                && $metrics['auth_rate_window_earliest_end_at'] >= $metrics['auth_rate_window_earliest_start_at']
+                && $metrics['auth_rate_window_earliest_end_at'] <= $metrics['auth_rate_window_latest_end_at']
                 && $metrics['auth_rate_window_latest_end_at'] <= $generatedAt
                 && $metrics['auth_rate_window_latest_end_at'] >= $generatedAt - self::MAX_RATE_WINDOW_SECONDS;
         }
@@ -468,6 +483,7 @@ final class WhmSecurityReport
             'rate_missing_accounts', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
             'rate_window_max_seconds', 'rate_window_min_seconds',
         ];
+        array_push($expectedFields, 'rate_window_earliest_end_at', 'auth_rate_window_earliest_end_at');
         sort($expectedFields);
         $sumFields = [
             'rate_accounts', 'rate_missing_accounts', 'eviction_activity_accounts',
@@ -506,6 +522,16 @@ final class WhmSecurityReport
                     ['max_auth_failures_per_window', 'auth_failure_accounts'], $generatedAt)) {
                 return false;
             }
+            foreach (['rate', 'auth_rate'] as $prefix) {
+                $oldest = $bucket[$prefix . '_window_earliest_end_at'];
+                $latest = $bucket[$prefix . '_window_latest_end_at'];
+                if (($bucket[$prefix . '_accounts'] === 0 && $oldest !== 0)
+                    || ($bucket[$prefix . '_accounts'] > 0 && ($oldest < 1 || $oldest > $latest
+                        || $oldest < $bucket[$prefix . '_window_earliest_start_at']
+                        || $oldest < $generatedAt - self::MAX_RATE_WINDOW_SECONDS))) {
+                    return false;
+                }
+            }
             foreach ($sumFields as $field) {
                 $sums[$field] += $bucket[$field];
             }
@@ -538,6 +564,15 @@ final class WhmSecurityReport
             $minimums = array_map(static fn (string $backend): int => $backendMetrics[$backend][$minField], $measured);
             $expectedMinimum = $minimums === [] ? 0 : min($minimums);
             if (!is_int($metrics[$minField] ?? null) || $metrics[$minField] !== $expectedMinimum) {
+                return false;
+            }
+        }
+        foreach (['rate', 'auth_rate'] as $prefix) {
+            $field = $prefix . '_window_earliest_end_at';
+            $measured = array_values(array_filter(['redis', 'valkey'], static fn (string $backend): bool =>
+                $backendMetrics[$backend][$prefix . '_accounts'] > 0));
+            $values = array_map(static fn (string $backend): int => $backendMetrics[$backend][$field], $measured);
+            if (($metrics[$field] ?? null) !== ($values === [] ? 0 : min($values))) {
                 return false;
             }
         }

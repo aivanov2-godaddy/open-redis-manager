@@ -34,6 +34,10 @@ is(parse_request('{"operation":"fleet.summary.v2","version":1}' . "\n")->{operat
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v2' }, 1),
     Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1),
     'share the rate limit between legacy and versioned fleet summaries');
+is(parse_request('{"operation":"fleet.summary.v3","version":1}' . "\n")->{operation},
+    'fleet.summary.v3', 'accept the v3 summary request');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v3' }, 1),
+    Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1), 'share the v3 summary rate limit');
 my $auto_provision_frame = '{"operation":"fleet.auto_provision","username":"ormauto","version":1}' . "\n";
 is(parse_request($auto_provision_frame)->{username}, 'ormauto',
     'accept the canonical root account-create provisioning frame');
