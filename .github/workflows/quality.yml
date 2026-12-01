@@ -36,6 +36,7 @@ jobs:
           set -euo pipefail
           php tests/account-create-hook.php
           php tests/account-remove-hook.php
+          php tests/hook-delivery-unconfirmed.php
           php tests/backend-discovery.php
           php tests/cpanel-account-context.php
           php tests/cpanel-application-discovery.php
@@ -185,6 +186,8 @@ jobs:
         run: php tests/account-create-hook.php
       - name: Check account-removal hook input validation
         run: php tests/account-remove-hook.php
+      - name: Check account hook delivery uncertainty
+        run: php tests/hook-delivery-unconfirmed.php
       - name: Check provider package policy storage
         run: php tests/provider-policy-store.php
       - name: Check provider package policy UI guards
