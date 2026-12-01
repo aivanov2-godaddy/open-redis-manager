@@ -92,12 +92,17 @@ if ($checkSourceMatch || $confirmReportWrite || $confirmPolicyRoundtrip) {
         'packaging/systemd/orm-podman-metrics.service' => '/etc/systemd/system/orm-podman-metrics.service',
         'packaging/systemd/orm-podman-metrics.timer' => '/etc/systemd/system/orm-podman-metrics.timer',
     ];
-    $brokerSources = glob($sourceRoot . '/src/Orm/Broker/*.pm') ?: [];
-    sort($brokerSources, SORT_STRING);
-    foreach ($brokerSources as $brokerSource) {
-        $relativePath = 'src/Orm/Broker/' . basename($brokerSource);
-        $sourceMatches[$relativePath] = ORM_INSTALL_ROOT . '/lib/Orm/Broker/' . basename($brokerSource);
+    if (!is_file($sourceRoot . '/tests/whm-live-report-source-map.php')) {
+        fwrite(STDERR, "The source checkout is missing the broker module map verifier.\n");
+        exit(2);
     }
+    require_once $sourceRoot . '/tests/whm-live-report-source-map.php';
+    $brokerSources = ormReportBrokerSourceMap($sourceRoot);
+    if ($brokerSources === null) {
+        fwrite(STDERR, "The source checkout has an incomplete or invalid broker module map.\n");
+        exit(2);
+    }
+    $sourceMatches += $brokerSources;
 
     $hashRegularFile = static function (string $path): ?string {
         clearstatcache(true, $path);
@@ -118,8 +123,11 @@ if ($checkSourceMatch || $confirmReportWrite || $confirmPolicyRoundtrip) {
             $sourceMismatches[] = $relativePath;
         }
     }
-    if ($brokerSources === []) {
-        $sourceMismatches[] = 'src/Orm/Broker/*.pm';
+    $harnessHash = $hashRegularFile(__FILE__);
+    $checkoutHarnessHash = $hashRegularFile($sourceRoot . '/tests/whm-live-security-report-form.php');
+    if (!is_string($harnessHash) || !is_string($checkoutHarnessHash)
+        || !hash_equals($checkoutHarnessHash, $harnessHash)) {
+        $sourceMismatches[] = 'tests/whm-live-security-report-form.php';
     }
     if ($sourceMismatches !== []) {
         fwrite(STDERR, "Live WHM mutation smoke requires exact installed/source matches; mismatches: "
