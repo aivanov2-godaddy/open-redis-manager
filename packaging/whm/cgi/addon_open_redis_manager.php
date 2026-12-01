@@ -36,8 +36,25 @@ $securityReportPolicyStore = new \Orm\Security\WhmSecurityReportPolicyStore();
 $securityReportPolicy = $rootAuthorized ? $securityReportPolicyStore->load() : null;
 $fleetOffset = filter_var($_GET['offset'] ?? 0, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 10000]]);
 $fleetOffset = $fleetOffset === false ? 0 : $fleetOffset;
+$fleetSearchMode = isset($_GET['fleet_query']) || isset($_GET['fleet_state']);
+$fleetQuery = $_GET['fleet_query'] ?? '';
+$fleetState = $_GET['fleet_state'] ?? 'all';
+$fleetSearchValid = is_string($fleetQuery) && preg_match('/\A[a-zA-Z0-9_-]{0,16}\z/', $fleetQuery) === 1
+    && is_string($fleetState) && in_array($fleetState, ['all', 'running', 'starting', 'stopping', 'stopped', 'failed', 'unhealthy'], true);
+$fleetQuery = $fleetSearchValid ? $fleetQuery : '';
+$fleetState = $fleetSearchValid ? $fleetState : 'all';
 $fleetClient = new \Orm\Cpanel\BrokerClient();
-$fleetPage = $rootAuthorized ? $fleetClient->requestFleetPage($fleetOffset) : null;
+$fleetPage = $rootAuthorized && $fleetSearchValid
+    ? ($fleetSearchMode ? $fleetClient->requestFleetPage($fleetOffset, $fleetQuery, $fleetState)
+        : $fleetClient->requestFleetPage($fleetOffset)) : null;
+$fleetPageUrl = static function (int $offset) use ($fleetSearchMode, $fleetQuery, $fleetState): string {
+    $params = ['offset' => $offset];
+    if ($fleetSearchMode) {
+        $params['fleet_query'] = $fleetQuery;
+        $params['fleet_state'] = $fleetState;
+    }
+    return '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+};
 $providerEventStatus = $rootAuthorized ? $fleetClient->providerEventStatus() : null;
 $providerEventQueue = $rootAuthorized ? $fleetClient->providerEventQueueStatus() : null;
 $providerEventMessage = null;
@@ -907,6 +924,7 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-entry h1{display:flex;align-items:center;gap:10px}
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-security-report{max-width:1200px;margin:22px 0;padding:24px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-security-report *{box-sizing:border-box}
@@ -1212,25 +1230,30 @@ WHM::header('Open Redis Manager', 0, 0);
             <details><summary>Signals not evaluated</summary><ul><?php foreach ($securityReport['unmeasured'] as $signal => $reason): ?><li><?= htmlspecialchars(ucwords(str_replace('_', ' ', $signal)), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>: <?= htmlspecialchars($reason, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li><?php endforeach; ?></ul></details>
           <?php endif; ?>
         </section>
-      <?php if ($fleetPage === null): ?>
-        <p role="status">The managed-instance inventory is unavailable. Backend discovery and existing services are unchanged.</p>
-      <?php else: ?>
-        <?php $fleetPageCount = count($fleetPage['entries']); $fleetFirstAccount = $fleetPageCount > 0 ? $fleetOffset + 1 : 0; $fleetLastAccount = $fleetOffset + $fleetPageCount; ?>
-        <p><strong><?= htmlspecialchars((string) $fleetPage['total'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> verified configured ORM accounts in the full inventory. Showing <?= $fleetPageCount > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'no accounts' ?> of <?= htmlspecialchars((string) $fleetPage['total'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
-        <p>State counts for this page only (<?= $fleetPageCount ?> accounts): running <?= $fleetPageStateCounts['running'] ?>, stopped <?= $fleetPageStateCounts['stopped'] ?>, starting <?= $fleetPageStateCounts['starting'] ?>, stopping <?= $fleetPageStateCounts['stopping'] ?>, failed <?= $fleetPageStateCounts['failed'] ?>, unverifiable <?= $fleetPageStateCounts['unhealthy'] ?>. “Unverifiable” means ORM could not confirm the manifest, ownership, or service state.</p>
-        <?php if ($fleetPage['total'] > 0): ?>
-        <label for="orm-fleet-search">Search this page</label>
-        <input id="orm-fleet-search" type="search" autocomplete="off">
+      <form method="get" class="orm-fleet-search">
+        <label for="orm-fleet-search">Search all managed accounts</label>
+        <input id="orm-fleet-search" name="fleet_query" type="search" maxlength="16" pattern="[A-Za-z0-9_-]*" value="<?= htmlspecialchars($fleetQuery, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" autocomplete="off">
         <label for="orm-fleet-state">Filter by state</label>
-        <select id="orm-fleet-state">
-          <option value="">All states</option>
-          <option value="running">Running</option>
-          <option value="starting">Starting</option>
-          <option value="stopping">Stopping</option>
-          <option value="stopped">Stopped</option>
-          <option value="failed">Failed</option>
-          <option value="unhealthy">Unverifiable</option>
+        <select id="orm-fleet-state" name="fleet_state">
+          <?php foreach (['all' => 'All states', 'running' => 'Running', 'starting' => 'Starting', 'stopping' => 'Stopping', 'stopped' => 'Stopped', 'failed' => 'Failed', 'unhealthy' => 'Unverifiable'] as $value => $label): ?>
+            <option value="<?= $value ?>"<?= $fleetState === $value ? ' selected' : '' ?>><?= $label ?></option>
+          <?php endforeach; ?>
         </select>
+        <button type="submit">Search</button>
+      </form>
+      <?php if ($fleetPage === null): ?>
+        <p role="status"><?= !$fleetSearchValid ? 'Enter up to 16 account-name letters, digits, underscores, or hyphens and choose a valid state.' : 'The managed-instance inventory or requested page could not be verified. Search again to return to the first page.' ?></p>
+      <?php else: ?>
+        <?php $fleetPageCount = count($fleetPage['entries']); $fleetScanned = $fleetSearchMode ? $fleetPage['scanned'] : $fleetPageCount; $fleetFirstAccount = $fleetScanned > 0 ? $fleetOffset + 1 : 0; $fleetLastAccount = $fleetOffset + $fleetScanned; ?>
+        <?php if ($fleetSearchMode): ?>
+          <p><strong><?= (int) $fleetPage['total'] ?></strong> verified configured accounts match the name. Checked <?= $fleetScanned > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'none' ?> for this page; <?= $fleetPageCount ?> <?= $fleetState === 'all' ? 'shown' : 'match or have an unverifiable state' ?>. State matches across other pages are not counted.</p>
+          <?php if ($fleetPage['unverified'] > 0): ?><p role="status"><?= (int) $fleetPage['unverified'] ?> inventory entries could not be verified and were not searched. Review the fleet summary for coverage.</p><?php endif; ?>
+          <?php if ($fleetState !== 'all'): ?><p>Unverifiable states remain visible so unknown accounts are not hidden by the state filter. If no rows appear, use Next page to continue checking.</p><?php endif; ?>
+        <?php else: ?>
+          <p><strong><?= (int) $fleetPage['total'] ?></strong> verified configured ORM accounts in the full inventory. Showing <?= $fleetPageCount > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'no accounts' ?> of <?= (int) $fleetPage['total'] ?>.</p>
+        <?php endif; ?>
+        <p>State counts for displayed rows only (<?= $fleetPageCount ?> accounts): running <?= $fleetPageStateCounts['running'] ?>, stopped <?= $fleetPageStateCounts['stopped'] ?>, starting <?= $fleetPageStateCounts['starting'] ?>, stopping <?= $fleetPageStateCounts['stopping'] ?>, failed <?= $fleetPageStateCounts['failed'] ?>, unverifiable <?= $fleetPageStateCounts['unhealthy'] ?>. “Unverifiable” means ORM could not confirm the manifest, ownership, or service state.</p>
+        <?php if ($fleetPage['total'] > 0): ?>
         <p>Each row shows snapshots retained for that account. Migration is available for running Redis instances only. Stop all application writers before using it; service connections will be interrupted while the snapshot is validated and the backend is switched.</p>
         <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes; older retained samples are stale. Missing or invalid samples are unknown and are never treated as zero.</p>
         <?php if ($fleetBatchMessage !== null): ?><p role="<?= $fleetBatchMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetBatchMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
@@ -1419,20 +1442,11 @@ WHM::header('Open Redis Manager', 0, 0);
           </tbody>
         </table>
         <nav aria-label="Managed account pages">
-          <?php if ($fleetOffset > 0): ?><a href="?offset=<?= max(0, $fleetOffset - 4) ?>">Previous page</a><?php endif; ?>
-          <?php if ($fleetOffset + count($fleetPage['entries']) < $fleetPage['total']): ?><a href="?offset=<?= $fleetOffset + 4 ?>">Next page</a><?php endif; ?>
+          <?php if ($fleetOffset > 0): ?><a href="<?= htmlspecialchars($fleetPageUrl(max(0, $fleetOffset - 4)), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">Previous page</a><?php endif; ?>
+          <?php if ($fleetOffset + $fleetScanned < $fleetPage['total']): ?><a href="<?= htmlspecialchars($fleetPageUrl($fleetOffset + $fleetScanned), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">Next page</a><?php endif; ?>
         </nav>
         <script>
           (() => {
-            const search = document.getElementById('orm-fleet-search');
-            const state = document.getElementById('orm-fleet-state');
-            const rows = [...document.querySelectorAll('#orm-fleet-rows tr')];
-            const filter = () => rows.forEach(row => {
-              row.hidden = !row.dataset.account.toLowerCase().includes(search.value.trim().toLowerCase())
-                || (state.value !== '' && row.dataset.state !== state.value);
-            });
-            search.addEventListener('input', filter);
-            state.addEventListener('change', filter);
             for (const formId of ['orm-fleet-batch-create', 'orm-fleet-batch-restore']) {
               const form = document.getElementById(formId);
               form?.addEventListener('submit', event => {

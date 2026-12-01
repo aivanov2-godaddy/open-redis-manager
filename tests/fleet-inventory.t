@@ -334,6 +334,30 @@ is($last->{entries}[1]->{username}, 'acct34', 'retain sorted account names on th
 is($last->{entries}[1]->{state}, 'stopped', 'retain a verifiable stopped service state');
 ok(!$inventory->page(36)->{success}, 'reject out-of-range page offsets');
 ok(!$inventory->page(-1)->{success}, 'reject negative page offsets');
+@Local::FleetManager::STATUS_CALLS = ();
+my $search = $inventory->search_page(0, 'ACCT3', 'running');
+ok($search->{success}, 'search the full verified inventory case-insensitively');
+is($search->{total}, 6, 'count name matches independently of state');
+is($search->{scanned}, 4, 'scan no more than four state candidates');
+is(scalar @Local::FleetManager::STATUS_CALLS, 4, 'bound search service calls to one page');
+is_deeply([map { $_->{username} } @{$search->{entries}}], ['acct31', 'acct32'],
+    'retain unknown states when filtering for running instances');
+ok($search->{unverified} >= 1, 'report unverified inventory coverage without revealing paths');
+my $next_search = $inventory->search_page(4, 'acct3', 'running');
+is($next_search->{scanned}, 2, 'scan only the remaining candidates on the last page');
+is(scalar @{$next_search->{entries}}, 0, 'allow a page with no state matches');
+ok(!$inventory->search_page(0, '../bad', 'all')->{success}, 'reject unsafe search text');
+ok(!$inventory->search_page(0, '', 'any')->{success}, 'reject unknown state filter');
+my $search_frame = '{"offset":0,"operation":"fleet.search","query":"acct3","state":"running","version":1}' . "\n";
+is(parse_request($search_frame)->{operation}, 'fleet.search', 'parse the fixed fleet search request');
+ok(!parse_request('{"offset":0,"operation":"fleet.search","query":"../x","state":"all","version":1}' . "\n"),
+    'reject invalid search frames');
+like(Orm::Broker::Handler->handle_frame($search_frame, 0, undef, undef, $inventory), qr/"scanned":4/,
+    'allow root to search a bounded page');
+like(Orm::Broker::Handler->handle_frame($search_frame, 10001, undef, undef, $inventory), qr/"error":"not_authorized"/,
+    'deny account peers from searching fleet data');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.search' }, 1), 'fleet.list',
+    'share the fleet listing rate bucket with search');
 my $request = '{"offset":0,"operation":"fleet.list","version":1}' . "\n";
 is(parse_request($request)->{operation}, 'fleet.list', 'accept the fixed fleet-list request');
 ok(!parse_request('{"offset":0,"operation":"fleet.list","scope":"all","version":1}' . "\n"),

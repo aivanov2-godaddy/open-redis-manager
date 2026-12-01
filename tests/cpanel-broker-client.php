@@ -447,6 +447,39 @@ $legacyFleet = new BrokerClient(static fn (string $request): string =>
 $assert($legacyFleet->requestFleetPage(0) !== null, 'Accept a valid fleet page from an older broker without package context.');
 $assert($fleet->requestFleetPage(-1) === null, 'Reject negative fleet offsets before sending.');
 
+$searchRequests = [];
+$searchRow = ['backend' => 'redis', 'backups' => [], 'backups_available' => true,
+    'state' => 'unhealthy', 'username' => 'demo', 'usage' => json_decode('{' . $fleetUsage . '}', true)['usage']];
+$searchPayload = ['entries' => [$searchRow], 'offset' => 4, 'scanned' => 4, 'success' => true,
+    'total' => 9, 'unverified' => 2, 'version' => 1];
+$searchClient = new BrokerClient(static function (string $request) use (&$searchRequests, &$searchPayload): string {
+    $searchRequests[] = $request;
+    return json_encode($searchPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$searchPage = $searchClient->requestFleetPage(4, 'dem', 'running');
+$assert($searchRequests[0] === "{\"offset\":4,\"operation\":\"fleet.search\",\"query\":\"dem\",\"state\":\"running\",\"version\":1}\n",
+    'Search the complete verified inventory through the fixed bounded request.');
+$assert($searchPage !== null && $searchPage['scanned'] === 4 && $searchPage['unverified'] === 2
+    && $searchPage['entries'][0]['state'] === 'unhealthy', 'Retain unknown state and partial inventory coverage.');
+$assert($searchClient->requestFleetPage(0, '../x', 'all') === null
+    && $searchClient->requestFleetPage(0, '', 'any') === null, 'Reject invalid search filters before exchange.');
+$searchPayload['scanned'] = 1;
+$assert($searchClient->requestFleetPage(4, 'dem', 'running') === null, 'Reject inconsistent scan windows.');
+$searchPayload['scanned'] = 4;
+$searchPayload['entries'][0]['state'] = 'stopped';
+$assert($searchClient->requestFleetPage(4, 'dem', 'running') === null, 'Reject mismatched known states.');
+$searchPayload['entries'][0]['state'] = 'running';
+$searchPayload['entries'][0]['username'] = 'other';
+$assert($searchClient->requestFleetPage(4, 'dem', 'running') === null, 'Reject account names outside the requested search.');
+$numericRows = [$searchRow, $searchRow];
+$numericRows[0]['username'] = '01';
+$numericRows[1]['username'] = '1';
+$numericPayload = ['entries' => $numericRows, 'offset' => 0, 'scanned' => 2, 'success' => true,
+    'total' => 2, 'unverified' => 0, 'version' => 1];
+$numericSearch = new BrokerClient(static fn (string $request): string => json_encode($numericPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert($numericSearch->requestFleetPage(0, '', 'all') !== null,
+    'Compare numeric account names lexically, matching the broker ordering.');
+
 $badFleet = new BrokerClient(static fn (string $request): string =>
     "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"../root\"}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
 );
