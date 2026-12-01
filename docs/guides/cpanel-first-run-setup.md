@@ -30,6 +30,8 @@ or:
 
 Run the command in cPanel Terminal or SSH as the cPanel account, then return to ORM and choose **Check again**. ORM then verifies the account-owned container directory and socket and presents connection examples. ORM does not run the package installation request in a web request because the first installation can download an image and exceed cPanel/PHP request timeouts.
 
+Do not delete or recreate the account during container installation. An installation can continue through separate cPanel or system processes, and an observed account-removal race left container state after removal. If installation is interrupted, an administrator should verify that installation work has stopped and inspect the account's cPanel container registry before attempting it again. A missing container in ORM's setup page alone does not establish that the earlier installation has stopped.
+
 ## Host prerequisites and unknown states
 
 The cPanel administrator must install and configure the EasyApache 4 container support packages, ensure the server uses a supported operating system, and enable user namespaces. ORM does not change host packages, kernel namespace policy, account shells, or CloudLinux/CageFS configuration. The setup guide links to cPanel's official administrator instructions when the account-level tool or packages are missing.
