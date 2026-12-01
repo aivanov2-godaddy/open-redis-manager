@@ -108,7 +108,8 @@ function ormSendAutoProvision(string $frame, string $username): string
         && !in_array($decoded['error'] ?? null, $failureErrors, true))) {
         return 'outcome_unconfirmed';
     }
-    return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';
+    return ($decoded['audit_logged'] ?? null) === true
+        ? ($decoded['success'] ? 'completed' : 'confirmed_failure') : 'audit_unconfirmed';
 }
 
 function ormReportAutoProvisionHook(string $state): void
@@ -133,8 +134,23 @@ try {
     $request = $event === null ? null : \Orm\Cpanel\AccountCreateHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountCreateHook::brokerFrame($request);
     if ($frame !== null) {
+        $queue = null;
+        $ticket = null;
+        try {
+            require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php';
+            $queue = new \Orm\Cpanel\HookRecoveryQueue();
+            $ticket = $queue->enqueue('auto_provision', $request['username']);
+        } catch (Throwable) {
+            // Provisioning remains best-effort if protected recovery storage is unavailable.
+        }
+        if (!is_string($ticket)) {
+            fwrite(STDERR, "ORM account-create hook recovery record is unavailable.\n");
+        }
         $status = ormSendAutoProvision($frame, $request['username']);
-        if ($status !== 'confirmed') {
+        if ($status === 'completed' && is_string($ticket) && !$queue->complete($ticket)) {
+            fwrite(STDERR, "ORM account-create hook recovery record needs review.\n");
+        }
+        if (!in_array($status, ['completed', 'confirmed_failure'], true)) {
             ormReportAutoProvisionHook($status);
         }
     }

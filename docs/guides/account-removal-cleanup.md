@@ -17,7 +17,25 @@ printf '%s\n' '{"context":{"category":"Whostmgr","event":"Accounts::Remove","poi
   | /usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php
 ```
 
-Replace `ACCOUNT` with the removed cPanel username. The retry remains subject to the broker's identity, unit, process, ownership, and path checks. No automatic retry queue or purge of uncertain files is installed.
+Replace `ACCOUNT` with the removed cPanel username. The retry remains subject to the broker's identity, unit, process, ownership, and path checks. No automatic retry or purge of uncertain files is installed.
+
+## Pending hook recovery
+
+Before a valid account-create or account-removal callback contacts the broker, the hook attempts to persist a record in the root-owned, mode-0700 `/var/lib/orm-hook-recovery` directory. Only a validated successful response with a confirmed broker audit clears it. A failure, lost response, audit uncertainty or process interruption leaves the record for administrator review. The callback still attempts its broker request when recovery storage is unavailable and emits a fixed stderr warning; storage failure, a full queue, a crash before persistence, and cPanel failing to deliver the hook can leave no record. The queue is bounded to 256 records and never silently expires unresolved entries.
+
+Run the following as root to list pending record IDs, actions, usernames and creation times. This output contains account identifiers and must be treated as private:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --list
+```
+
+Review cPanel's protected account records and ORM's audit and instance state before deciding whether work is needed. A pending record is not proof the broker did nothing. In particular, account names and UIDs can be reused: a queued create request must not be blindly replayed against a later account. After independently resolving or determining that no action is needed, remove the reviewed record explicitly:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --resolve RECORD_ID --confirm-resolved
+```
+
+Malformed records, unsafe ownership or modes, unexpected files and lock contention make the queue unavailable rather than being repaired or deleted automatically. Inspect the root-private directory and preserve evidence before correcting it. Uninstall preserves this directory and its records. This is an operator reconciliation queue; it does not provide automatic retry or exactly-once delivery.
 
 ## Live validation
 

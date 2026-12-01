@@ -16,6 +16,8 @@ account_create_hook|src/Orm/Cpanel/AccountCreateHook.php|/usr/local/cpanel/3rdpa
 account_create_hook_bin|bin/orm-account-create-hook.php|/usr/local/cpanel/3rdparty/bin/orm-account-create-hook.php|755
 account_remove_hook|src/Orm/Cpanel/AccountRemoveHook.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountRemoveHook.php|644
 account_remove_hook_bin|bin/orm-account-remove-hook.php|/usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php|755
+hook_recovery_queue|src/Orm/Cpanel/HookRecoveryQueue.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php|644
+hook_recovery_cli|bin/orm-hook-recovery.php|/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php|755
 broker_identity|src/Orm/Cpanel/BrokerIdentityVerifier.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerIdentityVerifier.php|644
 broker_client|src/Orm/Cpanel/BrokerClient.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php|644
 connection_details|src/Orm/Cpanel/ConnectionDetails.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ConnectionDetails.php|644
