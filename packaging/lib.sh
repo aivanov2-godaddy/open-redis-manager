@@ -46,27 +46,46 @@ ORM_CREATED_PROVIDER_EVENT_PATHS=()
 
 orm_die() { printf 'ORM installer: %s\n' "$*" >&2; exit 1; }
 
-# manage_hooks exposes a human-readable registry. Match only ORM's exact script
-# path under Whostmgr::Accounts::Create; refuse ambiguous duplicate registrations.
+# manage_hooks exposes a human-readable registry. Verify the complete fixed
+# descriptor, not just the executable path: a pre/blocking or privileged hook
+# would have different effects on cPanel account creation.
 orm_account_create_hook_state() {
     local listing
     [[ -x "$ORM_MANAGE_HOOKS" ]] || return 3
     listing="$("$ORM_MANAGE_HOOKS" list 2>/dev/null)" || return 3
-    printf '%s\n' "$listing" | awk -v expected="$ORM_ACCOUNT_CREATE_HOOK --run" '
-        /^[^[:space:]].*:[[:space:]]*$/ { category=$1; sub(/:$/, "", category); event=""; next }
+    printf '%s\n' "$listing" | awk -v script="$ORM_ACCOUNT_CREATE_HOOK" -v expected="$ORM_ACCOUNT_CREATE_HOOK --run" '
+        function finish_block() {
+            if (target_seen) {
+                appearances++
+                if (category == "Whostmgr" && event == "Accounts::Create" && stage == "post" && exectype == "script" \
+                    && escalate == "0" && hook == expected && stage_count == 1 && type_count == 1 \
+                    && escalate_count == 1 && hook_count == 1 && check_count == 0 \
+                    && blocking_count <= 1 && (blocking_count == 0 || blocking == "0")) matches++
+            }
+            hook=""; stage=""; exectype=""; escalate=""; blocking=""; target_seen=0
+            stage_count=0; type_count=0; escalate_count=0; hook_count=0; check_count=0; blocking_count=0
+        }
+        /^[[:space:]]*--[[:space:]]*$/ { finish_block(); next }
+        /^[^[:space:]].*:[[:space:]]*$/ {
+            finish_block(); category=$1; sub(/:$/, "", category); event=""; next
+        }
         /^[[:space:]]+[[:alnum:]_:]+:[[:space:]]*$/ {
             candidate=$1; sub(/:$/, "", candidate)
-            if (index(candidate, "::") > 0) event=candidate
-            next
+            if (index(candidate, "::") > 0) { finish_block(); event=candidate; next }
         }
+        /^[[:space:]]+stage:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+stage:[[:space:]]*/, "", value); stage=value; stage_count++; next }
+        /^[[:space:]]+exectype:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+exectype:[[:space:]]*/, "", value); exectype=value; type_count++; next }
+        /^[[:space:]]+escalateprivs:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+escalateprivs:[[:space:]]*/, "", value); escalate=value; escalate_count++; next }
+        /^[[:space:]]+blocking:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+blocking:[[:space:]]*/, "", value); blocking=value; blocking_count++; next }
+        /^[[:space:]]+check:[[:space:]]*/ { check_count++; next }
         /^[[:space:]]+hook:[[:space:]]*/ {
             value=$0; sub(/^[[:space:]]+hook:[[:space:]]*/, "", value)
-            if (value == expected) {
-                appearances++
-                if (category == "Whostmgr" && event == "Accounts::Create") matches++
-            }
+            hook=value; hook_count++
+            if (value == script || (index(value, script) == 1 && substr(value, length(script) + 1, 1) ~ /[[:space:]]/)) target_seen=1
+            next
         }
         END {
+            finish_block()
             if (appearances == 0) exit 1
             if (appearances == 1 && matches == 1) exit 0
             exit 2
@@ -132,10 +151,11 @@ orm_account_remove_hook_state() {
                 appearances++
                 if (category == "Whostmgr" && event == "Accounts::Remove" && stage == "post" && exectype == "script" \
                     && escalate == "0" && hook == expected && stage_count == 1 && type_count == 1 \
-                    && escalate_count == 1 && hook_count == 1 && check_count == 0) matches++
+                    && escalate_count == 1 && hook_count == 1 && check_count == 0 \
+                    && blocking_count <= 1 && (blocking_count == 0 || blocking == "0")) matches++
             }
-            hook=""; stage=""; exectype=""; escalate=""; target_seen=0
-            stage_count=0; type_count=0; escalate_count=0; hook_count=0; check_count=0
+            hook=""; stage=""; exectype=""; escalate=""; blocking=""; target_seen=0
+            stage_count=0; type_count=0; escalate_count=0; hook_count=0; check_count=0; blocking_count=0
         }
         /^[[:space:]]*--[[:space:]]*$/ { finish_block(); next }
         /^[^[:space:]].*:[[:space:]]*$/ {
@@ -143,12 +163,12 @@ orm_account_remove_hook_state() {
         }
         /^[[:space:]]+[[:alnum:]_:]+:[[:space:]]*$/ {
             candidate=$1; sub(/:$/, "", candidate)
-            if (index(candidate, "::") > 0) { finish_block(); event=candidate }
-            next
+            if (index(candidate, "::") > 0) { finish_block(); event=candidate; next }
         }
         /^[[:space:]]+stage:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+stage:[[:space:]]*/, "", value); stage=value; stage_count++; next }
         /^[[:space:]]+exectype:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+exectype:[[:space:]]*/, "", value); exectype=value; type_count++; next }
         /^[[:space:]]+escalateprivs:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+escalateprivs:[[:space:]]*/, "", value); escalate=value; escalate_count++; next }
+        /^[[:space:]]+blocking:[[:space:]]*/ { value=$0; sub(/^[[:space:]]+blocking:[[:space:]]*/, "", value); blocking=value; blocking_count++; next }
         /^[[:space:]]+check:[[:space:]]*/ { check_count++; next }
         /^[[:space:]]+hook:[[:space:]]*/ {
             value=$0; sub(/^[[:space:]]+hook:[[:space:]]*/, "", value)

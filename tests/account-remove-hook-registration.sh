@@ -84,6 +84,36 @@ write_raw() {
 }
 write_raw post script $'      escalateprivs: 0\n' "$registered_hook --run"
 orm_account_remove_hook_state
+write_raw post script $'      escalateprivs: 0\n      blocking: 0\n' "$registered_hook --run"
+orm_account_remove_hook_state
+cat >"$raw_list" <<EOF
+Whostmgr:
+   Accounts::Remove:
+      stage: pre
+      exectype: script
+      blocking: 1
+      hook: /some/other/hook --run
+      --
+      escalateprivs: 0
+      hook: $registered_hook --run
+      stage: post
+      exectype: script
+      --
+      stage: post
+      exectype: module
+      hook: Other::Hook::run
+      --
+   Accounts::Create:
+      hook: /another/hook --run
+      --
+EOF
+orm_account_remove_hook_state
+write_raw post script $'      escalateprivs: 0\n      blocking: 1\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      escalateprivs: 0\n      blocking:\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      escalateprivs: 0\n      blocking: 0\n      blocking: 0\n' "$registered_hook --run"
+assert_ambiguous
 write_raw post script $'      escalateprivs: 1\n' "$registered_hook --run"
 assert_ambiguous
 write_raw post script '' "$registered_hook --run"
@@ -103,6 +133,16 @@ assert_ambiguous
 write_raw post script $'      escalateprivs: 0\n      stage: post\n' "$registered_hook --run"
 assert_ambiguous
 write_raw post script $'      escalateprivs: 0\n      check: /unexpected/check\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      escalateprivs: 0\n      check:\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      stage:\n      escalateprivs: 0\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      exectype:\n      escalateprivs: 0\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      escalateprivs:\n      escalateprivs: 0\n' "$registered_hook --run"
+assert_ambiguous
+write_raw post script $'      escalateprivs: 0\n      hook:\n' "$registered_hook --run"
 assert_ambiguous
 write_raw post script $'      escalateprivs: 0\n' "$registered_hook --run"
 printf '      stage: post\n      exectype: script\n      escalateprivs: 0\n      hook: %s --run\n      --\n' "$registered_hook" >>"$raw_list"
