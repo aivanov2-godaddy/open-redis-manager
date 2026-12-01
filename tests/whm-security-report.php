@@ -148,6 +148,65 @@ $assert(($measuredPodmanFindings['podman_eviction_rate']['severity'] ?? null) ==
     && !str_contains(json_encode($measuredPodmanReport, JSON_THROW_ON_ERROR), 'counter-baseline')
     && !isset($measuredPodmanReport['unmeasured']['ea_podman_counter_rates']),
     'report continuity-verified Podman counter deltas against advisory thresholds without exposing baseline identifiers');
+$overboundSampleFleet = $measuredPodmanFleet;
+$overboundSampleFleet['podman_metrics']['backend_counts'] = ['redis' => 257, 'valkey' => 0];
+$overboundSampleFleet['podman_metrics']['discovered_count'] = 257;
+$overboundSampleFleet['podman_metrics']['reachable_count'] = 257;
+$overboundSampleFleet['podman_metrics']['sampled_backend_counts'] = ['redis' => 257, 'valkey' => 0];
+$overboundSampleFleet['podman_metrics']['sampled_count'] = 257;
+$overboundSampleReport = WhmSecurityReport::build($overboundSampleFleet, $audit, $now, $podmanThresholdPolicy);
+$overboundSampleFindings = array_column($overboundSampleReport['findings'], null, 'category');
+$assert($overboundSampleReport['partial']
+    && ($overboundSampleFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+    && ($overboundSampleFindings['podman_counter_rates_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($overboundSampleFindings['podman_metrics_coverage'])
+    && !isset($overboundSampleFindings['podman_eviction_rate'])
+    && !isset($overboundSampleFindings['podman_operation_rate']),
+    'do not trust a Podman summary that claims more samples than one collector run can probe');
+$maximumSampleFleet = $fleet;
+$maximumSampleFleet['podman_metrics']['backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumSampleFleet['podman_metrics']['discovered_count'] = 256;
+$maximumSampleFleet['podman_metrics']['reachable_count'] = 256;
+$maximumSampleFleet['podman_metrics']['sampled_backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumSampleFleet['podman_metrics']['sampled_count'] = 256;
+$maximumSampleReport = WhmSecurityReport::build($maximumSampleFleet, $audit, $now, $podmanThresholdPolicy);
+$maximumSampleFindings = array_column($maximumSampleReport['findings'], null, 'category');
+$assert(!$maximumSampleReport['partial']
+    && ($maximumSampleFindings['podman_metrics_coverage']['severity'] ?? null) === 'info'
+    && str_contains($maximumSampleFindings['podman_metrics_coverage']['evidence'], '256 were probed'),
+    'accept a complete report at the collector maximum of 256 probes');
+$overboundUnverifiedFleet = $measuredPodmanFleet;
+$overboundUnverifiedFleet['podman_metrics']['partial'] = true;
+$overboundUnverifiedFleet['podman_metrics']['scan_complete'] = false;
+$overboundUnverifiedFleet['podman_metrics']['unverified_account_count'] = 10_001;
+$overboundUnverifiedFleet['podman_metrics']['counter_window'] = [
+    'auth_available' => false,
+    'max_auth_failures_delta' => 0,
+    'max_evictions_delta' => 0,
+    'max_operations_per_second' => 0,
+    'process_count' => 0,
+    'reason' => 'incomplete_scan',
+    'sampled_at' => $now - 60,
+    'status' => 'unknown',
+    'window_seconds' => 0,
+    'window_start_at' => 0,
+];
+$overboundUnverifiedReport = WhmSecurityReport::build($overboundUnverifiedFleet, $audit, $now, $podmanThresholdPolicy);
+$overboundUnverifiedFindings = array_column($overboundUnverifiedReport['findings'], null, 'category');
+$assert($overboundUnverifiedReport['partial']
+    && ($overboundUnverifiedFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+    && !isset($overboundUnverifiedFindings['podman_metrics_coverage']),
+    'do not accept an unverified-account count beyond the sampler account-enumeration bound');
+$maximumUnverifiedFleet = $fleet;
+$maximumUnverifiedFleet['podman_metrics']['partial'] = true;
+$maximumUnverifiedFleet['podman_metrics']['scan_complete'] = false;
+$maximumUnverifiedFleet['podman_metrics']['unverified_account_count'] = 10_000;
+$maximumUnverifiedReport = WhmSecurityReport::build($maximumUnverifiedFleet, $audit, $now, $podmanThresholdPolicy);
+$maximumUnverifiedFindings = array_column($maximumUnverifiedReport['findings'], null, 'category');
+$assert($maximumUnverifiedReport['partial']
+    && ($maximumUnverifiedFindings['podman_metrics_coverage']['severity'] ?? null) === 'unknown'
+    && str_contains($maximumUnverifiedFindings['podman_metrics_coverage']['evidence'], '10000 accounts could not be verified'),
+    'accept the sampler account-enumeration maximum as partial coverage');
 $partialMeasuredPodmanFleet = $measuredPodmanFleet;
 $partialMeasuredPodmanFleet['podman_metrics']['backend_counts'] = ['redis' => 3, 'valkey' => 1];
 $partialMeasuredPodmanFleet['podman_metrics']['discovered_count'] = 4;

@@ -10,6 +10,9 @@ final class WhmSecurityReport
     private const METRIC_WINDOW_SECONDS = 900;
     private const MAX_RATE_WINDOW_SECONDS = 26 * 60 * 60;
     private const AUTH_EVENT_WINDOW_SECONDS = 86400;
+    private const MAX_PODMAN_ACCOUNT_COUNT = 10_000;
+    private const MAX_PODMAN_DISCOVERED_CONTAINERS = 10_240_000;
+    private const MAX_PODMAN_PROBES_PER_RUN = 256;
 
     /** @return array{allowed:bool,retry_after:int} */
     public static function consumeRateLimit(int $now, string $path = '/run/orm/security-report-rate'): array
@@ -623,8 +626,16 @@ final class WhmSecurityReport
             || $metrics['sampled_at'] > $generatedAt) {
             return false;
         }
-        foreach (['discovered_count', 'sampled_count', 'reachable_count', 'unmeasured_count', 'skipped_count', 'unverified_account_count'] as $field) {
-            if (!is_int($metrics[$field] ?? null) || $metrics[$field] < 0 || $metrics[$field] > 10240000) {
+        $countLimits = [
+            'discovered_count' => self::MAX_PODMAN_DISCOVERED_CONTAINERS,
+            'sampled_count' => self::MAX_PODMAN_PROBES_PER_RUN,
+            'reachable_count' => self::MAX_PODMAN_PROBES_PER_RUN,
+            'unmeasured_count' => self::MAX_PODMAN_PROBES_PER_RUN,
+            'skipped_count' => self::MAX_PODMAN_DISCOVERED_CONTAINERS,
+            'unverified_account_count' => self::MAX_PODMAN_ACCOUNT_COUNT,
+        ];
+        foreach ($countLimits as $field => $maximum) {
+            if (!is_int($metrics[$field] ?? null) || $metrics[$field] < 0 || $metrics[$field] > $maximum) {
                 return false;
             }
         }
@@ -648,8 +659,10 @@ final class WhmSecurityReport
             if ($keys !== ['redis', 'valkey']) {
                 return false;
             }
+            $maximum = $field === 'backend_counts'
+                ? self::MAX_PODMAN_DISCOVERED_CONTAINERS : self::MAX_PODMAN_PROBES_PER_RUN;
             foreach ($metrics[$field] as $count) {
-                if (!is_int($count) || $count < 0 || $count > 10240000) {
+                if (!is_int($count) || $count < 0 || $count > $maximum) {
                     return false;
                 }
             }

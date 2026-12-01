@@ -45,6 +45,46 @@ my $snapshot = {
 ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($snapshot),
     'accept a complete snapshot with an explicitly unknown counter window');
 
+my $overbound_sample_count = {
+    %{$snapshot},
+    backend_counts => { redis => 257, valkey => 0 },
+    discovered_count => 257,
+    reachable_count => 257,
+    sampled_backend_counts => { redis => 257, valkey => 0 },
+    sampled_count => 257,
+};
+ok(!Orm::Broker::PodmanMetricsCollector::_valid_snapshot($overbound_sample_count),
+    'reject a complete snapshot claiming more probes than one collector run can perform');
+my $maximum_sample_count = {
+    %{$snapshot},
+    backend_counts => { redis => 256, valkey => 0 },
+    discovered_count => 256,
+    reachable_count => 256,
+    sampled_backend_counts => { redis => 256, valkey => 0 },
+    sampled_count => 256,
+};
+ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($maximum_sample_count),
+    'accept the collector maximum of 256 sampled containers');
+
+my $overbound_unverified_accounts = {
+    %{$snapshot},
+    partial => JSON::PP::true,
+    scan_complete => JSON::PP::false,
+    unverified_account_count => 10_001,
+    counter_window => {
+        %{$snapshot->{counter_window}},
+        reason => 'incomplete_scan',
+    },
+};
+ok(!Orm::Broker::PodmanMetricsCollector::_valid_snapshot($overbound_unverified_accounts),
+    'reject a partial snapshot claiming more unverified accounts than the bounded account scan');
+my $maximum_unverified_accounts = {
+    %{$overbound_unverified_accounts},
+    unverified_account_count => 10_000,
+};
+ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($maximum_unverified_accounts),
+    'accept the collector maximum of 10,000 unverified accounts');
+
 my $measured = {
     %{$snapshot},
     counter_window => {
