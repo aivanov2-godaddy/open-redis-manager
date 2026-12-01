@@ -8,7 +8,22 @@ if (!mkdir($temp, 0700)) {
     throw new RuntimeException('Could not create the hook fixture directory.');
 }
 $stub = $temp . '/audit-stub.php';
+$queueStub = $temp . '/queue-stub.php';
 $malformedStub = $temp . '/bad-audit.php';
+file_put_contents($queueStub, <<<'PHP'
+<?php
+namespace Orm\Cpanel;
+final class HookRecoveryQueue {
+    public function enqueue(string $action, string $username): ?string {
+        file_put_contents(getenv('ORM_TEST_QUEUE_PATH'), 'e', FILE_APPEND);
+        return getenv('ORM_TEST_QUEUE_FAIL') === 'enqueue' ? null : str_repeat('a', 32);
+    }
+    public function complete(string $id): bool {
+        file_put_contents(getenv('ORM_TEST_QUEUE_PATH'), 'c', FILE_APPEND);
+        return getenv('ORM_TEST_QUEUE_FAIL') !== 'complete';
+    }
+}
+PHP);
 file_put_contents($stub, <<<'PHP'
 <?php
 namespace Orm\Security;
@@ -53,6 +68,8 @@ try {
             'missing_audit_dependency' => [null, 'delivery_unconfirmed', 'missing'],
             'malformed_audit_dependency' => [null, 'delivery_unconfirmed', 'malformed'],
             'complete_success' => [$structured, null, 'valid'],
+            'queue_unavailable' => [$structured, null, 'queue_enqueue_fail'],
+            'queue_complete_failed' => [$structured, null, 'queue_complete_fail'],
             'complete_failure' => [$failed, null, 'valid'],
             'failure_without_outcome' => [$noOutcomeFailure, null, 'valid'],
             'success_audit_false' => [array_replace($structured, ['audit_logged' => false]), 'audit_unconfirmed', 'valid'],
@@ -81,6 +98,9 @@ try {
             $cases['unexpected_state'] = [array_replace($structured, ['state' => 'running']), 'outcome_unconfirmed', 'valid'];
         }
         foreach ($cases as $scenario => [$reply, $expected, $mode]) {
+            $queueTrace = $temp . '/queue-trace';
+            file_put_contents($queueTrace, '');
+            putenv('ORM_TEST_QUEUE_PATH=' . $queueTrace);
             $listener = null;
             $socket = 'unix://' . str_replace('\\', '/', $temp) . '/no-listener-' . bin2hex(random_bytes(8));
             if ($reply !== null) {
@@ -98,16 +118,20 @@ try {
             $fixture = str_replace(
                 ["'/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/$class.php'",
                     "'/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php'",
+                    "'/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php'",
                     'unix:///run/orm/broker.sock'],
-                [var_export($root . '/src/Orm/Cpanel/' . $class . '.php', true), var_export($writer, true), $socket],
+                [var_export($root . '/src/Orm/Cpanel/' . $class . '.php', true), var_export($writer, true),
+                    var_export($queueStub, true), $socket],
                 $source, $replacementCount
             );
-            if ($replacementCount !== 3) {
+            if ($replacementCount !== 4) {
                 throw new RuntimeException('Hook fixture could not isolate its dependencies.');
             }
             $script = $temp . '/' . $kind . '.php';
             file_put_contents($script, $fixture);
             putenv('ORM_TEST_AUDIT_FAIL=' . ($mode === 'fail' ? '1' : '0'));
+            putenv('ORM_TEST_QUEUE_FAIL=' . ($mode === 'queue_enqueue_fail' ? 'enqueue'
+                : ($mode === 'queue_complete_fail' ? 'complete' : '')));
             $process = proc_open([PHP_BINARY, $script], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
             if (!is_resource($process)) {
                 throw new RuntimeException('Could not start the hook fixture.');
@@ -130,11 +154,20 @@ try {
             fclose($pipes[1]);
             fclose($pipes[2]);
             $exit = proc_close($process);
+            $queueResult = file_get_contents($queueTrace);
+            unlink($queueTrace);
             $wantOutput = $expected === null || in_array($mode, ['missing', 'malformed'], true) ? '' : "audit:$action:$expected\n";
+            if ($mode === 'queue_enqueue_fail') $wantOutput = "audit:$action:recovery_unavailable\n";
+            if ($mode === 'queue_complete_fail') $wantOutput = "audit:$action:recovery_completion_unconfirmed\n";
             $needsWarning = in_array($mode, ['fail', 'missing', 'malformed'], true);
+            $queueWarning = $mode === 'queue_enqueue_fail' ? 'recovery record is unavailable'
+                : ($mode === 'queue_complete_fail' ? 'recovery record needs review' : null);
             if ($exit !== 0 || $stdout !== $wantOutput || str_contains($stdout . $stderr, 'privateacct')
+                || $queueResult !== ($scenario === 'invalid_event' ? ''
+                    : (in_array($scenario, ['complete_success', 'queue_complete_failed'], true) ? 'ec' : 'e'))
                 || ($needsWarning && !str_contains($stderr, 'status could not be audited'))
-                || (!$needsWarning && $stderr !== '')) {
+                || ($queueWarning !== null && !str_contains($stderr, $queueWarning))
+                || (!$needsWarning && $queueWarning === null && $stderr !== '')) {
                 throw new RuntimeException("$kind hook $scenario fixture failed.");
             }
             ++$checks;
@@ -143,7 +176,9 @@ try {
     }
 } finally {
     putenv('ORM_TEST_AUDIT_FAIL');
-    foreach (['create.php', 'remove.php', 'audit-stub.php', 'bad-audit.php'] as $name) {
+    putenv('ORM_TEST_QUEUE_PATH');
+    putenv('ORM_TEST_QUEUE_FAIL');
+    foreach (['create.php', 'remove.php', 'audit-stub.php', 'queue-stub.php', 'queue-trace', 'bad-audit.php'] as $name) {
         if (is_file($temp . '/' . $name)) {
             unlink($temp . '/' . $name);
         }

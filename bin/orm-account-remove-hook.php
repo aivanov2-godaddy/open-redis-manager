@@ -106,7 +106,8 @@ function ormSendRemovalRequest(string $frame, string $username): string
         && !in_array($decoded['error'] ?? null, $failureErrors, true))) {
         return 'outcome_unconfirmed';
     }
-    return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';
+    return ($decoded['audit_logged'] ?? null) === true
+        ? ($decoded['success'] ? 'completed' : 'confirmed_failure') : 'audit_unconfirmed';
 }
 
 function ormReportRemovalHook(string $state): void
@@ -132,8 +133,25 @@ try {
     $request = $event === null ? null : \Orm\Cpanel\AccountRemoveHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountRemoveHook::brokerFrame($request);
     if ($frame !== null) {
+        $queue = null;
+        $ticket = null;
+        try {
+            require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php';
+            $queue = new \Orm\Cpanel\HookRecoveryQueue();
+            $ticket = $queue->enqueue('account.remove.cleanup', $request['username']);
+        } catch (Throwable) {
+            // cPanel has already committed removal; still attempt the broker request.
+        }
+        if (!is_string($ticket)) {
+            fwrite(STDERR, "ORM account-removal hook recovery record is unavailable.\n");
+            ormReportRemovalHook('recovery_unavailable');
+        }
         $status = ormSendRemovalRequest($frame, $request['username']);
-        if ($status !== 'confirmed') {
+        if ($status === 'completed' && is_string($ticket) && !$queue->complete($ticket)) {
+            fwrite(STDERR, "ORM account-removal hook recovery record needs review.\n");
+            ormReportRemovalHook('recovery_completion_unconfirmed');
+        }
+        if (!in_array($status, ['completed', 'confirmed_failure'], true)) {
             ormReportRemovalHook($status);
         }
     }

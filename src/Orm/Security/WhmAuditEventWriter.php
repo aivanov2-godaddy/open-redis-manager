@@ -73,7 +73,8 @@ final class WhmAuditEventWriter
     public static function accountHookEvent(string $action, string $state, ?callable $testWriter = null): bool
     {
         if (!in_array($action, ['auto_provision', 'account.remove.cleanup'], true)
-            || !in_array($state, ['delivery_unconfirmed', 'outcome_unconfirmed', 'audit_unconfirmed', 'broker_rejected'], true)) {
+            || !in_array($state, ['delivery_unconfirmed', 'outcome_unconfirmed', 'audit_unconfirmed',
+                'broker_rejected', 'recovery_unavailable', 'recovery_completion_unconfirmed'], true)) {
             return false;
         }
         return self::write('account_hook actor_uid=0 account=global action=' . $action

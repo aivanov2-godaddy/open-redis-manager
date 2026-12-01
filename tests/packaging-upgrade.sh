@@ -719,6 +719,13 @@ run_upgrade_expect_success
 metadata_path="$ORM_INSTANCE_ROOT/accounts/test-account/metadata.json"
 data_path="$ORM_INSTANCE_DATA/test-account/data/dump.rdb"
 podman_path="$TEST_PODMAN_ROOT/container.json"
+hook_recovery_path="$test_root/var/lib/orm-hook-recovery/fixture.json"
+mkdir -p "$(dirname -- "$hook_recovery_path")"
+chmod 0700 "$(dirname -- "$hook_recovery_path")"
+printf 'pending-hook-recovery-fixture\n' >"$hook_recovery_path"
+chmod 0600 "$hook_recovery_path"
+hook_recovery_identity="$(stat -c '%d:%i:%u:%a' "$hook_recovery_path")"
+hook_recovery_sha="$(sha256sum "$hook_recovery_path" | awk '{print $1}')"
 metadata_identity="$(stat -c '%d:%i:%u:%a' "$metadata_path")"
 data_identity="$(stat -c '%d:%i:%u:%a' "$data_path")"
 podman_identity="$(stat -c '%d:%i:%u:%a' "$podman_path")"
@@ -733,9 +740,11 @@ assert_instance_data_preserved() {
         && "$(stat -c '%d:%i:%u:%a' "$metadata_path")" == "$metadata_identity" \
         && "$(stat -c '%d:%i:%u:%a' "$data_path")" == "$data_identity" \
         && "$(stat -c '%d:%i:%u:%a' "$podman_path")" == "$podman_identity" \
+        && "$(stat -c '%d:%i:%u:%a' "$hook_recovery_path")" == "$hook_recovery_identity" \
         && "$(sha256sum "$metadata_path" | awk '{print $1}')" == "$metadata_sha" \
         && "$(sha256sum "$data_path" | awk '{print $1}')" == "$data_sha" \
-        && "$(sha256sum "$podman_path" | awk '{print $1}')" == "$podman_sha" ]]
+        && "$(sha256sum "$podman_path" | awk '{print $1}')" == "$podman_sha" \
+        && "$(sha256sum "$hook_recovery_path" | awk '{print $1}')" == "$hook_recovery_sha" ]]
 }
 [[ "$(sha256sum "$metadata_path" | awk '{print $1}')" == "$TEST_INSTANCE_METADATA_SHA" \
     && "$(sha256sum "$data_path" | awk '{print $1}')" == "$TEST_INSTANCE_DATA_SHA" \

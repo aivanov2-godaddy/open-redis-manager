@@ -17,7 +17,31 @@ printf '%s\n' '{"context":{"category":"Whostmgr","event":"Accounts::Remove","poi
   | /usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php
 ```
 
-Replace `ACCOUNT` with the removed cPanel username. The retry remains subject to the broker's identity, unit, process, ownership, and path checks. No automatic retry queue or purge of uncertain files is installed.
+Replace `ACCOUNT` with the removed cPanel username. The retry remains subject to the broker's identity, unit, process, ownership, and path checks. No automatic retry or purge of uncertain files is installed.
+
+## Pending hook recovery
+
+Before a valid account-create or account-removal callback contacts the broker, the hook attempts to persist a record in the root-owned, mode-0700 `/var/lib/orm-hook-recovery` directory. Only a validated successful response with a confirmed broker audit clears it. A failure, lost response, audit uncertainty or process interruption leaves the record for administrator review. The callback still attempts its broker request when recovery storage is unavailable and emits a fixed stderr warning; storage failure, a full queue, a crash before persistence, and cPanel failing to deliver the hook can leave no record. The queue is bounded to 256 records and never silently expires unresolved entries.
+
+Run the following as root to list pending record IDs, actions, usernames and creation times. This output contains account identifiers and must be treated as private:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --list
+```
+
+Review cPanel's protected account records and ORM's audit and instance state before deciding whether work is needed. A pending record is visible before the hook finishes its broker request and is not proof the broker did nothing. Before resolving a record, confirm the affected hook and broker request are no longer in flight, then independently verify that the intended work is complete or that no action is needed. In particular, account names and UIDs can be reused: a queued create request must not be blindly replayed against a later account. Remove the reviewed record explicitly:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --resolve RECORD_ID --confirm-resolved
+```
+
+If the process was interrupted while publishing a record, `--list` can report that storage needs inspection. After confirming no ORM hook is running and preserving a root-private copy of the directory, run the narrowly scoped recovery command:
+
+```sh
+/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --recover-interrupted --confirm-recovery
+```
+
+This command validates the complete bounded inventory before changing any entry, then retains complete interrupted records as pending, including a temporary file linked to its final record. It synchronizes the directory after linking the final name and again after removing the temporary name. It does not contact the broker or resolve an event. A malformed or partial temporary record, mismatched hard links, unexpected files, unsafe ownership or modes, and lock contention stop recovery; preserve the directory and inspect it as root rather than deleting guessed files. An I/O failure after preflight can leave some records recovered and others untouched; all remain pending and the command can be retried after reviewing storage health. Re-run `--list` and review each recovered record. The queue checks the directory and lock identity after locking and immediately before each mutation, but its path-based operations assume trusted root processes do not replace them concurrently; it is not fencing against a privileged administrator replacing the lock. The implementation uses PHP 8.1 or later with POSIX identity, `fsync`, and Linux directory sync support. Uninstall preserves this directory and its records. This is an operator reconciliation queue; it does not provide automatic retry or exactly-once delivery.
 
 ## Live validation
 

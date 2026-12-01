@@ -250,6 +250,21 @@ $assert(WhmAuditEventWriter::accountHookEvent('auto_provision', 'delivery_unconf
     && count($capturedHookEvents) === 4
     && $capturedHookEvents[0] === ['orm-whm', 'account_hook actor_uid=0 account=global action=auto_provision result=unknown state=delivery_unconfirmed'],
     'Write only validated fixed hook delivery events.');
+$assert(WhmAuditEventWriter::accountHookEvent('auto_provision', 'recovery_unavailable', $captureHookEvent)
+    && WhmAuditEventWriter::accountHookEvent('account.remove.cleanup', 'recovery_completion_unconfirmed', $captureHookEvent)
+    && $capturedHookEvents[4] === ['orm-whm', 'account_hook actor_uid=0 account=global action=auto_provision result=unknown state=recovery_unavailable']
+    && $capturedHookEvents[5] === ['orm-whm', 'account_hook actor_uid=0 account=global action=account.remove.cleanup result=unknown state=recovery_completion_unconfirmed'],
+    'Write fixed account-free recovery coverage events.');
+$recoveryCoverageReader = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => 'ok',
+    'lines' => $identifier === 'orm-whm' ? [
+        $hookJournal('account_hook actor_uid=0 account=global action=auto_provision result=unknown state=recovery_unavailable', $now - 1, '0'),
+        $hookJournal('account_hook actor_uid=0 account=global action=account.remove.cleanup result=unknown state=recovery_completion_unconfirmed', $now - 2, '0'),
+        $hookJournal('account_hook actor_uid=0 account=global action=auto_provision result=unknown state=recovery_unavailable', $now - 3, '1000'),
+    ] : [],
+]);
+$recoveryCoverageAudit = $recoveryCoverageReader->read($now - 60, $now, ['account' => 'global']);
+$assert(count($recoveryCoverageAudit['records']) === 2, 'Read root-only hook recovery coverage events.');
 $captureUpdateEvent = static function (string $identifier, string $message) use (&$capturedUpdateEvents): bool {
     $capturedUpdateEvents[] = [$identifier, $message];
     return true;

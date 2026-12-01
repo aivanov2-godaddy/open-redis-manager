@@ -31,6 +31,8 @@ src/Orm/Cpanel/AccountCreateHook.php
 bin/orm-account-create-hook.php
 src/Orm/Cpanel/AccountRemoveHook.php
 bin/orm-account-remove-hook.php
+src/Orm/Cpanel/HookRecoveryQueue.php
+bin/orm-hook-recovery.php
 src/Orm/Cpanel/BrokerIdentityVerifier.php
 src/Orm/Cpanel/BrokerClient.php
 src/Orm/Cpanel/ConnectionDetails.php

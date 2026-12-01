@@ -376,6 +376,8 @@ orm_package_file_map() {
         account_create_hook_bin "$ORM_REPO_ROOT/bin/orm-account-create-hook.php" "$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-create-hook.php" 755 \
         account_remove_hook "$ORM_REPO_ROOT/src/Orm/Cpanel/AccountRemoveHook.php" "$ORM_3RDPARTY/src/Orm/Cpanel/AccountRemoveHook.php" 644 \
         account_remove_hook_bin "$ORM_REPO_ROOT/bin/orm-account-remove-hook.php" "$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-remove-hook.php" 755 \
+        hook_recovery_queue "$ORM_REPO_ROOT/src/Orm/Cpanel/HookRecoveryQueue.php" "$ORM_3RDPARTY/src/Orm/Cpanel/HookRecoveryQueue.php" 644 \
+        hook_recovery_cli "$ORM_REPO_ROOT/bin/orm-hook-recovery.php" "$ORM_CPANEL_ROOT/3rdparty/bin/orm-hook-recovery.php" 755 \
         broker_identity "$ORM_REPO_ROOT/src/Orm/Cpanel/BrokerIdentityVerifier.php" "$ORM_3RDPARTY/src/Orm/Cpanel/BrokerIdentityVerifier.php" 644 \
         broker_client "$ORM_REPO_ROOT/src/Orm/Cpanel/BrokerClient.php" "$ORM_3RDPARTY/src/Orm/Cpanel/BrokerClient.php" 644 \
         connection_details "$ORM_REPO_ROOT/src/Orm/Cpanel/ConnectionDetails.php" "$ORM_3RDPARTY/src/Orm/Cpanel/ConnectionDetails.php" 644 \
@@ -552,6 +554,8 @@ orm_release_install_map_is_compatible() {
     local -a approved_additions=() added_rows=()
     approved_additions+=(
         'application_discovery|src/Orm/Cpanel/ApplicationDiscovery.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php|644'
+        'hook_recovery_queue|src/Orm/Cpanel/HookRecoveryQueue.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php|644'
+        'hook_recovery_cli|bin/orm-hook-recovery.php|/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php|755'
         'broker_podman_metrics_collector|src/Orm/Broker/PodmanMetricsCollector.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PodmanMetricsCollector.pm|644'
         'podman_metrics_collector|bin/orm-podman-metrics-collect.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl|755'
         'podman_metrics_service|packaging/systemd/orm-podman-metrics.service|/etc/systemd/system/orm-podman-metrics.service|644'
