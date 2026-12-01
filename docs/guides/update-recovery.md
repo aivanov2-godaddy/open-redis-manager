@@ -4,6 +4,7 @@
 
 ## Current limitations
 
+- Queued or running WHM update jobs are not automatically reconciled solely from systemd status. An unconfirmed launch also leaves the job queued, since the manager may have accepted it. A collected transient unit can disappear, and a unit can report `inactive` while its start job is waiting. These states can block later updates until an administrator investigates; there is no automatic stale-job recovery barrier yet. Check systemd jobs, processes and retained transaction state before attempting recovery or another update.
 - SIGKILL, a machine reset, and power loss can interrupt workspace preparation, directory creation, temporary-file creation, journal publication, completion, or workspace cleanup. These windows are not all covered by the recovery command, and the journal and file changes are not guaranteed durable across power loss.
 - A signal while creating a new target directory can leave a directory outside the recorded rollback list. A hard interruption can also leave temporary files or incomplete transaction material. Preserve unexpected files and use a host snapshot or administrator review; do not assume recovery has removed every extra file.
 - Path checks do not establish race-proof protection against a writable or replaceable parent directory. Updates require trusted, administrator-controlled parent directories; safe exclusion of hostile parent changes remains a validation gate.
