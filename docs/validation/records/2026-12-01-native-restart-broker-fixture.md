@@ -1,0 +1,7 @@
+# Native restart broker fixture — 2026-12-01
+
+An isolated broker and temporary systemd services exercised the account restart path from source commit `a037770e7e2e7ca9a43efb48159e4c105c6c57e8`. For each of Redis and Valkey, an unprivileged peer sent the fixed restart frame through the candidate broker's Unix socket. A root peer was rejected. The broker requested a non-blocking restart of a uniquely named temporary service; the fixture observed a different service PID and a successful PING afterward.
+
+The transferred source-and-fixture archive had SHA-256 `e67b409859af2c6a4189c7d838dd4c7802e0c2039f2ef1207b347bfa0cf6f4d2`. The candidate `InstanceManager.pm` and `Server.pm` hashes were checked independently after transfer: `e38bc94f801b92356e2a9e4b04c74d86a88dba460f8374b6c6929114c75e3ad6` and `7a5a48173e4d60d9a882274b021c6b3a48c3a176ced7dd78f8803105b5649b2d`, respectively.
+
+The fixture substituted a synthetic account lookup, stubbed manifest, fixed temporary unit-name mapping, constrained real `systemctl` callback, and mock audit sink. It therefore does not validate cPanel account metadata, the installed manifest, production unit naming, actual audit delivery, an authenticated browser flow, or behavior across supported versions. The temporary broker, services and fixture files were removed. The installed ORM broker and cPanel service had matching active state and main PID before and after the probe; other services were not individually checked.
