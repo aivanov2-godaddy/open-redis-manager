@@ -20,7 +20,7 @@ final class HookRecoveryQueue
             || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
             return null;
         }
-        return $this->locked(function ($dir) use ($action, $username): ?string {
+        return $this->locked(function ($dir, $lock) use ($action, $username): ?string {
             $entries = $this->readEntries();
             if ($entries === null || count($entries) >= self::LIMIT) {
                 return null;
@@ -30,6 +30,7 @@ final class HookRecoveryQueue
             $temporary = $this->directory . '/.' . $id . '.tmp';
             $record = json_encode(['version' => 1, 'id' => $id, 'action' => $action,
                 'username' => $username, 'created_at' => time()], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            if (!$this->mutationSafe($dir, $lock)) return null;
             $oldMask = umask(0077);
             try {
                 $file = @fopen($temporary, 'x+b');
@@ -42,14 +43,20 @@ final class HookRecoveryQueue
             $ok = @chmod($temporary, 0600) && $this->safeFile($file, $temporary)
                 && fwrite($file, $record) === strlen($record) && fflush($file) && fsync($file)
                 && $this->safeFile($file, $temporary);
-            if (!$ok || !@link($temporary, $path)) {
-                if ($this->safeFile($file, $temporary)) {
+            if (!$ok || !$this->mutationSafe($dir, $lock) || !@link($temporary, $path)) {
+                if ($this->mutationSafe($dir, $lock) && $this->safeFile($file, $temporary)) {
                     @unlink($temporary);
                 }
                 fclose($file);
                 return null;
             }
-            if (!@unlink($temporary) || !fclose($file) || !fsync($dir)) {
+            // Make the new name durable before removing the old name. On sync
+            // failure preserve both links for explicit interrupted recovery.
+            if (!$this->mutationSafe($dir, $lock) || !@fsync($dir)) {
+                fclose($file);
+                return null;
+            }
+            if (!$this->mutationSafe($dir, $lock) || !@unlink($temporary) || !fclose($file) || !@fsync($dir)) {
                 // The record may exist; report uncertainty and leave it for inspection.
                 return null;
             }
@@ -63,7 +70,7 @@ final class HookRecoveryQueue
         if (preg_match('/\A[a-f0-9]{32}\z/', $id) !== 1) {
             return false;
         }
-        return $this->locked(function ($dir) use ($id): bool {
+        return $this->locked(function ($dir, $lock) use ($id): bool {
             $entries = $this->readEntries();
             if ($entries === null || !isset($entries[$id])) {
                 return false;
@@ -74,7 +81,7 @@ final class HookRecoveryQueue
             if (!is_resource($file) || !$this->safeFile($file, $path)) {
                 return false;
             }
-            $removed = @unlink($path);
+            $removed = $this->mutationSafe($dir, $lock) && @unlink($path);
             fclose($file);
             return $removed && fsync($dir);
         }) === true;
@@ -89,7 +96,7 @@ final class HookRecoveryQueue
     /** Recover only fully formed interrupted writes; no broker request is replayed. */
     public function recoverInterrupted(): bool
     {
-        return $this->locked(function ($dir): bool {
+        return $this->locked(function ($dir, $lock): bool {
             $names = @scandir($this->directory);
             if (!is_array($names) || count($names) > self::LIMIT * 2 + 3) return false;
             $ids = [];
@@ -104,6 +111,24 @@ final class HookRecoveryQueue
                 } else return false;
             }
             if (count($ids) > self::LIMIT) return false;
+            // Validate the entire bounded inventory before changing any entry.
+            foreach (array_keys($ids) as $id) {
+                $tmp = $this->directory . '/.' . $id . '.tmp';
+                $target = $this->directory . '/' . $id . '.json';
+                clearstatcache(true, $tmp);
+                clearstatcache(true, $target);
+                $tmpStat = @lstat($tmp);
+                $targetStat = @lstat($target);
+                if (!is_array($tmpStat)) {
+                    if ($this->readRecord($target, $id) === null) return false;
+                    continue;
+                }
+                $links = is_array($targetStat) ? 2 : 1;
+                if (!$this->safeRecordMetadata($tmp, $links) || (is_array($targetStat)
+                    && (!$this->safeRecordMetadata($target, 2) || $targetStat['dev'] !== $tmpStat['dev']
+                        || $targetStat['ino'] !== $tmpStat['ino']))
+                    || $this->readRecord($tmp, $id, $links) === null) return false;
+            }
             foreach ($temporary as $id) {
                 $tmp = $this->directory . '/.' . $id . '.tmp';
                 $target = $this->directory . '/' . $id . '.json';
@@ -121,18 +146,20 @@ final class HookRecoveryQueue
                 $valid = is_string($raw) && $this->decodeRecord($raw, $id) !== null
                     && $this->safeFile($file, $tmp, $links) && @fsync($file);
                 if (!$valid) { fclose($file); return false; }
-                if ($links === 1 && !@link($tmp, $target)) { fclose($file); return false; }
+                if (!$this->mutationSafe($dir, $lock)
+                    || ($links === 1 && !@link($tmp, $target))) { fclose($file); return false; }
                 clearstatcache(true, $tmp);
                 clearstatcache(true, $target);
                 $afterTmp = @lstat($tmp);
                 $afterTarget = @lstat($target);
                 if (!is_array($afterTmp) || !is_array($afterTarget) || !$this->safeFile($file, $tmp, 2)
                     || $afterTmp['dev'] !== $afterTarget['dev'] || $afterTmp['ino'] !== $afterTarget['ino']
-                    || !@unlink($tmp)) { fclose($file); return false; }
+                    || !$this->mutationSafe($dir, $lock) || !@fsync($dir)
+                    || !$this->mutationSafe($dir, $lock) || !@unlink($tmp)) { fclose($file); return false; }
                 fclose($file);
                 if (!@fsync($dir)) return false;
             }
-            return $this->readEntries() !== null;
+            return $this->readEntries() !== null && @fsync($dir);
         }) === true;
     }
 
@@ -151,23 +178,23 @@ final class HookRecoveryQueue
             if (preg_match('/\A([a-f0-9]{32})\.json\z/', $name, $match) !== 1) {
                 return null;
             }
-            $path = $this->directory . '/' . $name;
-            if (!$this->safeRecordMetadata($path)) return null;
-            $file = @fopen($path, 'rb');
-            if (!is_resource($file) || !$this->safeFile($file, $path)) {
-                return null;
-            }
-            $raw = stream_get_contents($file, self::MAX_RECORD_BYTES + 1);
-            $validFile = $this->safeFile($file, $path);
-            fclose($file);
-            if (!$validFile || !is_string($raw) || strlen($raw) > self::MAX_RECORD_BYTES) {
-                return null;
-            }
-            $record = $this->decodeRecord($raw, $match[1]);
+            $record = $this->readRecord($this->directory . '/' . $name, $match[1]);
             if ($record === null) return null;
             $records[$match[1]] = $record;
         }
         return $records;
+    }
+
+    /** @return array<string,mixed>|null */
+    private function readRecord(string $path, string $id, int $links = 1): ?array
+    {
+        if (!$this->safeRecordMetadata($path, $links)) return null;
+        $file = @fopen($path, 'rb');
+        if (!is_resource($file) || !$this->safeFile($file, $path, $links)) return null;
+        $raw = stream_get_contents($file, self::MAX_RECORD_BYTES + 1);
+        $valid = $this->safeFile($file, $path, $links);
+        fclose($file);
+        return $valid && is_string($raw) ? $this->decodeRecord($raw, $id) : null;
     }
 
     /** @return array<string,mixed>|null */
@@ -204,6 +231,20 @@ final class HookRecoveryQueue
             && $opened['dev'] === $current['dev'] && $opened['ino'] === $current['ino']
             && $opened['uid'] === 0 && $current['uid'] === 0 && $opened['nlink'] === $links && $current['nlink'] === $links
             && ($opened['mode'] & 07777) === 0600 && ($current['mode'] & 07777) === 0600;
+    }
+
+    private function mutationSafe($dir, $lock): bool
+    {
+        clearstatcache(true, $this->directory);
+        $opened = fstat($dir);
+        $current = @lstat($this->directory);
+        return is_array($opened) && is_array($current)
+            && ($opened['mode'] & 0170000) === 0040000 && ($current['mode'] & 0170000) === 0040000
+            && $opened['dev'] === $current['dev'] && $opened['ino'] === $current['ino']
+            && $opened['uid'] === 0 && $current['uid'] === 0
+            && ($opened['mode'] & 07777) === 0700 && ($current['mode'] & 07777) === 0700
+            && realpath($this->directory) === $this->directory
+            && $this->safeFile($lock, $this->directory . '/.lock');
     }
 
     private function locked(callable $operation): mixed
@@ -244,8 +285,8 @@ final class HookRecoveryQueue
             return null;
         }
         try {
-            if (!$this->safeFile($lock, $lockPath) || !$this->safeDirectory()) return null;
-            $result = $operation($dir);
+            if (!$this->mutationSafe($dir, $lock)) return null;
+            $result = $operation($dir, $lock);
             $after = @lstat($this->directory);
             if (!$this->safeFile($lock, $lockPath) || !is_array($after)
                 || $after['dev'] !== $dirStat['dev'] || $after['ino'] !== $dirStat['ino']) return null;

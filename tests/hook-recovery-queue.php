@@ -5,6 +5,9 @@ namespace Orm\Cpanel {
     function fsync($stream): bool
     {
         $GLOBALS['orm_test_sync_count'] = ($GLOBALS['orm_test_sync_count'] ?? 0) + 1;
+        if (isset($GLOBALS['orm_test_sync_hook']) && is_callable($GLOBALS['orm_test_sync_hook'])) {
+            ($GLOBALS['orm_test_sync_hook'])($GLOBALS['orm_test_sync_count']);
+        }
         if (($GLOBALS['orm_test_sync_fail_at'] ?? 0) === $GLOBALS['orm_test_sync_count']) return false;
         return \fsync($stream);
     }
@@ -96,11 +99,84 @@ try {
     $assert($queue->pending() === [], 'failed file sync does not publish record');
     $GLOBALS['orm_test_sync_count'] = 0;
     $GLOBALS['orm_test_sync_fail_at'] = 2;
-    $assert($queue->enqueue('auto_provision', 'ormtest') === null, 'directory sync failure reported as uncertain');
+    $assert($queue->enqueue('auto_provision', 'ormtest') === null, 'pre-unlink directory sync failure reported as uncertain');
+    $GLOBALS['orm_test_sync_fail_at'] = 0;
+    $assert($queue->pending() === null && $queue->recoverInterrupted(), 'pre-unlink uncertainty retains both names for recovery');
+    $entries = $queue->pending();
+    $assert(is_array($entries) && count($entries) === 1, 'recovered uncertain record remains visible');
+    $assert($queue->complete((string) array_key_first($entries)), 'resolve uncertain record');
+    $GLOBALS['orm_test_sync_count'] = 0;
+    $GLOBALS['orm_test_sync_fail_at'] = 3;
+    $assert($queue->enqueue('auto_provision', 'ormtest') === null, 'post-unlink directory sync failure reported as uncertain');
     $GLOBALS['orm_test_sync_fail_at'] = 0;
     $entries = $queue->pending();
-    $assert(is_array($entries) && count($entries) === 1, 'uncertain published record remains visible');
-    $assert($queue->complete((string) array_key_first($entries)), 'resolve uncertain record');
+    $assert(is_array($entries) && count($entries) === 1 && $queue->recoverInterrupted(), 'post-unlink record remains recoverable');
+    $assert($queue->complete((string) array_key_first($entries)), 'resolve post-unlink uncertain record');
+
+    foreach ([false, true] as $alreadyLinked) {
+        $id = $queue->enqueue('account.remove.cleanup', 'ormtest');
+        $path = $root . '/queue/' . $id . '.json';
+        $tmp = $root . '/queue/.' . $id . '.tmp';
+        $assert(is_string($id) && rename($path, $tmp), 'prepare interrupted record for sync failure');
+        if ($alreadyLinked) $assert(link($tmp, $path), 'prepare already-linked record');
+        $GLOBALS['orm_test_sync_count'] = 0;
+        $GLOBALS['orm_test_sync_fail_at'] = 2;
+        $assert(!$queue->recoverInterrupted() && file_exists($tmp) && file_exists($path),
+            'recovery sync failure preserves both links');
+        $GLOBALS['orm_test_sync_fail_at'] = 0;
+        $queue = new \Orm\Cpanel\HookRecoveryQueue($root . '/queue');
+        $assert($queue->recoverInterrupted() && isset($queue->pending()[$id]),
+            'fresh queue object recovers interrupted sync');
+        $assert($queue->complete($id), 'resolve sync-recovered record');
+
+        $id = $queue->enqueue('account.remove.cleanup', 'ormtest');
+        $path = $root . '/queue/' . $id . '.json';
+        $tmp = $root . '/queue/.' . $id . '.tmp';
+        $assert(is_string($id) && rename($path, $tmp), 'prepare post-unlink sync failure');
+        if ($alreadyLinked) $assert(link($tmp, $path), 'prepare already-linked post-unlink fixture');
+        $GLOBALS['orm_test_sync_count'] = 0;
+        $GLOBALS['orm_test_sync_fail_at'] = 3;
+        $assert(!$queue->recoverInterrupted() && !file_exists($tmp) && file_exists($path),
+            'post-unlink sync failure preserves final record');
+        $GLOBALS['orm_test_sync_fail_at'] = 0;
+        $queue = new \Orm\Cpanel\HookRecoveryQueue($root . '/queue');
+        $assert($queue->recoverInterrupted() && isset($queue->pending()[$id]),
+            'fresh queue object resyncs post-unlink record');
+        $assert($queue->complete($id), 'resolve post-unlink recovered record');
+    }
+
+    $firstId = $queue->enqueue('account.remove.cleanup', 'ormtest');
+    $secondId = $queue->enqueue('auto_provision', 'ormtest');
+    $firstPath = $root . '/queue/' . $firstId . '.json';
+    $firstTmp = $root . '/queue/.' . $firstId . '.tmp';
+    $secondPath = $root . '/queue/' . $secondId . '.json';
+    $assert(is_string($firstId) && is_string($secondId) && rename($firstPath, $firstTmp), 'prepare mixed inventory');
+    file_put_contents($secondPath, '{broken');
+    $assert(!$queue->recoverInterrupted() && file_exists($firstTmp) && !file_exists($firstPath),
+        'invalid inventory is rejected before recovering any record');
+    unlink($secondPath);
+    $assert($queue->recoverInterrupted() && $queue->complete($firstId), 'recover valid record after manual correction');
+
+    $GLOBALS['orm_test_sync_count'] = 0;
+    $GLOBALS['orm_test_sync_hook'] = static function (int $count) use ($root): void {
+        if ($count !== 1) return;
+        unset($GLOBALS['orm_test_sync_hook']);
+        if (!rename($root . '/queue', $root . '/queue-original') || !mkdir($root . '/queue', 0700)
+            || file_put_contents($root . '/queue/.lock', '') !== 0 || !chmod($root . '/queue/.lock', 0600)) {
+            throw new RuntimeException('could not replace directory fixture');
+        }
+    };
+    $assert($queue->enqueue('auto_provision', 'ormtest') === null, 'directory replacement prevents publication');
+    unset($GLOBALS['orm_test_sync_hook']);
+    $assert(count(scandir($root . '/queue')) === 3, 'replacement directory received no record');
+    unlink($root . '/queue/.lock');
+    rmdir($root . '/queue');
+    $assert(rename($root . '/queue-original', $root . '/queue'), 'restore original directory fixture');
+    $queue = new \Orm\Cpanel\HookRecoveryQueue($root . '/queue');
+    $assert($queue->recoverInterrupted(), 'recover original directory after replacement');
+    $entries = $queue->pending();
+    $assert(is_array($entries) && count($entries) === 1 && $queue->complete((string) array_key_first($entries)),
+        'resolve record from original directory');
 
     $created = [];
     for ($i = 0; $i < 256; ++$i) {
