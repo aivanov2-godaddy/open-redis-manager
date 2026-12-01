@@ -63,8 +63,11 @@ final class ConnectionDetails
             . "Redis Database ID: 0\n"
             . ($authConfigured ? "Password: set to the ORM_REDIS_PASSWORD environment value\n"
                 : "Password: leave blank (ORM uses socket permissions)\n");
+        // phpdotenv interpolates ${...} and treats unquoted #/whitespace specially.
+        // Quote and escape the literal path, including backslashes before dollars.
+        $dotenvSocket = strtr($socketPath, ['\\' => '\\\\', '"' => '\\"', '$' => '\\$']);
         $laravelExample = "REDIS_CLIENT=phpredis\n"
-            . 'REDIS_HOST=' . $socketPath . "\n"
+            . 'REDIS_HOST="' . $dotenvSocket . "\"\n"
             . "REDIS_PORT=0\n"
             . "REDIS_DB=0\n"
             . ($authConfigured ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n" : '');
