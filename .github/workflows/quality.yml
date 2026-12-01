@@ -31,6 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           php tests/account-create-hook.php
+          php tests/account-remove-hook.php
           php tests/backend-discovery.php
           php tests/cpanel-account-context.php
           php tests/cpanel-application-discovery.php
@@ -75,7 +76,7 @@ jobs:
       - name: Check cPanel Jupiter icon assets
         run: python tests/cpanel-icon-assets.py
       - name: Check packaging shell syntax
-        run: bash -n packaging/install.sh packaging/uninstall.sh packaging/upgrade.sh packaging/adopt-install-manifest.sh packaging/lib.sh packaging/release-lib.sh packaging/build-release.sh packaging/preview-release.sh packaging/apply-release.sh packaging/recover-release.sh tests/account-create-hook-registration.sh tests/packaging-install.sh tests/packaging-upgrade.sh tests/packaging-manifest.sh tests/packaging-release-build.sh tests/packaging-release-verification.sh tests/packaging-release-archive.sh tests/packaging-release-apply.sh tests/packaging-release-apply-job.sh
+        run: bash -n packaging/install.sh packaging/uninstall.sh packaging/upgrade.sh packaging/adopt-install-manifest.sh packaging/lib.sh packaging/release-lib.sh packaging/build-release.sh packaging/preview-release.sh packaging/apply-release.sh packaging/recover-release.sh tests/account-create-hook-registration.sh tests/account-remove-hook-registration.sh tests/packaging-install.sh tests/packaging-upgrade.sh tests/packaging-manifest.sh tests/packaging-release-build.sh tests/packaging-release-verification.sh tests/packaging-release-archive.sh tests/packaging-release-apply.sh tests/packaging-release-apply-job.sh
       - name: Check release archive and preview Perl syntax
         run: perl -c packaging/inspect-release-archive.pl && perl -c packaging/compare-release-preview.pl && perl -c bin/orm-update-worker.pl
       - name: Check packaging fresh install and rollback
@@ -142,6 +143,8 @@ jobs:
           prove -I src tests/*.t
       - name: Check account-create hook registration lifecycle
         run: bash tests/account-create-hook-registration.sh
+      - name: Check account-removal hook registration lifecycle
+        run: bash tests/account-remove-hook-registration.sh
       - name: Check cPanel broker client
         run: php tests/cpanel-broker-client.php
       - name: Check live backup/restore harness assertions
@@ -176,6 +179,8 @@ jobs:
         run: python tests/packaging-live-populated-data-uninstall.py --self-test
       - name: Check account-create hook input validation
         run: php tests/account-create-hook.php
+      - name: Check account-removal hook input validation
+        run: php tests/account-remove-hook.php
       - name: Check provider package policy storage
         run: php tests/provider-policy-store.php
       - name: Check provider package policy UI guards

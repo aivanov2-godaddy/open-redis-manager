@@ -51,6 +51,10 @@ function ormSendAutoProvision(string $frame): bool
         $offset += $written;
     }
     @fflush($socket);
+    if (!@stream_socket_shutdown($socket, STREAM_SHUT_WR)) {
+        fclose($socket);
+        return false;
+    }
     $response = '';
     while (!feof($socket) && strlen($response) <= ORM_HOOK_MAX_FRAME_BYTES) {
         $chunk = @fread($socket, 1024);

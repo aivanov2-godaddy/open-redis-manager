@@ -24,7 +24,7 @@ final class WhmAuditLog
     ];
     private const ACTIONS = [
         'start', 'stop', 'restart', 'backup.create', 'backup.restore', 'migration.to-valkey', 'migration.preflight',
-        'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'auto_provision',
+        'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'auto_provision', 'account.remove.cleanup',
         'diagnostics.read', 'cli.execute', 'diagnostics.ping', 'diagnostics.info_server', 'diagnostics.info_memory',
         'diagnostics.info_clients', 'diagnostics.info_stats', 'diagnostics.info_commandstats', 'diagnostics.slowlog', 'diagnostics.dbsize',
         'recovery.scan', 'recovery.start', 'recovery.config_rebuild', 'recovery.config_reset', 'recovery.ownership_fix', 'auth.enable', 'auth.rotate', 'auth.disable',

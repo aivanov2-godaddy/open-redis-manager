@@ -50,4 +50,9 @@ $assert(AccountCreateHook::brokerFrame(['username' => 'newacct'])
 $assert(AccountCreateHook::brokerFrame(['username' => 'bad/name']) === null,
     'refuse to build a broker frame for an unsafe name.');
 
+$hookSource = file_get_contents(dirname(__DIR__) . '/bin/orm-account-create-hook.php');
+$assert(is_string($hookSource)
+    && preg_match('/@fflush\(\$socket\);\s*if \(!@stream_socket_shutdown\(\$socket, STREAM_SHUT_WR\)\)/', $hookSource) === 1,
+    'half-close the broker request before waiting for its response.');
+
 fwrite(STDOUT, "Account create hook checks passed: {$checks}\n");

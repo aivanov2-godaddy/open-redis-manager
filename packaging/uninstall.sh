@@ -165,6 +165,9 @@ rollback_uninstall() {
     if [[ "$ORM_ACCOUNT_HOOK_REMOVED" -eq 1 ]]; then
         orm_ensure_account_create_hook || rollback_failed=1
     fi
+    if [[ "$ORM_ACCOUNT_REMOVE_HOOK_REMOVED" -eq 1 ]]; then
+        orm_ensure_account_remove_hook || rollback_failed=1
+    fi
     if [[ "$instance_roots_removed" -eq 1 ]]; then
         orm_restore_instance_directories || rollback_failed=1
     fi
@@ -264,6 +267,7 @@ done < <(orm_package_file_map)
 if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$backup_root/install_manifest"; fi
 transaction_started=1
 
+orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
 orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
 
 if [[ -f "$ORM_BROKER_UNIT" ]]; then

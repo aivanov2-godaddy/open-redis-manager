@@ -34,6 +34,16 @@ ok(!parse_request('{"operation":"fleet.auto_provision","username":"../root","ver
     && !parse_request('{"operation":"fleet.auto_provision","username":"ormauto","plan":"starter","version":1}' . "\n")
     && !parse_request('{"username":"ormauto","operation":"fleet.auto_provision","version":1}' . "\n"),
     'reject unsafe, caller-selected package, and noncanonical automatic-provisioning frames');
+my $account_removed_frame = '{"operation":"fleet.account_removed","username":"ormgone","version":1}' . "\n";
+is(parse_request($account_removed_frame)->{username}, 'ormgone',
+    'accept the canonical root account-removal cleanup frame');
+ok(!parse_request('{"operation":"fleet.account_removed","username":"../root","version":1}' . "\n")
+    && !parse_request('{"operation":"fleet.account_removed","username":"ormgone","extra":1,"version":1}' . "\n")
+    && !parse_request('{"username":"ormgone","operation":"fleet.account_removed","version":1}' . "\n"),
+    'reject unsafe, extra-field, and noncanonical account-removal frames');
+is(Orm::Broker::Server::_rate_bucket_for({
+    operation => 'fleet.account_removed', username => 'ormgone',
+}, 60), 'fleet.account_removed:ormgone', 'rate-limit account cleanup independently per username');
 is(parse_request('{"operation":"provider.events.status","version":1}' . "\n")->{operation},
     'provider.events.status', 'accept root provider event configuration status');
 is(parse_request('{"operation":"provider.events.queue.status","version":1}' . "\n")->{operation},
@@ -2468,6 +2478,36 @@ my $auto_denied = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
 ok(!$auto_denied->{success} && $auto_denied->{error} eq 'not_authorized'
     && $auto_audit[-1]->[2] eq 'auto_provision',
     'deny non-root hook peers and record a normalized denial');
+
+{
+    package Local::RemovalManager;
+    sub new { return bless { calls => [], response => $_[1] }, $_[0]; }
+    sub remove_removed_account {
+        my ($self, $username) = @_;
+        push @{$self->{calls}}, $username;
+        return { %{$self->{response}} };
+    }
+}
+my @removal_audit;
+my $removal_manager = Local::RemovalManager->new({ outcome => 'removed', success => 1 });
+my $removal_inventory = Orm::Broker::FleetInventory->new(
+    resolver => $resolver, instance_manager => $removal_manager, expected_owner_uid => $<,
+    audit => sub { push @removal_audit, [@_]; return 1; },
+);
+my $removed_response = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $account_removed_frame, 0, $resolver, $manager, $removal_inventory,
+));
+ok($removed_response->{success} && $removed_response->{outcome} eq 'removed'
+    && $removal_manager->{calls}[0] eq 'ormgone'
+    && $removal_audit[-1]->[2] eq 'account.remove.cleanup',
+    'dispatch root account-removal events through the manager and normalized audit');
+my $removed_denied = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $account_removed_frame, 43210, $resolver, $manager, $removal_inventory,
+));
+ok(!$removed_denied->{success} && $removed_denied->{error} eq 'not_authorized'
+    && @{$removal_manager->{calls}} == 1
+    && $removal_audit[-1]->[2] eq 'account.remove.cleanup',
+    'deny non-root account-removal requests without invoking cleanup');
 
 socketpair(my $left, my $right, AF_UNIX, SOCK_STREAM, PF_UNSPEC) or die "socketpair: $!";
 is(Orm::Broker::PeerCredentials->uid_from_socket($left), $<, 'read peer UID from Linux socket credentials');

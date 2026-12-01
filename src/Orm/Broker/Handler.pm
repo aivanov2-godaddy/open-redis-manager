@@ -131,6 +131,19 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.account_removed') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'account.remove.cleanup') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $cleanup_response = eval { $fleet_inventory->account_removed($request->{username}) };
+                $response = ref($cleanup_response) eq 'HASH' ? $cleanup_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.diagnostics') {
             my $action = 'diagnostics.' . $request->{command_class};
             if ($peer_uid != 0) {

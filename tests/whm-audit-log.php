@@ -147,6 +147,14 @@ $autoProvisionReader = new WhmAuditLog(static fn (): array => [
 $autoProvisionAudit = $autoProvisionReader->read($now - 60, $now, ['account' => 'acct02', 'action' => 'auto_provision']);
 $assert($autoProvisionAudit['record_count'] === 1 && $autoProvisionAudit['records'][0]['action'] === 'auto_provision',
     'Recognize and filter metadata-only automatic provisioning audit events.');
+$removalAuditReader = new WhmAuditLog(static fn (): array => [
+    'status' => 'ok',
+    'lines' => [$journal('orm-broker', 'fleet_operation actor_uid=0 account=acct02 action=account.remove.cleanup result=success state=stopped', $now - 1)],
+]);
+$removalAudit = $removalAuditReader->read($now - 60, $now, ['action' => 'account.remove.cleanup']);
+$assert($removalAudit['record_count'] === 1 && $removalAudit['records'][0]['action'] === 'account.remove.cleanup'
+    && $removalAudit['records'][0]['account'] === 'acct02',
+    'Recognize and filter account-removal cleanup audit events without exporting raw hook data.');
 $ownershipRecoveryReader = new WhmAuditLog(static fn (): array => [
     'status' => 'ok',
     'lines' => [$journal('orm-broker', 'fleet_operation actor_uid=0 account=acct02 action=recovery.ownership_fix result=success state=stopped', $now - 1)],

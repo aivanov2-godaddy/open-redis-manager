@@ -297,6 +297,7 @@ MOCK
     ORM_CPANEL_ROOT="$test_root/cpanel"
     ORM_MANAGE_HOOKS="$ORM_CPANEL_ROOT/bin/manage_hooks"
     ORM_ACCOUNT_CREATE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-create-hook.php"
+    ORM_ACCOUNT_REMOVE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-remove-hook.php"
     TEST_HOOK_REGISTRY="$test_root/manage-hooks.state"
     ORM_INSTALL_PLUGIN="$test_root/bin/install_plugin"
     ORM_UNINSTALL_PLUGIN="$test_root/bin/uninstall_plugin"
@@ -343,25 +344,45 @@ MOCK
 set -Eeuo pipefail
 case "${1:-}" in
     list)
+        printf 'Whostmgr:\n'
         if [[ -f "$TEST_HOOK_REGISTRY" ]]; then
-            printf 'Whostmgr:\n   Accounts::Create:\n      stage: post\n      exectype: script\n      hook: %s --run\n' "$(<"$TEST_HOOK_REGISTRY")"
-        else
-            printf 'Whostmgr:\n'
+            while IFS='|' read -r hook event stage escalate; do
+                printf '   %s:\n      stage: %s\n      exectype: script\n' "$event" "$stage"
+                [[ "$escalate" != 1 ]] || printf '      escalateprivs: 1\n'
+                printf '      hook: %s --run\n      --\n' "$hook"
+            done <"$TEST_HOOK_REGISTRY"
         fi
         ;;
     add)
-        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_CREATE_HOOK" ]]
-        printf '%s\n' "$ORM_ACCOUNT_CREATE_HOOK" >"$TEST_HOOK_REGISTRY"
+        [[ "$2" == script && " $* " == *' --category Whostmgr '* && " $* " == *' --stage post '* \
+            && " $* " == *' --action=--run '* ]]
+        if [[ "$3" == "$ORM_ACCOUNT_CREATE_HOOK" && " $* " == *' --event Accounts::Create '* ]]; then
+            printf '%s|Accounts::Create|post|0\n' "$3" >>"$TEST_HOOK_REGISTRY"
+        elif [[ "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" && " $* " == *' --event Accounts::Remove '* \
+            && " $* " != *' --escalateprivs '* ]]; then
+            printf '%s|Accounts::Remove|post|0\n' "$3" >>"$TEST_HOOK_REGISTRY"
+        else
+            exit 65
+        fi
         ;;
     delete)
-        [[ "$2" == script && "$3" == "$ORM_ACCOUNT_CREATE_HOOK" ]]
-        rm -f -- "$TEST_HOOK_REGISTRY"
+        [[ "$2" == script ]]
+        if [[ "$3" == "$ORM_ACCOUNT_CREATE_HOOK" && " $* " == *' --event Accounts::Create '* ]]; then
+            event='Accounts::Create'
+        elif [[ "$3" == "$ORM_ACCOUNT_REMOVE_HOOK" && " $* " == *' --event Accounts::Remove '* ]]; then
+            event='Accounts::Remove'
+        else
+            exit 66
+        fi
+        temp="$TEST_HOOK_REGISTRY.tmp"
+        awk -F'|' -v hook="$3" -v event="$event" '$1 != hook || $2 != event' "$TEST_HOOK_REGISTRY" >"$temp"
+        if [[ -s "$temp" ]]; then mv -- "$temp" "$TEST_HOOK_REGISTRY"; else rm -f -- "$temp" "$TEST_HOOK_REGISTRY"; fi
         ;;
     *) exit 2 ;;
 esac
 MOCK
     chmod 0755 "$ORM_MANAGE_HOOKS"
-    export ORM_CPANEL_ROOT ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK TEST_HOOK_REGISTRY
+    export ORM_CPANEL_ROOT ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK ORM_ACCOUNT_REMOVE_HOOK TEST_HOOK_REGISTRY
     export ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG
     export ORM_IS_REGISTERED ORM_CPanel_LIVE ORM_WHM_CGI ORM_WHM_ICONS ORM_3RDPARTY ORM_INSTALL_MANIFEST ORM_APPCONFIG
     export ORM_LIFECYCLE_LOCK ORM_SYSTEMCTL ORM_BROKER_BIN ORM_BROKER_LIB ORM_BROKER_UNIT ORM_INSTANCE_ROOT
@@ -411,8 +432,8 @@ MOCK
         printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
         printf 'source %q\n' "$ORM_PACKAGE_ROOT/lib.sh"
         printf 'ORM_CPANEL_ROOT=%q\n' "$ORM_CPANEL_ROOT"
-        printf 'ORM_MANAGE_HOOKS=%q\nORM_ACCOUNT_CREATE_HOOK=%q\nTEST_HOOK_REGISTRY=%q\n' \
-            "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$TEST_HOOK_REGISTRY"
+        printf 'ORM_MANAGE_HOOKS=%q\nORM_ACCOUNT_CREATE_HOOK=%q\nORM_ACCOUNT_REMOVE_HOOK=%q\nTEST_HOOK_REGISTRY=%q\n' \
+            "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$ORM_ACCOUNT_REMOVE_HOOK" "$TEST_HOOK_REGISTRY"
         printf 'ORM_INSTALL_PLUGIN=%q\nORM_UNINSTALL_PLUGIN=%q\n' "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN"
         printf 'ORM_REGISTER_APPCONFIG=%q\nORM_UNREGISTER_APPCONFIG=%q\nORM_IS_REGISTERED=%q\n' "$ORM_REGISTER_APPCONFIG" "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED"
         printf 'ORM_CPanel_LIVE=%q\nORM_WHM_CGI=%q\nORM_WHM_ICONS=%q\n' "$ORM_CPanel_LIVE" "$ORM_WHM_CGI" "$ORM_WHM_ICONS"

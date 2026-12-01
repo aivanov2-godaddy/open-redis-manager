@@ -79,7 +79,10 @@ sub new {
         expected_owner_uid => defined($args{expected_owner_uid}) ? $args{expected_owner_uid} : 0,
         expected_owner_gid => defined($args{expected_owner_gid}) ? $args{expected_owner_gid} : 0 + $<,
         systemctl => $args{systemctl} // '/usr/bin/systemctl',
+        systemd_unit_root => $args{systemd_unit_root} // '/etc/systemd/system',
         systemctl_call => $args{systemctl_call},
+        process_uid_check => $args{process_uid_check},
+        removed_lstat_call => $args{removed_lstat_call},
         systemctl_states_call => $args{systemctl_states_call},
         binary_paths => $args{binary_paths} // \%SERVER_BINARIES,
         binary_probe => $args{binary_probe},
@@ -995,6 +998,132 @@ sub auto_provision {
         success => JSON::PP::true,
         version => 1,
     };
+}
+
+sub remove_removed_account {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    return _failure('storage_unavailable') if !$self->_trusted_directory($self->{etc_root})
+        || !$self->_trusted_directory($self->{data_root});
+
+    my $quota_lock = $self->_acquire_reseller_quota_lock();
+    return _failure('provider_policy_unavailable') if !defined($quota_lock);
+    my $response = eval { $self->_remove_removed_account_locked($username) };
+    my $closed = close($quota_lock);
+    return _failure('provider_policy_unavailable') if !$closed;
+    return ref($response) eq 'HASH' ? $response : _failure('operation_failed');
+}
+
+sub _remove_removed_account_locked {
+    my ($self, $username) = @_;
+    my $resolver = $self->{resolver};
+    return _failure('manifest_unavailable') if !defined($resolver)
+        || !eval { $resolver->can('username_in_use') && $resolver->can('uid_in_use') && $resolver->can('gid_in_use') };
+
+    my $username_in_use = eval { $resolver->username_in_use($username) };
+    return _failure('manifest_unavailable') if !defined($username_in_use);
+    return _failure('account_still_present') if $username_in_use;
+
+    my $manifest = $self->_read_removed_account_manifest($username);
+    my $has_config = -e $self->_account_config_dir($username) || -l $self->_account_config_dir($username);
+    my $has_data = -e $self->_account_data_dir($username) || -l $self->_account_data_dir($username);
+    my $backup_dir = File::Spec->catdir($self->{data_root}, '.orm-backups', $username);
+    my $has_backups = -e $backup_dir || -l $backup_dir;
+    my $has_artifacts = $has_config || $has_data || $has_backups;
+
+    if ($manifest) {
+        my $uid_in_use = eval { $resolver->uid_in_use($manifest->{uid}) };
+        return _failure('identity_reused') if !defined($uid_in_use) || $uid_in_use;
+        my $gid_in_use = eval { $resolver->gid_in_use($manifest->{gid}) };
+        return _failure('identity_reused') if !defined($gid_in_use) || $gid_in_use;
+    }
+
+    my $instance_lock;
+    if ($manifest) {
+        $instance_lock = $self->_acquire_removed_account_lock($username, $manifest->{gid});
+        return _failure('operation_in_progress') if !defined($instance_lock);
+    }
+
+    # cPanel may create a new account with the same name while cleanup is
+    # waiting for the shared ORM quota lock. Recheck both identities before
+    # touching any unit or path.
+    $username_in_use = eval { $resolver->username_in_use($username) };
+    if (!defined($username_in_use) || $username_in_use) {
+        close($instance_lock) if defined($instance_lock);
+        return _failure(defined($username_in_use) ? 'account_still_present' : 'manifest_unavailable');
+    }
+    if ($manifest) {
+        my $uid_in_use = eval { $resolver->uid_in_use($manifest->{uid}) };
+        if (!defined($uid_in_use) || $uid_in_use) {
+            close($instance_lock) if defined($instance_lock);
+            return _failure(defined($uid_in_use) ? 'identity_reused' : 'manifest_unavailable');
+        }
+        my $gid_in_use = eval { $resolver->gid_in_use($manifest->{gid}) };
+        if (!defined($gid_in_use) || $gid_in_use) {
+            close($instance_lock) if defined($instance_lock);
+            return _failure(defined($gid_in_use) ? 'identity_reused' : 'manifest_unavailable');
+        }
+    }
+
+    if (!$self->_stop_removed_account_units($username)) {
+        my $private = 1;
+        if ($has_config && !$self->_secure_removed_account_directory(
+            $self->_account_config_dir($username), $manifest ? $manifest->{gid} : undef, 1,
+        )) { $private = 0; }
+        if ($has_data && !$self->_secure_removed_account_directory(
+            $self->_account_data_dir($username), $manifest ? $manifest->{gid} : undef, 0,
+            $manifest ? $manifest->{uid} : undef,
+        )) { $private = 0; }
+        if ($has_backups && !$self->_secure_removed_backup_directory(
+            $username, $manifest ? $manifest->{gid} : undef,
+        )) { $private = 0; }
+        close($instance_lock) if defined($instance_lock);
+        return _failure($private ? 'service_unavailable' : 'storage_unavailable');
+    }
+
+    if (!$manifest) {
+        if ($has_artifacts) {
+            $self->_secure_removed_account_directory($self->_account_config_dir($username), undef, 1)
+                if $has_config;
+            $self->_secure_removed_account_directory($self->_account_data_dir($username), undef, 0)
+                if $has_data;
+            $self->_secure_removed_backup_directory($username, undef) if $has_backups;
+            return _failure('manifest_unavailable');
+        }
+        return { outcome => 'not_managed', success => JSON::PP::true, version => 1 };
+    }
+
+    # The config tree is root-controlled. Lock it away from a reused account GID
+    # before removing files, so any incomplete cleanup remains private to root.
+    if (!$self->_secure_removed_account_directory($self->_account_config_dir($username), $manifest->{gid}, 1)) {
+        close($instance_lock);
+        return _failure('storage_unavailable');
+    }
+    if (!$self->_secure_removed_account_directory($self->_account_data_dir($username), $manifest->{gid}, 0, $manifest->{uid})
+        || !$self->_secure_removed_backup_directory($username, $manifest->{gid})) {
+        close($instance_lock);
+        return _failure('storage_unavailable');
+    }
+
+    my $has_process = $self->_uid_has_process($manifest->{uid});
+    if (!defined($has_process) || $has_process) {
+        close($instance_lock);
+        return _failure('service_unavailable');
+    }
+
+    my $backups_removed = $self->_remove_removed_backup_files($username, $manifest->{gid});
+    my $data_removed = $self->_remove_removed_data_files($username, $manifest->{uid}, $manifest->{gid});
+    if (!$backups_removed || !$data_removed) {
+        close($instance_lock);
+        return _failure('storage_unavailable');
+    }
+
+    my $config_removed = $self->_remove_removed_config_files($username, $manifest->{gid}, $instance_lock);
+
+    close($instance_lock);
+    return _failure('storage_unavailable') if !$config_removed;
+    return { outcome => 'removed', success => JSON::PP::true, version => 1 };
 }
 
 sub _provision_locked {
@@ -3513,13 +3642,19 @@ sub _available_binary {
 
 sub _systemctl {
     my ($self, @args) = @_;
+    return $self->_systemctl_with_timeout(5, @args);
+}
+
+sub _systemctl_with_timeout {
+    my ($self, $timeout, @args) = @_;
+    return (0, 'unavailable') if !defined($timeout) || ref($timeout) || $timeout !~ /\A[1-9][0-9]?\z/;
     return $self->{systemctl_call}->(@args) if ref($self->{systemctl_call}) eq 'CODE';
     return (0, 'unavailable') if $self->{systemctl} ne '/usr/bin/systemctl';
     return (0, 'unavailable') if grep { !defined($_) || ref($_) || $_ =~ /[\r\n\0]/ } @args;
     my ($output, $ok) = ('', 0);
     my $opened = eval {
         local $SIG{ALRM} = sub { die "command timeout\n" };
-        alarm(5);
+        alarm(0 + $timeout);
         if (open(my $pipe, '-|', $self->{systemctl}, '--no-pager', @args)) {
             my $read = read($pipe, $output, 129);
             $output = '' if !defined($read) || $read > 128;
@@ -3532,6 +3667,357 @@ sub _systemctl {
     return (0, 'unavailable') if !$opened;
     $output =~ s/[\r\n]+\z//;
     return ($ok, $output);
+}
+
+sub _stop_removed_account_units {
+    my ($self, $username) = @_;
+    my $instance_unit = $self->_unit_name($username);
+    my (undef, $enabled) = $self->_systemctl('is-enabled', $instance_unit);
+    return 0 if !defined($enabled)
+        || $enabled !~ /\A(?:enabled|disabled|static|indirect|masked|not-found)\z/;
+    if ($enabled eq 'enabled') {
+        return 0 if !$self->_verified_removed_unit_fragment($instance_unit, $username, 'instance');
+        my $wants_dir = File::Spec->catdir($self->{systemd_unit_root}, 'multi-user.target.wants');
+        my @root_stat = lstat($self->{systemd_unit_root});
+        my @wants_stat = lstat($wants_dir);
+        return 0 if !@root_stat || !S_ISDIR($root_stat[2])
+            || $root_stat[4] != $self->{expected_owner_uid} || ($root_stat[2] & 0022) != 0
+            || !@wants_stat || !S_ISDIR($wants_stat[2]) || $wants_stat[0] != $root_stat[0]
+            || $wants_stat[4] != $self->{expected_owner_uid} || ($wants_stat[2] & 0022) != 0;
+        my $link = File::Spec->catfile($wants_dir, $instance_unit);
+        my @link_stat = lstat($link);
+        my $target = readlink($link);
+        my $expected = File::Spec->catfile($self->{systemd_unit_root}, 'orm-instance@.service');
+        return 0 if !@link_stat || !S_ISLNK($link_stat[2])
+            || $link_stat[4] != $self->{expected_owner_uid}
+            || !defined($target) || ($target ne $expected && $target ne '../orm-instance@.service');
+        return 0 if !unlink($link);
+        my ($reloaded) = $self->_systemctl('daemon-reload');
+        return 0 if !$reloaded;
+        my (undef, $after) = $self->_systemctl('is-enabled', $instance_unit);
+        return 0 if !defined($after) || $after !~ /\A(?:disabled|static|indirect|masked|not-found)\z/;
+    }
+
+    my @units = ($self->_metrics_timer_unit($username), 'orm-metrics-collect@' . $username . '.service',
+        $instance_unit);
+    for my $unit (@units) {
+        my (undef, $state) = $self->_systemctl('is-active', $unit);
+        return 0 if !defined($state) || $state !~ /\A(?:active|activating|deactivating|reloading|inactive|failed|unknown)\z/;
+        if ($state ne 'inactive' && $state ne 'unknown') {
+            my $kind = $unit eq $instance_unit ? 'instance'
+                : $unit eq $self->_metrics_timer_unit($username) ? 'timer' : 'metrics';
+            return 0 if !$self->_verified_removed_unit_fragment($unit, $username, $kind);
+            my ($stopped) = $self->_systemctl_with_timeout(20, 'stop', $unit);
+            return 0 if !$stopped;
+        }
+        my (undef, $after) = $self->_systemctl('is-active', $unit);
+        return 0 if !defined($after) || $after !~ /\A(?:inactive|failed|unknown)\z/;
+    }
+
+    return 1;
+}
+
+sub _verified_removed_unit_fragment {
+    my ($self, $unit, $username, $kind) = @_;
+    return 0 if !defined($self->{systemd_unit_root}) || ref($self->{systemd_unit_root})
+        || $self->{systemd_unit_root} !~ m{\A/};
+    my %templates = (
+        instance => 'orm-instance@.service',
+        metrics => 'orm-metrics-collect@.service',
+        timer => 'orm-metrics-collect@.timer',
+    );
+    my $template = $templates{$kind};
+    return 0 if !defined($template);
+    my @root_stat = lstat($self->{systemd_unit_root});
+    my $expected = File::Spec->catfile($self->{systemd_unit_root}, $template);
+    my @stat = lstat($expected);
+    return 0 if !@root_stat || !S_ISDIR($root_stat[2]) || $root_stat[4] != $self->{expected_owner_uid}
+        || ($root_stat[2] & 0022) != 0 || !@stat || $stat[0] != $root_stat[0]
+        || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
+        || $stat[3] != 1 || ($stat[2] & 07777) != 0644 || $stat[7] < 1 || $stat[7] > 32768;
+    my ($shown, $fragment) = $self->_systemctl('show', '-p', 'FragmentPath', '--value', $unit);
+    return $shown && defined($fragment) && !ref($fragment) && $fragment eq $expected ? 1 : 0;
+}
+
+sub _acquire_removed_account_lock {
+    my ($self, $username, $gid) = @_;
+    my $directory = $self->_account_config_dir($username);
+    my @directory_stat = lstat($directory);
+    return undef if !@directory_stat || !S_ISDIR($directory_stat[2])
+        || $directory_stat[4] != $self->{expected_owner_uid}
+        || ($directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid})
+        || ($directory_stat[2] & 0027) != 0;
+    my $path = File::Spec->catfile($directory, '.operation.lock');
+    my $handle;
+    return undef if !sysopen($handle, $path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    my @file_stat = stat($handle);
+    my @path_stat = lstat($path);
+    if (!@file_stat || !@path_stat || !S_ISREG($file_stat[2])
+        || $file_stat[0] != $path_stat[0] || $file_stat[1] != $path_stat[1]
+        || $file_stat[4] != $self->{expected_owner_uid} || $file_stat[5] != $self->{expected_owner_uid}
+        || $file_stat[3] != 1 || ($file_stat[2] & 0777) != 0600
+        || !flock($handle, LOCK_EX | LOCK_NB)) {
+        close($handle);
+        return undef;
+    }
+    return $handle;
+}
+
+sub _read_removed_account_manifest {
+    my ($self, $username) = @_;
+    return undef if !$self->_trusted_directory($self->{etc_root});
+    my $directory = $self->_account_config_dir($username);
+    my @directory_stat = lstat($directory);
+    return undef if !@directory_stat || !S_ISDIR($directory_stat[2])
+        || $directory_stat[4] != $self->{expected_owner_uid} || ($directory_stat[2] & 0027) != 0;
+    my $path = $self->_manifest_path($username);
+    my $handle;
+    return undef if !sysopen($handle, $path, O_RDONLY | O_NOFOLLOW);
+    my @file_stat = stat($handle);
+    if (!@file_stat || !S_ISREG($file_stat[2]) || $file_stat[4] != $self->{expected_owner_uid}
+        || $file_stat[3] != 1 || ($file_stat[2] & 0037) != 0 || $file_stat[7] > 4096) {
+        close($handle);
+        return undef;
+    }
+    my $gid = 0 + $file_stat[5];
+    return undef if $directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid};
+    my $json = '';
+    my $read = read($handle, $json, 4097);
+    my $closed = close($handle);
+    return undef if !defined($read) || !$closed || length($json) > 4096 || $json !~ /\n\z/;
+    my $manifest = eval { JSON::PP->new->decode(substr($json, 0, -1)) };
+    return undef if ref($manifest) ne 'HASH' || !_is_integer($manifest->{uid}) || $manifest->{uid} == 0
+        || !_is_integer($manifest->{gid}) || $manifest->{gid} != $gid
+        || !validate_instance_manifest($manifest, $username, $manifest->{uid}, $manifest->{gid},
+            $self->{etc_root}, $self->{data_root});
+    return $manifest;
+}
+
+sub _uid_has_process {
+    my ($self, $uid) = @_;
+    return undef if !_is_integer($uid) || $uid == 0;
+    return eval { $self->{process_uid_check}->($uid) } if ref($self->{process_uid_check}) eq 'CODE';
+    opendir(my $proc, '/proc') or return undef;
+    my $checked = 0;
+    while (defined(my $pid = readdir($proc))) {
+        next if $pid !~ /\A[1-9][0-9]{0,9}\z/;
+        return undef if ++$checked > 100_000;
+        my $path = "/proc/$pid/status";
+        my $handle;
+        if (!sysopen($handle, $path, O_RDONLY | O_NOFOLLOW)) {
+            next if $! == ENOENT;
+            closedir($proc);
+            return undef;
+        }
+        my $status = '';
+        my $read = read($handle, $status, 8193);
+        my $closed = close($handle);
+        if (!defined($read) || $read == 0) {
+            next;
+        }
+        if (!$closed || $read > 8192) {
+            closedir($proc);
+            return undef;
+        }
+        my ($real, $effective, $saved, $filesystem) = $status =~ /^Uid:\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\s*$/m;
+        if (!defined($filesystem)) {
+            closedir($proc);
+            return undef;
+        }
+        if (grep { $_ == $uid } ($real, $effective, $saved, $filesystem)) {
+            closedir($proc);
+            return 1;
+        }
+    }
+    return closedir($proc) ? 0 : undef;
+}
+
+sub _secure_removed_account_directory {
+    my ($self, $path, $gid, $is_config, $account_uid) = @_;
+    my @before = $self->_removed_lstat($path);
+    return 1 if !@before && $! == ENOENT;
+    return 0 if !@before || !S_ISDIR($before[2]);
+    my $root = $is_config ? $self->{etc_root} : $self->{data_root};
+    my @root_stat = $self->_removed_lstat($root);
+    return 0 if !@root_stat || $before[0] != $root_stat[0]
+        || ($before[4] != $self->{expected_owner_uid} && $is_config);
+    return 0 if !$is_config && (!defined($account_uid)
+        ? $before[4] != $self->{expected_owner_uid}
+        : ($before[4] != $account_uid && $before[4] != $self->{expected_owner_uid}));
+    return 0 if defined($gid) && $before[5] != $gid && $before[5] != $self->{expected_owner_gid};
+    return 0 if !chown($self->{expected_owner_uid}, $self->{expected_owner_gid}, $path)
+        || !chmod(0700, $path);
+    my @after = $self->_removed_lstat($path);
+    return @after && S_ISDIR($after[2]) && $after[0] == $before[0] && $after[1] == $before[1]
+        && $after[4] == $self->{expected_owner_uid} && $after[5] == $self->{expected_owner_gid}
+        && ($after[2] & 07777) == 0700 ? 1 : 0;
+}
+
+sub _secure_removed_backup_directory {
+    my ($self, $username, $gid) = @_;
+    my $root = File::Spec->catdir($self->{data_root}, '.orm-backups');
+    my @root_stat = $self->_removed_lstat($root);
+    return 1 if !@root_stat && $! == ENOENT;
+    return 0 if !@root_stat || !S_ISDIR($root_stat[2])
+        || $root_stat[4] != $self->{expected_owner_uid} || $root_stat[5] != $self->{expected_owner_uid}
+        || ($root_stat[2] & 0022) != 0;
+    my $directory = File::Spec->catdir($root, $username);
+    my @before = $self->_removed_lstat($directory);
+    return 1 if !@before && $! == ENOENT;
+    return 0 if !@before || !S_ISDIR($before[2]) || $before[0] != $root_stat[0]
+        || $before[4] != $self->{expected_owner_uid}
+        || (defined($gid) && $before[5] != $gid && $before[5] != $self->{expected_owner_gid});
+    return 0 if !chown($self->{expected_owner_uid}, $self->{expected_owner_gid}, $directory)
+        || !chmod(0700, $directory);
+    return 1;
+}
+
+sub _remove_removed_data_files {
+    my ($self, $username, $uid, $gid) = @_;
+    my $directory = $self->_account_data_dir($username);
+    return 1 if !-e $directory && !-l $directory;
+    return 0 if !$self->_secure_removed_account_directory($directory, $gid, 0, $uid);
+    my @root_stat = $self->_removed_lstat($directory);
+    return 0 if !@root_stat;
+    opendir(my $handle, $directory) or return 0;
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
+    my $closed = closedir($handle);
+    return 0 if !$closed || @names > 10_000;
+    my $pending = 0;
+    my $bytes = 0;
+    for my $name (@names) {
+        if ($name eq '' || $name eq '..' || $name =~ m{/}) { $pending = 1; next; }
+        my $path = File::Spec->catfile($directory, $name);
+        my @stat = $self->_removed_lstat($path);
+        my $known_socket = @stat && $name eq 'redis.sock' && S_ISSOCK($stat[2]);
+        if (!@stat || $stat[0] != $root_stat[0]
+            || ($stat[4] != $uid && $stat[4] != $self->{expected_owner_uid})
+            || ($stat[5] != $gid && $stat[5] != $self->{expected_owner_gid})
+            || $stat[3] != 1 || S_ISDIR($stat[2]) || S_ISLNK($stat[2])
+            || (S_ISCHR($stat[2]) || S_ISBLK($stat[2]) || S_ISFIFO($stat[2]))
+            || (!S_ISREG($stat[2]) && !$known_socket)) {
+            $pending = 1;
+            next;
+        }
+        $bytes += $stat[7];
+        if ($bytes > 1_073_741_824) {
+            $pending = 1;
+            next;
+        }
+        next if unlink($path);
+        $pending = 1;
+    }
+    return 0 if $pending;
+    return rmdir($directory) ? 1 : 0;
+}
+
+sub _remove_removed_backup_files {
+    my ($self, $username, $gid) = @_;
+    my $root = File::Spec->catdir($self->{data_root}, '.orm-backups');
+    my @root_stat = $self->_removed_lstat($root);
+    return 1 if !@root_stat && $! == ENOENT;
+    return 0 if !@root_stat || !S_ISDIR($root_stat[2])
+        || $root_stat[4] != $self->{expected_owner_uid} || $root_stat[5] != $self->{expected_owner_uid};
+    my $directory = File::Spec->catdir($root, $username);
+    my @directory_stat = $self->_removed_lstat($directory);
+    return 1 if !@directory_stat && $! == ENOENT;
+    return 0 if !@directory_stat || !S_ISDIR($directory_stat[2]) || $directory_stat[0] != $root_stat[0]
+        || $directory_stat[4] != $self->{expected_owner_uid}
+        || ($directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid});
+    return 0 if !$self->_secure_removed_backup_directory($username, $gid);
+    opendir(my $handle, $directory) or return 0;
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
+    my $closed = closedir($handle);
+    return 0 if !$closed || @names > 16;
+    my $pending = 0;
+    for my $name (@names) {
+        my $path = File::Spec->catfile($directory, $name);
+        my @stat = $self->_removed_lstat($path);
+        my ($expected_gid, $mode, $max_size);
+        if ($name =~ /\Asnapshot-[0-9]{10}-[a-f0-9]{8}[.]rdb\z/) {
+            ($expected_gid, $mode, $max_size) = ($gid, 0640, $MAX_BACKUP_BYTES);
+        } elsif ($name eq 'backup.lock') {
+            ($expected_gid, $mode, $max_size) = ($self->{expected_owner_gid}, 0600, 0);
+        } elsif ($name =~ /\A[.](?:restore|rollback)-[0-9]{1,10}-[0-9a-f]{8}[.]tmp\z/) {
+            ($expected_gid, $mode, $max_size) = ($self->{expected_owner_gid}, 0600, $MAX_BACKUP_BYTES);
+        } else {
+            $pending = 1;
+            next;
+        }
+        if (!@stat || $stat[0] != $directory_stat[0] || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
+            || $stat[5] != $expected_gid || $stat[3] != 1 || ($stat[2] & 0777) != $mode
+            || ($max_size && ($stat[7] < 1 || $stat[7] > $max_size))
+            || (!$max_size && $stat[7] != 0)) {
+            $pending = 1;
+            next;
+        }
+        $pending = 1 if !unlink($path);
+    }
+    return 0 if $pending;
+    return rmdir($directory) ? 1 : 0;
+}
+
+sub _remove_removed_config_files {
+    my ($self, $username, $gid, $instance_lock) = @_;
+    my $directory = $self->_account_config_dir($username);
+    my @directory_stat = $self->_removed_lstat($directory);
+    my @root_stat = $self->_removed_lstat($self->{etc_root});
+    return 0 if !@directory_stat || !S_ISDIR($directory_stat[2])
+        || !@root_stat || $directory_stat[0] != $root_stat[0]
+        || $directory_stat[4] != $self->{expected_owner_uid}
+        || $directory_stat[5] != $self->{expected_owner_gid}
+        || ($directory_stat[2] & 07777) != 0700;
+    opendir(my $handle, $directory) or return 0;
+    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
+    my $closed = closedir($handle);
+    return 0 if !$closed || @names > 128;
+    my %known = (
+        'manifest.json' => [$gid, 0640, 4096],
+        'redis.conf' => [$gid, 0640, 16384],
+        'metrics.json' => [$self->{expected_owner_gid}, 0600, 2048],
+        'security-metrics.json' => [$self->{expected_owner_gid}, 0600, $MAX_SECURITY_METRICS_BYTES],
+        'metrics-history.json' => [$self->{expected_owner_gid}, 0600, $MAX_METRICS_HISTORY_BYTES],
+        'metrics-history.lock' => [$self->{expected_owner_gid}, 0600, 0],
+        '.operation.lock' => [$self->{expected_owner_gid}, 0600, 0],
+    );
+    my @removals;
+    for my $name (@names) {
+        my $expected = $known{$name};
+        if (!defined($expected) && $name =~ /\A[.]tmp-[0-9]{1,10}-[0-9]{1,10}\z/) {
+            $expected = [$self->{expected_owner_gid}, undef, 1_048_576];
+        }
+        return 0 if !defined($expected) || $name eq '' || $name eq '..' || $name =~ m{/};
+        my $path = File::Spec->catfile($directory, $name);
+        my @stat = $self->_removed_lstat($path);
+        return 0 if !@stat || $stat[0] != $directory_stat[0]
+            || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
+            || ($stat[5] != $expected->[0] && $stat[5] != $gid) || $stat[3] != 1
+            || ($expected->[1] && ($stat[2] & 0777) != $expected->[1])
+            || ($stat[2] & 0022) != 0 || ($expected->[2] && $stat[7] > $expected->[2]);
+        if ($name eq '.operation.lock') {
+            my @locked = stat($instance_lock);
+            return 0 if !@locked || $locked[0] != $stat[0] || $locked[1] != $stat[1];
+        }
+        push @removals, $path;
+    }
+    @removals = sort {
+        my ($a_name, $b_name) = ($a, $b);
+        $a_name =~ s{.*/}{};
+        $b_name =~ s{.*/}{};
+        my %priority = ('.operation.lock' => 1, 'manifest.json' => 2);
+        ($priority{$a_name} // 0) <=> ($priority{$b_name} // 0) || $a_name cmp $b_name;
+    } @removals;
+    for my $path (@removals) {
+        return 0 if !unlink($path);
+    }
+    return rmdir($directory) ? 1 : 0;
+}
+
+sub _removed_lstat {
+    my ($self, $path) = @_;
+    return $self->{removed_lstat_call}->($path)
+        if ref($self->{removed_lstat_call}) eq 'CODE';
+    return lstat($path);
 }
 
 sub _atomic_write {
