@@ -203,3 +203,86 @@ jobs:
         run: sudo install -D -m 0755 bin/orm-podman-metrics-collect.pl /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
       - name: Verify ORM systemd units
         run: systemd-analyze verify packaging/systemd/orm-broker.service packaging/systemd/orm-instance@.service packaging/systemd/orm-metrics-collect@.service packaging/systemd/orm-metrics-collect@.timer packaging/systemd/orm-provider-events.service packaging/systemd/orm-provider-events.timer packaging/systemd/orm-podman-metrics.service packaging/systemd/orm-podman-metrics.timer
+
+  redis-valkey-live-metrics:
+    name: ${{ matrix.backend }} ${{ matrix.version }} live metrics probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: redis
+            version: 6.2.24
+            image: redis:6.2.24@sha256:3ca11d45e3d9521690938b1d708ff1ab2caaeffe0bef5f7848a9f20ad0f166e5
+            server: redis-server
+            client: redis-cli
+            instance: ea-redis62.ormtest.01
+          - backend: valkey
+            version: 7.2.16
+            image: valkey/valkey:7.2.16@sha256:ccf99b64e9913e1624f89e7103b46fb2a0e68adcfd309d4b0f15517b64e14360
+            server: valkey-server
+            client: valkey-cli
+            instance: ea-valkey72.ormtest.01
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start an isolated Unix-socket service
+        env:
+          BACKEND: ${{ matrix.backend }}
+          IMAGE: ${{ matrix.image }}
+          SERVER: ${{ matrix.server }}
+          CLIENT: ${{ matrix.client }}
+          INSTANCE: ${{ matrix.instance }}
+        run: |
+          set -euo pipefail
+          uid="$(id -u)"
+          gid="$(id -g)"
+          root="$(realpath -m "$RUNNER_TEMP/orm-live-metrics")"
+          home="$root/home/ormtest"
+          container_dir="$home/ea-podman.d/$INSTANCE"
+          socket_name="${BACKEND}.sock"
+          socket_path="/var/lib/orm/$socket_name"
+          docker_name="orm-live-$BACKEND"
+
+          mkdir -p "$container_dir"
+          chmod 0700 "$root" "$root/home" "$home" "$home/ea-podman.d" "$container_dir"
+          docker run --detach --rm --name "$docker_name" \
+            --user "$uid:$gid" \
+            --network none \
+            --read-only \
+            --pids-limit 64 \
+            --memory 128m \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --mount "type=bind,src=$container_dir,dst=/var/lib/orm" \
+            "$IMAGE" "$SERVER" \
+            --port 0 \
+            --unixsocket "$socket_path" \
+            --unixsocketperm 700 \
+            --save "" \
+            --appendonly no \
+            --dir /var/lib/orm \
+            --logfile ""
+
+          for attempt in {1..30}; do
+            if docker exec "$docker_name" "$CLIENT" -s "$socket_path" PING >/dev/null 2>&1; then
+              echo "ORM_LIVE_METRICS_BACKEND=$BACKEND" >> "$GITHUB_ENV"
+              echo "ORM_LIVE_METRICS_CONTAINER=$INSTANCE" >> "$GITHUB_ENV"
+              echo "ORM_LIVE_METRICS_HOME=$home" >> "$GITHUB_ENV"
+              echo "ORM_LIVE_METRICS_ACCOUNT=ormtest" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          docker logs "$docker_name" >&2 || true
+          exit 1
+      - name: Probe the live service with the production collector
+        run: perl -I src tests/podman-metrics-live.t
+      - name: Remove the temporary service and fixture tree
+        if: always()
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          docker rm --force "orm-live-$BACKEND" >/dev/null 2>&1 || true
+          rm -rf -- "$RUNNER_TEMP/orm-live-metrics"
