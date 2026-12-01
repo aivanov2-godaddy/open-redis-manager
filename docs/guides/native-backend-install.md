@@ -12,4 +12,4 @@ Under the lifecycle lock, the installer also takes the signed-update queue lock 
 
 A `succeeded` result records that the package and service checks passed at completion; it does not guarantee their later state. Recheck backend discovery before use. Native installation does not configure or install the separate cPanel EA Podman backend.
 
-See the [isolated WHM fixture record](../validation/records/2026-12-01-native-installer-isolated-whm.md) for its limits. A full production cPanel package-install transaction has not been validated by that fixture.
+See the [isolated WHM fixture record](../validation/records/2026-12-01-native-installer-isolated-whm.md) and [native queue interlock record](../validation/records/2026-12-02-native-update-queue-interlock.md) for validation limits. A full production cPanel package-install transaction has not been validated by those fixtures.
