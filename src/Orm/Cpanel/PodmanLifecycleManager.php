@@ -143,6 +143,12 @@ final class PodmanLifecycleManager
             || !is_string($argv[0] ?? null) || self::trustedEaPodmanScript() !== $argv[0]) {
             return ['exit_code' => null, 'timeout' => false, 'stdout' => ''];
         }
+        return self::runBoundedSetupCommand($argv, $env, $timeout);
+    }
+
+    /** @param list<string> $argv @param array<string,string> $env @return array{exit_code:?int,timeout:bool,stdout:string} */
+    private static function runBoundedSetupCommand(array $argv, array $env, int $timeout): array
+    {
         $process = @proc_open($argv, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
         if (!is_resource($process)) {
             return ['exit_code' => null, 'timeout' => false, 'stdout' => ''];
@@ -154,7 +160,9 @@ final class PodmanLifecycleManager
         $totalBytes = 0;
         $deadline = microtime(true) + min(max(1, $timeout), self::SETUP_CHECK_TIMEOUT_SECONDS);
         $timedOut = false;
+        $overflow = false;
         $observedExitCode = null;
+        $exited = false;
         do {
             foreach ([1, 2] as $index) {
                 $remaining = self::MAX_SETUP_OUTPUT_BYTES - $totalBytes;
@@ -164,30 +172,45 @@ final class PodmanLifecycleManager
                     $stdout .= substr($chunk, 0, self::MAX_SETUP_OUTPUT_BYTES - strlen($stdout));
                 }
             }
-            $status = proc_get_status($process);
-            if (!$status['running']) {
-                $observedExitCode = is_int($status['exitcode'] ?? null) && $status['exitcode'] >= 0
-                    ? $status['exitcode'] : null;
+            $overflow = $totalBytes > self::MAX_SETUP_OUTPUT_BYTES;
+            if (!$exited) {
+                $status = proc_get_status($process);
+                if (!$status['running']) {
+                    $exited = true;
+                    $observedExitCode = is_int($status['exitcode'] ?? null) && $status['exitcode'] >= 0
+                        ? $status['exitcode'] : null;
+                }
+            }
+            if ($overflow) {
+                if (!$exited) {
+                    proc_terminate($process, 9);
+                }
                 break;
             }
-            if (microtime(true) >= $deadline || $totalBytes > self::MAX_SETUP_OUTPUT_BYTES) {
-                $timedOut = microtime(true) >= $deadline;
-                proc_terminate($process);
-                usleep(100000);
-                if ((proc_get_status($process)['running'] ?? false) === true) {
-                    proc_terminate($process, 9);
+            // The child can exit between our read and proc_get_status(). Continue
+            // bounded reads until both pipes reach EOF; descendants may hold them
+            // open, so the same deadline applies after the direct child exits.
+            if ($exited && feof($pipes[1]) && feof($pipes[2])) {
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                if (!$exited) {
+                    proc_terminate($process);
+                    usleep(100000);
+                    if ((proc_get_status($process)['running'] ?? false) === true) {
+                        proc_terminate($process, 9);
+                    }
                 }
                 break;
             }
             usleep(50000);
         } while (true);
-        stream_get_contents($pipes[1]);
-        stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         $closedExitCode = proc_close($process);
         return [
-            'exit_code' => $timedOut ? null : ($observedExitCode ?? ($closedExitCode >= 0 ? $closedExitCode : null)),
+            'exit_code' => $timedOut || $overflow ? null : ($observedExitCode ?? ($closedExitCode >= 0 ? $closedExitCode : null)),
             'timeout' => $timedOut,
             'stdout' => $stdout,
         ];
