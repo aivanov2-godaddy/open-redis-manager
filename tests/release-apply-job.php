@@ -173,24 +173,6 @@ $record = [
     'candidateVersion' => '0.2.0', 'artifactSha256' => str_repeat('a', 64),
 ];
 $assert(ReleaseApplyJob::normalizeRecord($record, $id) !== null, 'a valid bounded job record is accepted');
-$unitInactive = new ReflectionMethod(ReleaseApplyJob::class, 'unitIsInactive');
-foreach ([
-    [['exit_code' => 3, 'stdout' => "inactive\n"], true],
-    [['exit_code' => 3, 'stdout' => "failed\n"], true],
-    [['exit_code' => 0, 'stdout' => "active\n"], false],
-    [['exit_code' => 3, 'stdout' => "unknown\n"], false],
-    [['exit_code' => 4, 'stdout' => "unknown\n"], false],
-    [['exit_code' => 1, 'stdout' => ''], false],
-    [['exit_code' => 124, 'stdout' => ''], false],
-    [['exit_code' => 3, 'stdout' => ''], false],
-    [['exit_code' => 3, 'stdout' => "inactive\nextra\n"], false],
-    [null, false],
-] as [$systemdResult, $expectedInactive]) {
-    $assert($unitInactive->invoke(null, $id, static fn () => $systemdResult) === $expectedInactive,
-        'only an explicitly inactive systemd result permits reconciliation');
-}
-$assert($unitInactive->invoke(null, $id, static function (): never { throw new RuntimeException('probe failed'); }) === false,
-    'a systemd probe exception leaves the job unresolved');
 $tampered = $record;
 $tampered['actor'] = 'browser';
 $assert(ReleaseApplyJob::normalizeRecord($tampered, $id) === null, 'unexpected record fields are rejected');
@@ -310,9 +292,13 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $queuedRecord['createdAt'] = gmdate('Y-m-d\TH:i:s\Z', time() - 120);
     $assert(file_put_contents($jobFile, json_encode($queuedRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false
         && chmod($jobFile, 0600), 'prepare a protected stale-job fixture for reconciliation');
+    $probeCalled = false;
     $unknown = ReleaseApplyJob::status('root', $session, ['job_id' => $queued['jobId']],
-        static fn (array $argv, array $environment): array => ['exit_code' => 124, 'stdout' => '']);
-    $assert(($unknown['state'] ?? null) === 'queued' && $reconciliationAudits === [],
+        static function (array $argv, array $environment) use (&$probeCalled): array {
+            $probeCalled = true;
+            return ['exit_code' => 124, 'stdout' => ''];
+        });
+    $assert(($unknown['state'] ?? null) === 'queued' && $reconciliationAudits === [] && !$probeCalled,
         'an unavailable systemd probe does not reconcile or audit a stale job');
     $unknownSubmit = ReleaseApplyJob::submit('root', $session, $request, $preview,
         static fn (array $argv, array $environment): array => ['exit_code' => 4, 'stdout' => "unknown\n"]);
@@ -334,9 +320,9 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
             $reconciliationAudits[] = $state;
             return true;
         });
-    $assert(($reconciled['ok'] ?? false) === true && $reconciled['state'] === 'interrupted'
-        && $reconciliationAudits === ['interrupted'],
-        'a stale status transition is audited only after its state is persisted');
+    $assert(($reconciled['ok'] ?? false) === true && $reconciled['state'] === 'queued'
+        && $reconciliationAudits === [],
+        'an inactive observation cannot reconcile a stale job while a start may be pending');
     @unlink($jobFile);
 
     $submitReconciliationAudits = [];
@@ -357,11 +343,39 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
             $submitReconciliationAudits[] = $state;
             return true;
         });
-    $assert(($replacement['ok'] ?? false) === true && $submitReconciliationAudits === ['interrupted'],
-        'submit reconciles and audits a stale persisted job before queueing a replacement');
+    $assert(($replacement['ok'] ?? true) === false && ($replacement['jobId'] ?? null) === ($staleQueueJob['jobId'] ?? null)
+        && $submitReconciliationAudits === [],
+        'an inactive observation cannot permit a replacement while the earlier job is unresolved');
     @unlink($staleQueueFile);
     if (is_string($replacement['jobId'] ?? null)) {
         @unlink('/var/cpanel/orm/updates/jobs/' . $replacement['jobId'] . '.json');
+    }
+    foreach (['nonzero', 'timeout', 'malformed', 'exception'] as $case) {
+        $ambiguous = ReleaseApplyJob::submit('root', $session, $request, $preview,
+            static function (array $argv, array $environment) use ($case): mixed {
+                if ($case === 'exception') {
+                    throw new RuntimeException('launch error');
+                }
+                return match ($case) {
+                    'nonzero' => ['exit_code' => 1, 'stdout' => ''],
+                    'timeout' => ['exit_code' => 124, 'stdout' => ''],
+                    default => ['exit_code' => 0],
+                };
+            });
+        $ambiguousId = $ambiguous['jobId'] ?? '';
+        $ambiguousPath = '/var/cpanel/orm/updates/jobs/' . $ambiguousId . '.json';
+        $persisted = json_decode((string) @file_get_contents($ambiguousPath), true);
+        $assert(($ambiguous['ok'] ?? true) === false && ($persisted['state'] ?? null) === 'queued',
+            "ambiguous $case launch leaves the protected queued record intact");
+        $retryLaunched = false;
+        $retry = ReleaseApplyJob::submit('root', $session, $request, $preview,
+            static function (array $argv, array $environment) use (&$retryLaunched): array {
+                $retryLaunched = true;
+                return ['exit_code' => 0, 'stdout' => ''];
+            });
+        $assert(($retry['ok'] ?? true) === false && ($retry['jobId'] ?? null) === $ambiguousId && !$retryLaunched,
+            "ambiguous $case launch prevents an immediate replacement");
+        @unlink($ambiguousPath);
     }
 }
 
