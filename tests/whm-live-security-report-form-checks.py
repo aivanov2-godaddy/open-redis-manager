@@ -58,6 +58,9 @@ checks = {
         and "the exact original policy file state was restored" in script
         and "fwrite(STDOUT, $response['body'])" not in script
     ),
+    "requires authenticated Valkey evidence to include the anonymous Redis/Valkey attribution split": (
+        "&& str_contains($reportBody, '0 Redis and 1 Valkey')" in script
+    ),
 }
 
 hash_gate_start = script.index("if ($confirmPolicyRoundtrip) {")
