@@ -1,5 +1,6 @@
 # Unreleased development notes
 
+- The cPanel EA Podman install launcher now uses cPanel's bundled PHP runtime, matching the worker shebang and ensuring required POSIX helpers are available when the request originates under EasyApache PHP. A source-level regression check covers the launcher; authenticated live submission is being revalidated.
 - The cPanel connection panel now provides a Symfony named-cache-pool example for ORM-managed and account-owned EA Podman sockets. The supplied factory validates connect, optional AUTH and PING with bounded timeouts, preserves special socket-path characters and uses a separate protected environment value for optional AUTH; it does not edit or test an application.
 - Application discovery now resolves the account home from the matching execution UID's passwd record instead of requesting the unsupported `homedir` user-information key. An isolated authenticated cPanel runtime probe reached safe domain roots on one host; validation of the installed page and other environments remains open.
 - Root WHM can search account names across ORM account directories with verified cPanel identities and filter by service state in bounded four-account pages. Directory identity alone does not establish that an instance or its manifest is valid. Unverifiable states remain visible, unverified inventory entries are counted separately, and state-match totals across unscanned pages are not implied. The new broker operation and UI require disposable-host validation.
@@ -21,7 +22,7 @@
 
 **Updated:** 2026-12-01
 
-**Upcoming test candidate:** An earlier test-only `0.1.0-rc.20` bundle was built, signed, staged, and previewed on the disposable cPanel host, but was not applied. It predates subsequent merged changes and is not a release of current main. A new candidate must be built and reviewed from its exact source before any update. The RC19 installed verifier does not recognize the new account-removal hook paths; the transition requires a reviewed source CLI preview and a conflict-free transaction. Hook registration is a separate step. Review the [transition assessment](validation/rc20-transition-assessment.md) before applying it.
+**Upcoming test candidate:** The disposable cPanel host now runs the signed test-only `0.1.0-rc.20` bundle. It is not a public release. The next candidate is `0.1.0-rc.21`, which must be built and reviewed from its exact source before applying the worker-runtime fix. Account-removal hook registration remains a separate validation item. Review the [transition assessment](validation/rc20-transition-assessment.md) for the RC19-to-RC20 transition evidence.
 
 **Previous candidate:** `0.1.0-rc.19` packages source commit `42752473f5b48341908352ed5223df08c8a13049` (merged through PR #339). Its signed update passed on one owner-designated disposable test system. It is not a public release; the broader host-support, authenticated workflow, and compatibility gates remain open. See the [sanitized RC19 validation record](validation/records/2026-11-30-rc19-source-matched-update-live.md).
 

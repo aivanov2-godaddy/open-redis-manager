@@ -13,6 +13,7 @@ final class PodmanInstallJob
     private const MIN_START_INTERVAL_SECONDS = 30;
     private const QUEUED_STALE_SECONDS = 60;
     private const DIRECTORY = '.orm/podman-installs';
+    private const CPANEL_PHP = '/usr/local/cpanel/3rdparty/bin/php';
     private const WORKER = '/usr/local/cpanel/3rdparty/bin/orm-podman-install-worker.php';
 
     /** @return array{ok:bool,jobId?:string,state?:string,error?:string} */
@@ -202,9 +203,8 @@ final class PodmanInstallJob
         $identity = self::identityFromCurrent();
         if ($identity === null || preg_match('/\A[a-f0-9]{32}\z/', $id) !== 1
             || !is_executable('/usr/bin/setsid')) { return false; }
-        $php = sprintf('/opt/cpanel/ea-php%d%d/root/usr/bin/php', PHP_MAJOR_VERSION, PHP_MINOR_VERSION);
-        if (!is_executable($php) || !is_file(self::WORKER)) { return false; }
-        $process = @proc_open(['/usr/bin/setsid', '--fork', $php, self::WORKER, $id],
+        if (!is_executable(self::CPANEL_PHP) || !is_file(self::WORKER)) { return false; }
+        $process = @proc_open(['/usr/bin/setsid', '--fork', self::CPANEL_PHP, self::WORKER, $id],
             [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
             $pipes, $identity['home'], ['HOME' => $identity['home'], 'USER' => $identity['username'],
                 'LOGNAME' => $identity['username'], 'PATH' => '/usr/local/bin:/usr/bin:/bin', 'LANG' => 'C', 'LC_ALL' => 'C']);
