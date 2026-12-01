@@ -29,7 +29,7 @@ Run the following as root to list pending record IDs, actions, usernames and cre
 /usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --list
 ```
 
-Review cPanel's protected account records and ORM's audit and instance state before deciding whether work is needed. A pending record is not proof the broker did nothing. In particular, account names and UIDs can be reused: a queued create request must not be blindly replayed against a later account. After independently resolving or determining that no action is needed, remove the reviewed record explicitly:
+Review cPanel's protected account records and ORM's audit and instance state before deciding whether work is needed. A pending record is visible before the hook finishes its broker request and is not proof the broker did nothing. Before resolving a record, confirm the affected hook and broker request are no longer in flight, then independently verify that the intended work is complete or that no action is needed. In particular, account names and UIDs can be reused: a queued create request must not be blindly replayed against a later account. Remove the reviewed record explicitly:
 
 ```sh
 /usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php --resolve RECORD_ID --confirm-resolved
