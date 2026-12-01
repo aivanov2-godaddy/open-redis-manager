@@ -10,7 +10,7 @@ final class ConnectionDetails
 
     /**
      * @param null|array{success?:bool,state?:string} $instanceStatus
-     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
+     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
      */
     public static function forAccount(string $username, ?array $instanceStatus, bool $authConfigured = false): ?array
     {
@@ -22,7 +22,7 @@ final class ConnectionDetails
         return self::forSocket($username, '/var/lib/orm-instances/' . $username . '/redis.sock', $authConfigured);
     }
 
-    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
+    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
     public static function forSocket(string $username, string $socketPath, bool $authConfigured = false): ?array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
@@ -71,6 +71,14 @@ final class ConnectionDetails
             . "REDIS_PORT=0\n"
             . "REDIS_DB=0\n"
             . ($authConfigured ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n" : '');
+        $drupalExample = "\$settings['redis.connection']['interface'] = 'PhpRedis';\n"
+            . "\$settings['redis.connection']['host'] = " . var_export($socketPath, true) . ";\n"
+            . "\$settings['redis.connection']['port'] = 0;\n"
+            . "\$settings['redis.connection']['base'] = 0;\n"
+            . ($authConfigured ? "\$ormRedisPassword = getenv('ORM_REDIS_PASSWORD');\n"
+                . "if (\$ormRedisPassword === false || \$ormRedisPassword === '') {\n"
+                . "    throw new \\RuntimeException('Redis password is not configured.');\n}\n"
+                . "\$settings['redis.connection']['password'] = \$ormRedisPassword;\n" : '');
         // A base64 environment value keeps socket paths out of URL parsing and
         // preserves characters that Symfony's DSN host-array syntax cannot.
         $symfonyExample = "# Application environment\nORM_REDIS_SOCKET_BASE64=" . base64_encode($socketPath) . "\n\n"
@@ -131,6 +139,7 @@ PHP;
             'wordpress_example' => $wordpressExample,
             'litespeed_example' => $litespeedExample,
             'laravel_example' => $laravelExample,
+            'drupal_example' => $drupalExample,
             'symfony_example' => $symfonyExample,
             'symfony_factory' => $symfonyFactory . "\n",
             'magento_values' => $magentoValues,

@@ -662,6 +662,11 @@ try {
                         <pre><code><?= htmlspecialchars($podmanDetails['laravel_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                       </details>
                       <details>
+                        <summary>Drupal</summary>
+                        <pre><code><?= htmlspecialchars($podmanDetails['drupal_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                        <p class="orm-note">Configure the Drupal Redis module and any container password separately. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/drupal.md">Drupal guide</a>. Connection status is not verified.</p>
+                      </details>
+                      <details>
                         <summary>Symfony application cache</summary>
                         <pre><code><?= htmlspecialchars($podmanDetails['symfony_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                         <p>Save this factory as <code>src/Cache/OrmRedisFactory.php</code> in your Symfony application:</p>
@@ -913,6 +918,12 @@ try {
                     <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Laravel environment settings" data-copy-target="orm-example-laravel" data-copy-label="Laravel">Copy settings</button></div>
                     <pre><code id="orm-example-laravel"><?= htmlspecialchars($connectionDetails['laravel_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                     <p class="orm-note">Configure cache, session, queue, and rate-limit features independently in your app; these environment values only identify the connection.</p>
+                  </details>
+                  <details>
+                    <summary>Drupal</summary>
+                    <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Drupal connection settings" data-copy-target="orm-example-drupal" data-copy-label="Drupal">Copy settings</button></div>
+                    <pre><code id="orm-example-drupal"><?= htmlspecialchars($connectionDetails['drupal_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                    <p class="orm-note">Configure the Drupal Redis module separately. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/drupal.md">Drupal guide</a>. Connection status is not verified.</p>
                   </details>
                   <details>
                     <summary>Symfony application cache</summary>
