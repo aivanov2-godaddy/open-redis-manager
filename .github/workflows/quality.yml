@@ -58,6 +58,7 @@ jobs:
           php tests/whm-acl.php
           php tests/whm-audit-log.php
           php tests/whm-security-report.php
+          php tests/whm-security-report-cutoff.php
           php tests/whm-security-report-policy.php
           php scripts/live-cpanel-backup-restore-smoke.php --self-test
 
@@ -173,6 +174,8 @@ jobs:
         run: php tests/fleet-ui.php
       - name: Check WHM report-only security findings and throttling
         run: php tests/whm-security-report.php
+      - name: Check WHM report time cutoff
+        run: php tests/whm-security-report-cutoff.php
       - name: Check WHM security report threshold policy
         run: php tests/whm-security-report-policy.php
       - name: Check cPanel diagnostic report
