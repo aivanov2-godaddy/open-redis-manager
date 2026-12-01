@@ -320,7 +320,7 @@ close($provider_policy_file) or die "close report-only provider policy: $!";
 chmod(0600, $provider_policy_path) or die "chmod report-only provider policy: $!";
 my $reported_only = $provider_policy->provision_decision({%{$policy_account}, plan => 'blocked'}, 32);
 ok($reported_only && $reported_only->{allowed} && @{$reported_only->{violations}} == 2
-    && $reported_only->{mode} eq 'warn' && @policy_audit == 6,
+    && $reported_only->{mode} eq 'warn' && @policy_audit == 5,
     'migrate version-one report-only policy to compatible warnings without blocking package provisioning');
 my $reported_cache = $provider_policy->cache_install_decision({%{$policy_account}, plan => 'blocked'});
 ok($reported_cache && $reported_cache->{allowed} && $reported_cache->{violations}->[0] eq 'package_disabled',
