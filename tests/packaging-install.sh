@@ -128,7 +128,7 @@ case "${1:-}" in
         if [[ -f "$TEST_HOOK_REGISTRY" ]]; then
             while IFS='|' read -r hook event stage escalate; do
                 printf 'Whostmgr:\n   %s:\n      stage: %s\n      exectype: script\n' "$event" "$stage"
-                [[ "$escalate" != 1 ]] || printf '      escalateprivs: 1\n'
+                printf '      escalateprivs: %s\n' "$escalate"
                 printf '      hook: %s --run\n      --\n' "$hook"
             done <"$TEST_HOOK_REGISTRY"
         else
