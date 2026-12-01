@@ -62,6 +62,8 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanCacheDiscovery.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanLifecycleManager.php
+        /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanInstallJob.php
+        /usr/local/cpanel/3rdparty/bin/orm-podman-install-worker.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl
