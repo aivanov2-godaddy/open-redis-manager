@@ -1,6 +1,13 @@
 # Recovering an interrupted ORM file update
 
-`packaging/apply-release.sh` writes its transaction workspace under `/var/cpanel/orm/updates/transaction.*` before replacing managed files. Ordinary command failures trigger an automatic rollback. If rollback cannot complete, or the process is interrupted, the workspace is retained and later update attempts stop until it is reviewed.
+`packaging/apply-release.sh` writes its transaction workspace under `/var/cpanel/orm/updates/transaction.*` before replacing managed files. Ordinary command failures trigger an automatic rollback. A handled interruption during a file or manifest rename is included in rollback; unknown content or a surviving temporary file retains recovery material for review. Not every interruption window is recoverable: see the limitations below before relying on this mechanism.
+
+## Current limitations
+
+- SIGKILL, a machine reset, and power loss can interrupt workspace preparation, directory creation, temporary-file creation, journal publication, completion, or workspace cleanup. These windows are not all covered by the recovery command, and the journal and file changes are not guaranteed durable across power loss.
+- A signal while creating a new target directory can leave a directory outside the recorded rollback list. A hard interruption can also leave temporary files or incomplete transaction material. Preserve unexpected files and use a host snapshot or administrator review; do not assume recovery has removed every extra file.
+- Path checks do not establish race-proof protection against a writable or replaceable parent directory. Updates require trusted, administrator-controlled parent directories; safe exclusion of hostile parent changes remains a validation gate.
+- A transaction recorded as complete is not rolled back by the recovery command. An interruption during completion or audit finalization can require administrator review.
 
 ## Before recovery
 
@@ -46,4 +53,4 @@ The updater does not modify Redis/Valkey instance data, account records, credent
 
 Linux integration CI exercises a hard process termination after an atomic managed-file replacement but before the next journal checkpoint. It verifies that the prior manifest, root-owned transaction journal, and file backup remain available, that account and Redis fixture data is unchanged, that no success audit entry is written, and that a retry fails closed. This is isolated fixture evidence; it does not replace live cPanel interruption and manual-recovery validation.
 
-The audit log at `/var/cpanel/orm/updates/update-audit.jsonl` contains fixed metadata fields (actor, versions, artifact digest, timestamp and outcome); recovery records also include the transaction ID to make audit retries idempotent. It does not contain credentials or file contents. The WHM audit viewer reads this protected file and exports only normalized outcome, state, and root/global actor fields; versions, digests, and transaction IDs remain private. Process termination can occur before an outcome record is appended, so the retained transaction journal is authoritative for an interrupted transaction.
+The audit log at `/var/cpanel/orm/updates/update-audit.jsonl` contains fixed metadata fields (actor, versions, artifact digest, timestamp and outcome); recovery records also include the transaction ID to make audit retries idempotent. It does not contain credentials or file contents. The WHM audit viewer reads this protected file and exports only normalized outcome, state, and root/global actor fields; versions, digests, and transaction IDs remain private. Process termination can occur before an outcome record is appended; inspect the retained journal and workspace together, subject to the limitations above.

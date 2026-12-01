@@ -104,9 +104,9 @@ copied_count=0
 broker_related_change=0
 broker_state_captured=0
 new_manifest_installed=0
+temporary=''
+temporary_manifest=''
 declare -a changed_keys=()
-declare -a changed_targets=()
-declare -a changed_actions=()
 declare -a created_directories=()
 
 append_audit() {
@@ -142,11 +142,11 @@ physical_target() {
 }
 
 rollback_release() {
-    local rollback_failed=0 index key target action saved current_digest
+    local rollback_failed=0 index key target action saved current_digest expected_old expected_mode old_manifest_digest candidate_manifest_digest
     for ((index = ${#changed_keys[@]} - 1; index >= 0; index -= 1)); do
         key="${changed_keys[$index]}"
-        target="${changed_targets[$index]}"
-        action="${changed_actions[$index]}"
+        target="$(physical_target "${target_for_key[$key]}")"
+        action="${action_for_key[$key]}"
         if [[ "$action" == add ]]; then
             if [[ -f "$target" && ! -L "$target" ]]; then
                 current_digest="$(sha256sum -- "$target" | awk '{print $1}')" || { rollback_failed=1; continue; }
@@ -161,7 +161,13 @@ rollback_release() {
         elif [[ -f "$backup_root/$key" && ! -L "$backup_root/$key" ]]; then
             [[ -f "$target" && ! -L "$target" ]] || { rollback_failed=1; continue; }
             current_digest="$(sha256sum -- "$target" | awk '{print $1}')" || { rollback_failed=1; continue; }
-            [[ "$current_digest" == "${candidate_digest[$key]:-}" ]] || { rollback_failed=1; continue; }
+            expected_old="${installed_digest[$key]:-${previous_digest[$key]:-}}"
+            expected_mode="${installed_mode[$key]:-${mode_for_key[$key]}}"
+            if [[ "$current_digest" == "$expected_old" && "$(stat -c '%u:%a' -- "$target")" == "0:$expected_mode" ]]; then
+                continue
+            fi
+            [[ "$current_digest" == "${candidate_digest[$key]:-}" \
+                && "$(stat -c '%u:%a' -- "$target")" == "0:${mode_for_key[$key]}" ]] || { rollback_failed=1; continue; }
             saved="$(mktemp "$(dirname -- "$target")/.orm-update-rollback.XXXXXXXX")" || { rollback_failed=1; continue; }
             if cp -a -- "$backup_root/$key" "$saved" && mv -f -- "$saved" "$target"; then
                 :
@@ -175,6 +181,11 @@ rollback_release() {
     done
     if [[ "$new_manifest_installed" -eq 1 ]]; then
         if [[ -f "$install_manifest" && ! -L "$install_manifest" && -f "$manifest_backup" && ! -L "$manifest_backup" ]]; then
+            current_digest="$(sha256sum -- "$install_manifest" | awk '{print $1}')" || { keep_backup=1; return 1; }
+            old_manifest_digest="$(sha256sum -- "$manifest_backup" | awk '{print $1}')" || { keep_backup=1; return 1; }
+            candidate_manifest_digest="$(sha256sum -- "$manifest_new" | awk '{print $1}')" || { keep_backup=1; return 1; }
+            [[ "$current_digest" == "$old_manifest_digest" || "$current_digest" == "$candidate_manifest_digest" ]] \
+                || { keep_backup=1; return 1; }
             saved="$(mktemp "$(dirname -- "$install_manifest")/.orm-manifest-rollback.XXXXXXXX")" \
                 || rollback_failed=1
             if [[ -n "${saved:-}" ]] && cp -a -- "$manifest_backup" "$saved" && mv -f -- "$saved" "$install_manifest"; then
@@ -207,13 +218,21 @@ rollback_release() {
 }
 
 cleanup_release() {
-    local status=$?
+    local status=$? temporary_cleanup_failed=0
     trap - EXIT
+    if [[ "$status" -ne 0 && "$transaction_succeeded" -eq 0 ]]; then
+        # Surviving temporary files require inspection; never unlink an
+        # ambiguous path while handling a failed privileged update.
+        if [[ -n "$temporary" && ( -e "$temporary" || -L "$temporary" ) ]]; then temporary_cleanup_failed=1; fi
+        if [[ -n "$temporary_manifest" && ( -e "$temporary_manifest" || -L "$temporary_manifest" ) ]]; then temporary_cleanup_failed=1; fi
+    fi
     if [[ "$status" -ne 0 && "$transaction_succeeded" -eq 0 && "$mutated" -eq 1 ]]; then
         write_journal rolling_back || true
-        if rollback_release; then
+        if rollback_release && [[ "$temporary_cleanup_failed" -eq 0 ]]; then
             append_audit rolled_back || { printf 'ORM updater: rollback completed but its audit record could not be written.\n' >&2; status=1; }
         else
+            keep_backup=1
+            printf 'ORM updater: rollback or temporary-file cleanup was incomplete; protected recovery material was retained at %s.\n' "$workspace" >&2
             append_audit recovery_required || printf 'ORM updater: recovery is required, but its audit record could not be written.\n' >&2
             status=1
         fi
@@ -443,15 +462,15 @@ while IFS='|' read -r key action source target mode digest previous; do
             || orm_die 'an installed target changed immediately before replacement.'
     fi
     temporary="$(mktemp "$parent/.orm-update.XXXXXXXX")" || orm_die 'could not create an atomic target file.'
+    # One entry captures all rollback identity before the first replacement.
+    # The target and action come from the already-validated action maps.
+    changed_keys+=("$key")
     if ! install -m "$mode" -- "$release_root/$source" "$temporary" \
         || ! chown root:root -- "$temporary" \
         || ! mv -f -- "$temporary" "$physical"; then
         rm -f -- "$temporary"
         orm_die 'an ORM-managed target could not be atomically replaced.'
     fi
-    changed_keys+=("$key")
-    changed_targets+=("$physical")
-    changed_actions+=("$action")
     ((copied_count += 1))
     write_journal "applied_${copied_count}" || orm_die 'could not advance the durable update recovery journal.'
 done <"$actions_file"
@@ -485,8 +504,8 @@ temporary_manifest="$(mktemp "$manifest_directory/.orm-update-manifest.XXXXXXXX"
 cp -- "$manifest_new" "$temporary_manifest"
 chmod 0600 -- "$temporary_manifest"
 chown root:root -- "$temporary_manifest"
-mv -f -- "$temporary_manifest" "$install_manifest"
 new_manifest_installed=1
+mv -f -- "$temporary_manifest" "$install_manifest"
 write_journal manifest_written || orm_die 'could not record the updated manifest in the recovery journal.'
 
 if [[ -z "$test_target_root" ]]; then
