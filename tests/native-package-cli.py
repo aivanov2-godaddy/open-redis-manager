@@ -2,6 +2,8 @@
 """Exercise the unintegrated queue without launching systemd or DNF."""
 
 import contextlib
+import fcntl
+import json
 import multiprocessing
 import os
 import subprocess
@@ -52,6 +54,82 @@ def check_update_interlock():
             with open(os.path.join(updates, 'update-audit.jsonl'), 'w', encoding='utf-8'):
                 pass
             assert cli._no_retained_update_transaction()
+
+            jobs = os.path.join(updates, 'jobs')
+            os.mkdir(jobs, 0o700)
+            queue_lock = os.path.join(jobs, 'queue.lock')
+            with open(queue_lock, 'x+b'):
+                pass
+            os.chmod(queue_lock, 0o600)
+            job_id = 'a' * 32
+            job_path = os.path.join(jobs, job_id + '.json')
+            record = {
+                'schema': 'orm-update-job-v1', 'id': job_id, 'state': 'succeeded',
+                'createdAt': '2026-12-01T10:00:00Z', 'installedVersion': '0.1.0',
+                'candidateVersion': '0.2.0', 'artifactSha256': 'b' * 64,
+            }
+            with open(job_path, 'x', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert cli._no_retained_update_transaction(), 'verified terminal update history is safe'
+            record['state'] = 'queued'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'queued update job must fence native install'
+            try:
+                cli.submit()
+                raise AssertionError('queued update job allowed native install')
+            except JournalError:
+                pass
+            assert not os.path.exists(state), 'blocked native install must not create its journal'
+            launch.assert_not_called()
+            record['state'] = 'running'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'running update job must fence native install'
+            record['state'] = 'recovery_required'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'recovery-required update must fence native install'
+            record['state'] = 'succeeded'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                stream.write('{"schema":"orm-update-job-v1","id":"' + job_id
+                             + '","id":"' + job_id + '","state":"succeeded"}')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'duplicate JSON keys must fail closed'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            record['state'] = []
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            assert not cli._no_retained_update_transaction(), 'malformed state type must fail closed'
+            record['state'] = 'succeeded'
+            with open(job_path, 'w', encoding='utf-8') as stream:
+                json.dump(record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.chmod(job_path, 0o600)
+            with open(queue_lock, 'rb') as stream:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert not cli._no_retained_update_transaction(), 'busy update queue must fence native install'
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            os.unlink(job_path)
+            os.symlink('/dev/null', job_path)
+            assert not cli._no_retained_update_transaction(), 'symlinked update record must fail closed'
+            os.unlink(job_path)
+            os.unlink(queue_lock)
+            os.rmdir(jobs)
+
             transaction = os.path.join(updates, 'transaction.fixture')
             os.mkdir(transaction)
             assert not cli._no_retained_update_transaction()
