@@ -26,7 +26,8 @@ final class ConnectionDetails
     public static function forSocket(string $username, string $socketPath, bool $authConfigured = false): ?array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
-            || str_contains($socketPath, "\0") || str_contains($socketPath, "\r") || str_contains($socketPath, "\n")) {
+            || strlen($socketPath) > 4096 || preg_match('/[\x00-\x1f\x7f]/', $socketPath) === 1
+            || preg_match('~(?:\A|/)\.{1,2}(?:/|\z)~', $socketPath) === 1) {
             return null;
         }
         $escapedUsername = preg_quote($username, '/');
