@@ -69,14 +69,15 @@ final class WhmAuditEventWriter
             . $state, $testWriter);
     }
 
-    /** Records uncertain hook delivery; it does not assert whether the broker acted. */
-    public static function accountHookDeliveryUnconfirmed(string $action, ?callable $testWriter = null): bool
+    /** Records a bounded hook response or audit uncertainty without account data. */
+    public static function accountHookEvent(string $action, string $state, ?callable $testWriter = null): bool
     {
-        if (!in_array($action, ['auto_provision', 'account.remove.cleanup'], true)) {
+        if (!in_array($action, ['auto_provision', 'account.remove.cleanup'], true)
+            || !in_array($state, ['delivery_unconfirmed', 'outcome_unconfirmed', 'audit_unconfirmed', 'broker_rejected'], true)) {
             return false;
         }
         return self::write('account_hook actor_uid=0 account=global action=' . $action
-            . ' result=unknown state=delivery_unconfirmed', $testWriter);
+            . ' result=' . ($state === 'broker_rejected' ? 'failure' : 'unknown') . ' state=' . $state, $testWriter);
     }
 
     private static function write(string $message, ?callable $testWriter = null): bool

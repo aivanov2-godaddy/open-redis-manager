@@ -8,6 +8,8 @@ With a valid manifest and inactive services, ORM removes the private configurati
 
 If the post hook cannot confirm delivery to the broker, it attempts to record an `account.remove.cleanup` event in the WHM audit log with result `unknown` and state `delivery_unconfirmed`. The event contains no account name, domain, event payload or raw error. The broker may have processed the request before the response was lost, so an administrator must consult cPanel's own protected account-removal records and inspect the relevant ORM state before deciding whether to retry. This is not a retry queue and does not guarantee delivery or cleanup. If syslog reports a write failure, the hook emits a fixed warning to stderr; neither destination is a durable delivery guarantee.
 
+A recognizable broker response that lacks a confirmed broker audit produces `audit_unconfirmed`; an ambiguous response produces `outcome_unconfirmed`. A fixed rate-limit or authorization rejection produces `broker_rejected` with result `failure`. These account-free events are advisory and cannot identify the account or guarantee a journal record. A missing or malformed audit writer produces a fixed stderr warning while the post hook still exits successfully.
+
 This is post-removal cleanup, so a cleanup failure does not roll back cPanel's committed account removal. If an account process is still exiting, the broker fails closed, makes verified ORM paths private to root, and records `cleanup_pending`; it does not purge files while a process may still use them. After confirming the account is absent, reviewing the audit event, and waiting for the per-account 60-second broker rate limit to expire, an administrator can retry the same validated post-hook event:
 
 ```sh

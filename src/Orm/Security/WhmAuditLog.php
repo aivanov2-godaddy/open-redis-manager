@@ -534,7 +534,7 @@ final class WhmAuditLog
             ];
         } else {
             $patterns = [
-                '/\Aaccount_hook actor_uid=0 account=global action=(?<action>auto_provision|account\.remove\.cleanup) result=(?<result>unknown) state=(?<state>delivery_unconfirmed)\z/',
+                '/\Aaccount_hook actor_uid=0 account=global action=(?<action>auto_provision|account\.remove\.cleanup) result=(?<result>unknown|failure) state=(?<state>delivery_unconfirmed|outcome_unconfirmed|audit_unconfirmed|broker_rejected)\z/',
                 '/\Aprovider_policy actor_uid=0 account=global action=(?<action>provider\.(?:default|package\.save|package\.remove|reseller\.save|reseller\.remove|branding\.save)) result=(?<result>success) state=(?<state>updated)\z/',
                 '/\Abackend_policy actor_uid=0 account=global action=(?<action>backend\.select) result=(?<result>success|failure) state=(?<state>redis|valkey|unavailable)\z/',
                 '/\Aprovider_events actor_uid=0 account=global action=(?<action>provider\.events\.configure) result=(?<result>success|failure) state=(?<state>(?:enabled|disabled)(?:,key_rotated)?|rejected)\z/',
@@ -559,7 +559,8 @@ final class WhmAuditLog
                 || preg_match('/\A[a-z][a-z0-9_, -]{0,95}\z/', $event['state']) !== 1) {
                 return null;
             }
-            if (($event['action'] === 'update.preview' && !in_array([$event['result'], $event['state']], [['success', 'verified'], ['failure', 'rejected']], true))
+            if ((str_starts_with($message, 'account_hook ') && (($event['state'] === 'broker_rejected') !== ($event['result'] === 'failure')))
+                || ($event['action'] === 'update.preview' && !in_array([$event['result'], $event['state']], [['success', 'verified'], ['failure', 'rejected']], true))
                 || ($event['action'] === 'update.apply' && !in_array([$event['result'], $event['state']], [['success', 'queued'], ['failure', 'rejected']], true))
                 || ($event['action'] === 'update.status.reconcile' && ($event['result'] !== 'success'
                     || !in_array($event['state'], ['interrupted', 'recovery_required'], true)))) {

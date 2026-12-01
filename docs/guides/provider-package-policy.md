@@ -22,6 +22,8 @@ Package identity comes from the trusted cPanel account record. Accounts without 
 
 If the create hook cannot confirm delivery to the broker, it attempts to record an `auto_provision` event in the WHM audit log with result `unknown` and state `delivery_unconfirmed`. The event contains no account name, domain, event payload or raw error. The broker may have processed the request before the response was lost. This is not a retry queue and does not guarantee delivery or provisioning; an administrator must use cPanel's protected records to identify and inspect affected accounts. If syslog reports a write failure, the hook emits a fixed warning to stderr; neither destination is a durable delivery guarantee.
 
+A recognizable broker response that lacks a confirmed broker audit produces `audit_unconfirmed`; an ambiguous response produces `outcome_unconfirmed`. A fixed rate-limit or authorization rejection produces `broker_rejected` with result `failure`. These account-free events are advisory and cannot identify the account or guarantee a journal record. A missing or malformed audit writer produces a fixed stderr warning while the post hook still exits successfully.
+
 ## Reseller quotas
 
 Reseller identity comes from the trusted cPanel account `OWNER` value. Root WHM can set a maximum configured instance count and aggregate configured memory in MiB for each OWNER. A value of `0` means unlimited. Quotas gate new provisioning only; already configured accounts remain grandfathered. Configured instances count whether their service is running or stopped. The broker serializes quota check and provisioning with a private root-owned lock so concurrent requests cannot both consume the same remaining capacity.

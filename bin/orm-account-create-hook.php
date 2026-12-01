@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountCreateHook.php';
-require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
 
 const ORM_HOOK_MAX_EVENT_BYTES = 16384;
 const ORM_HOOK_MAX_FRAME_BYTES = 4096;
@@ -32,14 +31,14 @@ function ormReadHookEvent(): ?string
     return $overflow || strlen($retained) > ORM_HOOK_MAX_EVENT_BYTES ? null : $retained;
 }
 
-function ormSendAutoProvision(string $frame): bool
+function ormSendAutoProvision(string $frame, string $username): string
 {
     if (strlen($frame) > ORM_HOOK_MAX_FRAME_BYTES || !str_ends_with($frame, "\n")) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     $socket = @stream_socket_client('unix:///run/orm/broker.sock', $errorCode, $errorMessage, 1.0, STREAM_CLIENT_CONNECT);
     if (!is_resource($socket)) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     stream_set_timeout($socket, 2);
     $offset = 0;
@@ -47,14 +46,14 @@ function ormSendAutoProvision(string $frame): bool
         $written = @fwrite($socket, substr($frame, $offset));
         if (!is_int($written) || $written < 1) {
             fclose($socket);
-            return false;
+            return 'delivery_unconfirmed';
         }
         $offset += $written;
     }
     @fflush($socket);
     if (!@stream_socket_shutdown($socket, STREAM_SHUT_WR)) {
         fclose($socket);
-        return false;
+        return 'delivery_unconfirmed';
     }
     $response = '';
     while (!feof($socket) && strlen($response) <= ORM_HOOK_MAX_FRAME_BYTES) {
@@ -69,15 +68,50 @@ function ormSendAutoProvision(string $frame): bool
     }
     fclose($socket);
     if (strlen($response) > ORM_HOOK_MAX_FRAME_BYTES || !str_ends_with($response, "\n")) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     try {
         $decoded = json_decode($response, true, 8, JSON_THROW_ON_ERROR);
     } catch (Throwable) {
-        return false;
+        return 'delivery_unconfirmed';
     }
-    return is_array($decoded) && is_bool($decoded['success'] ?? null)
-        && in_array($decoded['outcome'] ?? null, ['disabled', 'already_present', 'provisioned', 'failed'], true);
+    if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1 || !is_bool($decoded['success'] ?? null)) {
+        return 'delivery_unconfirmed';
+    }
+    $keys = array_keys($decoded);
+    sort($keys);
+    if ($decoded['success'] === false && $keys === ['error', 'success', 'version']
+        && in_array($decoded['error'], ['rate_limited', 'not_authorized'], true)) {
+        return 'broker_rejected';
+    }
+    if (($decoded['action'] ?? null) !== 'auto_provision' || ($decoded['username'] ?? null) !== $username) {
+        return 'outcome_unconfirmed';
+    }
+    $outcome = $decoded['outcome'] ?? null;
+    if ($decoded['success'] === true && !in_array($outcome, ['disabled', 'already_present', 'provisioned'], true)) {
+        return 'outcome_unconfirmed';
+    }
+    if ($decoded['success'] === false && ((!is_string($decoded['error'] ?? null))
+        || ($outcome !== null && $outcome !== 'failed'))) {
+        return 'outcome_unconfirmed';
+    }
+    return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';
+}
+
+function ormReportAutoProvisionHook(string $state): void
+{
+    try {
+        $writer = '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
+        if (is_file($writer)) {
+            require_once $writer;
+            if (\Orm\Security\WhmAuditEventWriter::accountHookEvent('auto_provision', $state)) {
+                return;
+            }
+        }
+    } catch (Throwable) {
+        // A missing or malformed audit dependency must not break the post hook.
+    }
+    fwrite(STDERR, "ORM account-create hook status could not be audited.\n");
 }
 
 // Account creation must never fail because optional cache provisioning did.
@@ -85,9 +119,10 @@ try {
     $event = ormReadHookEvent();
     $request = $event === null ? null : \Orm\Cpanel\AccountCreateHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountCreateHook::brokerFrame($request);
-    if ($frame !== null && !ormSendAutoProvision($frame)) {
-        if (!\Orm\Security\WhmAuditEventWriter::accountHookDeliveryUnconfirmed('auto_provision')) {
-            fwrite(STDERR, "ORM account-create hook delivery and audit are unconfirmed.\n");
+    if ($frame !== null) {
+        $status = ormSendAutoProvision($frame, $request['username']);
+        if ($status !== 'confirmed') {
+            ormReportAutoProvisionHook($status);
         }
     }
 } catch (Throwable) {

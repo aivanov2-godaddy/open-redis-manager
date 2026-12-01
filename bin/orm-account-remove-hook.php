@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountRemoveHook.php';
-require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
 
 const ORM_REMOVE_HOOK_MAX_EVENT_BYTES = 16384;
 const ORM_REMOVE_HOOK_MAX_FRAME_BYTES = 4096;
@@ -31,14 +30,14 @@ function ormReadRemovalHookEvent(): ?string
     return $overflow || strlen($retained) > ORM_REMOVE_HOOK_MAX_EVENT_BYTES ? null : $retained;
 }
 
-function ormSendRemovalRequest(string $frame): bool
+function ormSendRemovalRequest(string $frame, string $username): string
 {
     if (strlen($frame) > ORM_REMOVE_HOOK_MAX_FRAME_BYTES || !str_ends_with($frame, "\n")) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     $socket = @stream_socket_client('unix:///run/orm/broker.sock', $errorCode, $errorMessage, 1.0, STREAM_CLIENT_CONNECT);
     if (!is_resource($socket)) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     stream_set_timeout($socket, 90);
     $offset = 0;
@@ -46,14 +45,14 @@ function ormSendRemovalRequest(string $frame): bool
         $written = @fwrite($socket, substr($frame, $offset));
         if (!is_int($written) || $written < 1) {
             fclose($socket);
-            return false;
+            return 'delivery_unconfirmed';
         }
         $offset += $written;
     }
     @fflush($socket);
     if (!@stream_socket_shutdown($socket, STREAM_SHUT_WR)) {
         fclose($socket);
-        return false;
+        return 'delivery_unconfirmed';
     }
     $response = '';
     while (!feof($socket) && strlen($response) <= ORM_REMOVE_HOOK_MAX_FRAME_BYTES) {
@@ -68,15 +67,50 @@ function ormSendRemovalRequest(string $frame): bool
     }
     fclose($socket);
     if (strlen($response) > ORM_REMOVE_HOOK_MAX_FRAME_BYTES || !str_ends_with($response, "\n")) {
-        return false;
+        return 'delivery_unconfirmed';
     }
     try {
         $decoded = json_decode($response, true, 8, JSON_THROW_ON_ERROR);
     } catch (Throwable) {
-        return false;
+        return 'delivery_unconfirmed';
     }
-    return is_array($decoded) && is_bool($decoded['success'] ?? null)
-        && in_array($decoded['outcome'] ?? null, ['removed', 'not_managed', 'already_clean', 'cleanup_pending'], true);
+    if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1 || !is_bool($decoded['success'] ?? null)) {
+        return 'delivery_unconfirmed';
+    }
+    $keys = array_keys($decoded);
+    sort($keys);
+    if ($decoded['success'] === false && $keys === ['error', 'success', 'version']
+        && in_array($decoded['error'], ['rate_limited', 'not_authorized'], true)) {
+        return 'broker_rejected';
+    }
+    if (($decoded['action'] ?? null) !== 'account.remove.cleanup' || ($decoded['username'] ?? null) !== $username) {
+        return 'outcome_unconfirmed';
+    }
+    $outcome = $decoded['outcome'] ?? null;
+    if ($decoded['success'] === true && !in_array($outcome, ['removed', 'not_managed', 'already_clean'], true)) {
+        return 'outcome_unconfirmed';
+    }
+    if ($decoded['success'] === false && ((!is_string($decoded['error'] ?? null))
+        || ($outcome !== null && $outcome !== 'cleanup_pending'))) {
+        return 'outcome_unconfirmed';
+    }
+    return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';
+}
+
+function ormReportRemovalHook(string $state): void
+{
+    try {
+        $writer = '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
+        if (is_file($writer)) {
+            require_once $writer;
+            if (\Orm\Security\WhmAuditEventWriter::accountHookEvent('account.remove.cleanup', $state)) {
+                return;
+            }
+        }
+    } catch (Throwable) {
+        // A missing or malformed audit dependency must not break the post hook.
+    }
+    fwrite(STDERR, "ORM account-removal hook status could not be audited.\n");
 }
 
 // Account deletion is already committed at this post stage. Never make cleanup
@@ -85,9 +119,10 @@ try {
     $event = ormReadRemovalHookEvent();
     $request = $event === null ? null : \Orm\Cpanel\AccountRemoveHook::request($event);
     $frame = $request === null ? null : \Orm\Cpanel\AccountRemoveHook::brokerFrame($request);
-    if ($frame !== null && !ormSendRemovalRequest($frame)) {
-        if (!\Orm\Security\WhmAuditEventWriter::accountHookDeliveryUnconfirmed('account.remove.cleanup')) {
-            fwrite(STDERR, "ORM account-removal hook delivery and audit are unconfirmed.\n");
+    if ($frame !== null) {
+        $status = ormSendRemovalRequest($frame, $request['username']);
+        if ($status !== 'confirmed') {
+            ormReportRemovalHook($status);
         }
     }
 } catch (Throwable) {
