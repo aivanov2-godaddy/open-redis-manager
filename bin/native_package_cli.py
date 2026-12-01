@@ -20,6 +20,15 @@ from native_package_worker import _fixed_platform
 STATE_PARENT = '/var/cpanel/orm'
 STATE_DIR = STATE_PARENT + '/native-install'
 UPDATE_DIR = '/var/cpanel/orm/updates'
+MAX_UPDATE_JOB_RECORDS = 100
+MAX_UPDATE_JOB_BYTES = 8192
+UPDATE_JOB_VERSION = re.compile(
+    r'\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+    r'(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+    r'(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?'
+    r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z'
+)
+UPDATE_JOB_TIMESTAMP = re.compile(r'\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z')
 WORKER_PATH = '/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py'
 UNIT = 'orm-native-backend-install'
 ENV = {'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C', 'LANG': 'C'}
@@ -82,7 +91,7 @@ def _ensure_state_dir():
 
 
 def _no_retained_update_transaction():
-    """Fail closed on retained or unverifiable updater state under the lifecycle lock."""
+    """Fail closed on retained transactions or unresolved update jobs under the lifecycle lock."""
     if not os.path.isabs(UPDATE_DIR) or os.path.normpath(UPDATE_DIR) != UPDATE_DIR:
         return False
     current = '/'
@@ -100,10 +109,120 @@ def _no_retained_update_transaction():
             parent_mode = info.st_mode
         if stat.S_IMODE(parent_mode) != 0o700:
             return False
+        jobs_present = False
         with os.scandir(UPDATE_DIR) as entries:
-            return not any(entry.name.startswith('transaction.') for entry in entries)
+            for entry in entries:
+                if entry.name.startswith('transaction.'):
+                    return False
+                if entry.name == 'jobs':
+                    jobs_present = True
+        return not jobs_present or _update_jobs_are_idle(os.path.join(UPDATE_DIR, 'jobs'))
     except OSError:
         return False
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def _update_job_record_is_terminal(directory_fd, name, expected_id):
+    try:
+        before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size > MAX_UPDATE_JOB_BYTES):
+            return False
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=directory_fd)
+        try:
+            opened = os.fstat(fd)
+            if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                    or not stat.S_ISREG(opened.st_mode) or opened.st_uid != 0 or opened.st_nlink != 1
+                    or stat.S_IMODE(opened.st_mode) != 0o600 or opened.st_size > MAX_UPDATE_JOB_BYTES):
+                return False
+            data = os.read(fd, MAX_UPDATE_JOB_BYTES + 1)
+            if len(data) > MAX_UPDATE_JOB_BYTES or len(data) != opened.st_size:
+                return False
+        finally:
+            os.close(fd)
+        record = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_json_object)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, json.JSONDecodeError):
+        return False
+
+    if not isinstance(record, dict):
+        return False
+    required = {'schema', 'id', 'state', 'createdAt', 'installedVersion', 'candidateVersion', 'artifactSha256'}
+    allowed = required | {'startedAt', 'finishedAt'}
+    if (not required.issubset(record) or not set(record).issubset(allowed)
+            or record.get('schema') != 'orm-update-job-v1' or record.get('id') != expected_id
+            or not isinstance(record.get('state'), str)
+            or record.get('state') not in {'queued', 'running', 'succeeded', 'failed', 'recovery_required', 'interrupted'}
+            or not isinstance(record.get('installedVersion'), str)
+            or UPDATE_JOB_VERSION.fullmatch(record['installedVersion']) is None
+            or not isinstance(record.get('candidateVersion'), str)
+            or UPDATE_JOB_VERSION.fullmatch(record['candidateVersion']) is None
+            or not isinstance(record.get('artifactSha256'), str)
+            or re.fullmatch(r'[a-f0-9]{64}', record['artifactSha256']) is None
+            or not isinstance(record.get('createdAt'), str)
+            or UPDATE_JOB_TIMESTAMP.fullmatch(record['createdAt']) is None):
+        return False
+    for field in ('startedAt', 'finishedAt'):
+        if field in record and (not isinstance(record[field], str)
+                or UPDATE_JOB_TIMESTAMP.fullmatch(record[field]) is None):
+            return False
+    return record['state'] in {'succeeded', 'failed', 'interrupted'}
+
+
+def _update_jobs_are_idle(path):
+    directory_fd = None
+    try:
+        directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        directory = os.fstat(directory_fd)
+        named_directory = os.lstat(path)
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0
+                or stat.S_IMODE(directory.st_mode) != 0o700
+                or (directory.st_dev, directory.st_ino) != (named_directory.st_dev, named_directory.st_ino)):
+            return False
+        lock_before = os.stat('queue.lock', dir_fd=directory_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(lock_before.st_mode) or lock_before.st_uid != 0 or lock_before.st_nlink != 1
+                or stat.S_IMODE(lock_before.st_mode) != 0o600):
+            return False
+        lock_fd = os.open('queue.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                          dir_fd=directory_fd)
+        try:
+            lock_opened = os.fstat(lock_fd)
+            lock_named = os.stat('queue.lock', dir_fd=directory_fd, follow_symlinks=False)
+            if ((lock_opened.st_dev, lock_opened.st_ino) != (lock_before.st_dev, lock_before.st_ino)
+                    or (lock_named.st_dev, lock_named.st_ino) != (lock_before.st_dev, lock_before.st_ino)
+                    or not stat.S_ISREG(lock_opened.st_mode) or lock_opened.st_uid != 0
+                    or lock_opened.st_nlink != 1 or stat.S_IMODE(lock_opened.st_mode) != 0o600):
+                return False
+            fcntl.flock(lock_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with os.scandir(directory_fd) as entries:
+                names = [entry.name for entry in entries]
+            if len(names) > MAX_UPDATE_JOB_RECORDS + 1 or 'queue.lock' not in names:
+                return False
+            seen = set()
+            for name in names:
+                if name == 'queue.lock':
+                    continue
+                match = re.fullmatch(r'([a-f0-9]{32})\.json', name)
+                if match is None or name in seen:
+                    return False
+                seen.add(name)
+                if not _update_job_record_is_terminal(directory_fd, name, match.group(1)):
+                    return False
+            return True
+        finally:
+            os.close(lock_fd)
+    except OSError:
+        return False
+    finally:
+        if directory_fd is not None:
+            os.close(directory_fd)
 
 
 def status():
