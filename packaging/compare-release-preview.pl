@@ -37,11 +37,6 @@ sub allowed_target {
         /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
-        /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
-        /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
-        /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
-        /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
-        /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php
@@ -106,6 +101,11 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
         /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
         /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
         /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl

@@ -211,20 +211,13 @@ cp -- "$podman_old_install_map" "$future_install_map"
 printf '%s\n' "${approved_additions[@]:1}" >>"$future_install_map"
 orm_release_install_map_is_compatible "$future_install_map" "$podman_old_install_map" \
     || { printf 'updater rejected the exact future EA Podman collector paths.\n' >&2; exit 1; }
-native_future_map="$test_root/future-native-release-install-map.txt"
-cp -- "$new_install_map" "$native_future_map"
-cat >>"$native_future_map" <<'MAP'
-native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644
-native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755
-native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644
-native_install_verifier|bin/native_package_verifier.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py|644
-native_install_worker|bin/native_package_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py|644
-native_install_online_worker|bin/native_package_online_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py|644
-MAP
-orm_release_install_map_is_compatible "$native_future_map" "$new_install_map" \
-    || { printf 'updater rejected the exact future native installer map.\n' >&2; exit 1; }
-sed 's#native_package_cli.py|755$#native_package_cli.py|777#' "$native_future_map" >"$test_root/tampered-native-map.txt"
-if orm_release_install_map_is_compatible "$test_root/tampered-native-map.txt" "$new_install_map"; then
+# The previous compatibility release has no native installer rows.
+native_old_map="$test_root/installed-before-native-map.txt"
+grep -v '^native_install_' "$new_install_map" >"$native_old_map"
+orm_release_install_map_is_compatible "$new_install_map" "$native_old_map" \
+    || { printf 'updater rejected the exact native installer map.\n' >&2; exit 1; }
+sed 's#native_package_cli.py|755$#native_package_cli.py|777#' "$new_install_map" >"$test_root/tampered-native-map.txt"
+if orm_release_install_map_is_compatible "$test_root/tampered-native-map.txt" "$native_old_map"; then
     printf 'updater accepted a modified native installer map row.\n' >&2; exit 1
 fi
 sed 's#orm-podman-metrics.service|644$#orm-podman-metrics.service|600#' "$future_install_map" \

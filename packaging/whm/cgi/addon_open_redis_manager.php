@@ -19,6 +19,21 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
+$nativeInstallBridgePath = '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php';
+$nativeInstallBridgeTrusted = static function (string $path): bool {
+    foreach (['/usr', '/usr/local', '/usr/local/cpanel', '/usr/local/cpanel/3rdparty', '/usr/local/cpanel/3rdparty/orm', '/usr/local/cpanel/3rdparty/orm/src', '/usr/local/cpanel/3rdparty/orm/src/Orm', '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend'] as $directory) {
+        $stat = @lstat($directory);
+        if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0040000 || $stat['uid'] !== 0 || ($stat['mode'] & 0022) !== 0) {
+            return false;
+        }
+    }
+    $stat = @lstat($path);
+    return is_array($stat) && ($stat['mode'] & 0170000) === 0100000 && $stat['uid'] === 0
+        && $stat['nlink'] === 1 && ($stat['mode'] & 0022) === 0;
+};
+if ($nativeInstallBridgeTrusted($nativeInstallBridgePath)) {
+    require_once $nativeInstallBridgePath;
+}
 
 $authenticatedUser = $_ENV['REMOTE_USER'] ?? getenv('REMOTE_USER');
 $authenticatedUser = is_string($authenticatedUser) ? $authenticatedUser : null;
@@ -69,6 +84,18 @@ $providerEventQueue = $rootAuthorized ? $fleetClient->providerEventQueueStatus()
 $providerEventMessage = null;
 $fleetSummary = null;
 $fleetSummaryMessage = null;
+$nativeInstallResult = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
+    $nativeAction = $_POST['orm_action'] ?? null;
+    if (in_array($nativeAction, ['native.install', 'native.status'], true)) {
+        header('Cache-Control: private, no-store, max-age=0');
+        header('Referrer-Policy: no-referrer');
+        header('X-Content-Type-Options: nosniff');
+        $nativeInstallResult = class_exists(\Orm\Backend\NativeInstall::class, false)
+            ? \Orm\Backend\NativeInstall::request($authenticatedUser ?? '', $authorized, $_SERVER, $_POST)
+            : ['state' => 'unavailable'];
+    }
+}
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.summary') {
     $fleetSummary = $fleetClient->requestFleetSummary();
@@ -1502,6 +1529,32 @@ WHM::header('Open Redis Manager', 0, 0);
         </tbody>
       </table>
       <p>Discovery checks common fixed paths and systemd units. A missing match does not prove that a backend is absent.</p>
+      <?php if ($rootAuthorized): ?>
+      <section aria-labelledby="orm-native-install-title">
+        <h3 id="orm-native-install-title">Install the native Valkey package</h3>
+        <p>This experimental action is limited to AlmaLinux 10.3 x86-64 and the fixed Valkey package. ORM does not provide a package transaction preview. The package manager resolves current dependencies at execution time. Server settings and repositories can make this action unavailable.</p>
+        <p>Package scripts and dependencies can create system users, apply systemd presets, or affect other software and services. The job uses the host RPM trust database, which can include keys beyond AlmaLinux, and configured DNF plugins. ORM requests that DNF not import repository signing keys. Review your repository and signing-key policies before continuing.</p>
+        <?php if (is_array($nativeInstallResult)): ?>
+          <?php $nativeState = $nativeInstallResult['state']; ?>
+          <p role="status"><?php if ($nativeState === 'none'): ?>No native-install job is recorded. Confirm below to request installation; eligibility is checked again by the worker.
+          <?php elseif ($nativeState === 'succeeded'): ?>The package job reported a verified result at completion. Refresh backend discovery before separately selecting a backend.
+          <?php elseif ($nativeState === 'unavailable'): ?>The native installer or supported host prerequisites could not be verified. No installation was confirmed.
+          <?php elseif ($nativeState === 'denied'): ?>The request was not accepted.
+          <?php elseif ($nativeState === 'prepared' || $nativeState === 'running'): ?>A native package job was prepared; it may be pending, running, or interrupted. Check status and do not start another installation.
+          <?php else: ?>The job outcome is uncertain or requires recovery. Do not retry until an administrator has checked the package manager and any running work.
+          <?php endif; ?></p>
+        <?php endif; ?>
+        <form method="post"><input type="hidden" name="orm_action" value="native.status"><button type="submit">Check native install status</button></form>
+        <?php if (($nativeInstallResult['state'] ?? null) === 'none'): ?>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="native.install">
+            <label><input type="checkbox" name="native_confirm" value="1" required> I understand that dependencies and package scripts may change system users, services, and other software.</label>
+            <button type="submit">Install native Valkey</button>
+          </form>
+        <?php endif; ?>
+        <p>Installation does not select the backend or provision an account. If the job is interrupted or its result is unknown, check DNF and systemd activity before any retry.</p>
+      </section>
+      <?php endif; ?>
       <p>Discovery queries fixed binary version output and systemd service state. It does not change services or read account data, Redis configuration, credentials, or Redis data.</p>
       <p>Managed-account counts come from the separate root-only fleet summary, which counts only accounts with validated ORM manifests. Load that summary to display counts; older brokers may not report them. The counts do not include unmanaged services or containers.</p>
     </section>
