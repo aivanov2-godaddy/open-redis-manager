@@ -12,6 +12,7 @@ The cPanel preflight reports whether PhpRedis is loaded in the PHP runtime servi
 | LiteSpeed Cache | WordPress object cache | [LiteSpeed setup and runtime checklist](guides/applications/litespeed-cache.md) |
 | WooCommerce | Catalog, cart and object caching | [WordPress setup and checkout checks](guides/applications/wordpress.md) |
 | Laravel | Cache, sessions, queues and rate limiting | [Laravel environment example](guides/applications/laravel.md) |
+| Symfony | Named application cache pool | [Symfony cache setup](guides/applications/symfony.md) |
 | Magento | Cache backend | [Version-aware Magento setup](guides/applications/magento.md) |
 | PHP | Custom app cache/session use | [phpredis example](guides/applications/php.md) |
 | Node.js | Application cache and sessions | [node-redis example](guides/applications/nodejs.md) |

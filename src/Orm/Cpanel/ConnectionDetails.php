@@ -10,7 +10,7 @@ final class ConnectionDetails
 
     /**
      * @param null|array{success?:bool,state?:string} $instanceStatus
-     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,magento_values:string}
+     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
      */
     public static function forAccount(string $username, ?array $instanceStatus, bool $authConfigured = false): ?array
     {
@@ -22,7 +22,7 @@ final class ConnectionDetails
         return self::forSocket($username, '/var/lib/orm-instances/' . $username . '/redis.sock', $authConfigured);
     }
 
-    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,magento_values:string} */
+    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,laravel_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
     public static function forSocket(string $username, string $socketPath, bool $authConfigured = false): ?array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
@@ -67,6 +67,46 @@ final class ConnectionDetails
             . "REDIS_PORT=0\n"
             . "REDIS_DB=0\n"
             . ($authConfigured ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n" : '');
+        // A base64 environment value keeps socket paths out of URL parsing and
+        // preserves characters that Symfony's DSN host-array syntax cannot.
+        $symfonyExample = "# Application environment\nORM_REDIS_SOCKET_BASE64=" . base64_encode($socketPath) . "\n\n"
+            . "# config/packages/cache.yaml\nframework:\n    cache:\n"
+            . "        pools:\n            cache.orm:\n                adapter: cache.adapter.redis\n"
+            . "                provider: app.orm_redis_provider\n\n"
+            . "services:\n    app.orm_redis_provider:\n        class: Redis\n"
+            . "        factory: ['App\\Cache\\OrmRedisFactory', 'create']\n"
+            . "        arguments:\n            - '%env(base64:ORM_REDIS_SOCKET_BASE64)%'\n"
+            . ($authConfigured ? "            - '%env(ORM_REDIS_PASSWORD)%'\n" : '');
+        $symfonyFactory = <<<'PHP'
+<?php
+namespace App\Cache;
+
+final class OrmRedisFactory
+{
+    public static function create(string $socket, #[\SensitiveParameter] ?string $password = null): \Redis
+    {
+        if ($socket === '' || $socket[0] !== '/' || str_contains($socket, "\0")
+            || ($password !== null && ($password === '' || strlen($password) > 512))) {
+            throw new \RuntimeException('Redis cache connection failed.');
+        }
+        $redis = new \Redis();
+        try {
+            if ($redis->connect($socket, 0, 2.0, null, 0, 2.0) !== true
+                || ($password !== null && $redis->auth($password) !== true)) {
+                throw new \RuntimeException('Redis cache connection failed.');
+            }
+            $pong = $redis->ping();
+            if ($pong !== true && $pong !== '+PONG' && $pong !== 'PONG') {
+                throw new \RuntimeException('Redis cache connection failed.');
+            }
+            return $redis;
+        } catch (\Throwable) {
+            try { $redis->close(); } catch (\Throwable) {}
+            throw new \RuntimeException('Redis cache connection failed.');
+        }
+    }
+}
+PHP;
         $magentoValues = 'server=' . $socketPath . "\n"
             . "port=0\n"
             . "default_cache_database=0\n"
@@ -87,6 +127,8 @@ final class ConnectionDetails
             'wordpress_example' => $wordpressExample,
             'litespeed_example' => $litespeedExample,
             'laravel_example' => $laravelExample,
+            'symfony_example' => $symfonyExample,
+            'symfony_factory' => $symfonyFactory . "\n",
             'magento_values' => $magentoValues,
         ];
     }
