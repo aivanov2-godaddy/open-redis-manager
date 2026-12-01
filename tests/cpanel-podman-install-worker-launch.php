@@ -100,14 +100,14 @@ if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
         if (is_resource($thirdLock)) { flock($thirdLock, LOCK_UN); fclose($thirdLock); $thirdLock = false; }
 
         $runtimeAssertions = [
-            $validRead,
-            $wrongUid,
-            $wrongHome,
-            $unsafeModeRejected,
-            $symlinkRejected,
-            $hardlinkRejected,
-            $concurrentLockRejected,
-            $lockAvailableAfterRelease,
+            'valid-private-job-record' => $validRead,
+            'uid-mismatch-rejected' => $wrongUid,
+            'home-mismatch-rejected' => $wrongHome,
+            'unsafe-mode-rejected' => $unsafeModeRejected,
+            'symlink-job-record-rejected' => $symlinkRejected,
+            'hardlinked-job-record-rejected' => $hardlinkRejected,
+            'concurrent-queue-lock-rejected' => $concurrentLockRejected,
+            'queue-lock-released' => $lockAvailableAfterRelease,
         ];
     } finally {
         foreach ([$firstLock, $thirdLock] as $lock) {
@@ -133,13 +133,16 @@ $assertions = [
     str_contains($installJob, "['/usr/bin/setsid', '--fork', self::CPANEL_PHP, self::WORKER, \$id]"),
     preg_match('/\A#!' . preg_quote($expectedPhp, '/') . "\\r?\\n/", $worker) === 1,
     ...$stateAssertions,
-    ...$runtimeAssertions,
+    ...array_values($runtimeAssertions),
     str_contains($submitBody, 'self::reconcileRecord($job, $file, $identity)'),
     str_contains($statusBody, 'self::reconcileRecord($job, $path, $identity)'),
     str_contains($statusBody, "\$job['username'] !== \$username"),
     str_contains($identityBody, "\$identity['username'] === \$username"),
 ];
 if (in_array(false, $assertions, true)) {
+    foreach ($runtimeAssertions as $name => $passed) {
+        if (!$passed) { fwrite(STDERR, "FAIL: Podman job runtime assertion: {$name}\n"); }
+    }
     fwrite(STDERR, "FAIL: Podman worker launch, isolation, locking, and recovery checks failed\n");
     exit(1);
 }
