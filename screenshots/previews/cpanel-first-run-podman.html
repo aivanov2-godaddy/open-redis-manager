@@ -9,47 +9,66 @@
     body { margin: 0; background: #f4f6f9; color: #172235; font: 16px Arial, sans-serif; }
     .topbar { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 0 42px; color: #fff; background: #20294e; }
     .topbar img { width: 34px; height: 34px; }.topbar strong { font-size: 18px; }.topbar span { margin-left: auto; color: #d9dfec; font-size: 14px; }
-    main { width: min(100% - 48px, 980px); margin: 36px auto; } h1 { margin: 0 0 8px; font-size: 28px; }
-    .intro { margin: 0 0 22px; color: #59677c; line-height: 1.55; }
+    main { width: min(100% - 48px, 1020px); margin: 36px auto; }
+    h1 { margin: 0 0 8px; font-size: 28px; }.intro { margin: 0 0 22px; color: #59677c; line-height: 1.55; }
     .card { padding: 28px; border: 1px solid #dce3ec; border-radius: 12px; background: #fff; box-shadow: 0 5px 20px #17223512; }
     .status { display: inline-flex; gap: 7px; align-items: center; padding: 6px 11px; border-radius: 999px; background: #e8f6ed; color: #176b3a; font-size: 13px; font-weight: 700; }
     .status i { width: 8px; height: 8px; border-radius: 50%; background: #16804a; }
-    h2 { margin: 18px 0 6px; font-size: 21px; } h3 { margin: 0 0 8px; font-size: 17px; }
-    .desc { color: #59677c; line-height: 1.5; }
-    .alert { margin: 18px 0; padding: 13px 15px; border: 1px solid #c9e7d3; border-radius: 8px; background: #f3fbf6; color: #285c3c; line-height: 1.5; }
-    .packages { display: grid; gap: 14px; margin: 18px 0; }
-    .package { padding: 18px; border: 1px solid #dce3ec; border-radius: 9px; background: #fff; }
-    .package-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
-    .available { color: #176b3a; font-size: 13px; font-weight: 700; }
-    code.cmd { display: block; margin: 11px 0; padding: 14px; border-radius: 6px; background: #172235; color: #fff; font: 14px Consolas, monospace; overflow-wrap: anywhere; }
-    .package p { margin: 8px 0; color: #59677c; font-size: 14px; line-height: 1.5; }
-    .steps { margin: 18px 0; padding: 0; list-style: none; counter-reset: steps; }
-    .steps li { position: relative; margin: 12px 0; padding: 14px 16px 14px 54px; border-left: 3px solid #c92319; background: #f7f9fc; line-height: 1.5; counter-increment: steps; }
-    .steps li::before { content: counter(steps); position: absolute; left: 15px; top: 13px; display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: #c92319; color: #fff; font-weight: 700; }
+    h2 { margin: 18px 0 6px; font-size: 21px; }h3 { margin: 0; font-size: 17px; }
+    .desc { margin: 0; color: #59677c; line-height: 1.5; }
+    .packages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+    .package { display: flex; flex-direction: column; padding: 20px; border: 1px solid #dce3ec; border-radius: 10px; background: #fff; }
+    .package-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 10px; }
+    .available { color: #176b3a; font-size: 13px; font-weight: 700; white-space: nowrap; }
+    .package p { flex: 1; margin: 0 0 16px; color: #59677c; font-size: 14px; line-height: 1.5; }
+    button { width: 100%; padding: 12px 14px; border: 0; border-radius: 6px; background: #c92319; color: #fff; font: inherit; font-size: 14px; font-weight: 700; }
+    details { margin-top: 12px; color: #59677c; font-size: 13px; }summary { cursor: pointer; color: #a91f18; font-weight: 700; }
+    code { display: block; margin-top: 8px; padding: 11px; border-radius: 6px; background: #172235; color: #fff; font: 12px Consolas, monospace; overflow-wrap: anywhere; }
+    .next { margin-top: 22px; padding: 18px 20px; border: 1px solid #dce3ec; border-radius: 9px; background: #f8fafc; }
+    .next h3 { margin-bottom: 12px; }.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; counter-reset: steps; }
+    .steps li { position: relative; padding-left: 38px; color: #46556a; line-height: 1.45; counter-increment: steps; }
+    .steps li::before { content: counter(steps); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: #c92319; color: #fff; font-weight: 700; }
     .prereq { margin: 18px 0 0; padding-top: 15px; border-top: 1px solid #e3e8ef; color: #59677c; font-size: 13px; line-height: 1.5; }
     .links { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 18px; }.links a { color: #a91f18; font-weight: 700; }
     .footer { margin: 16px 0; text-align: center; color: #7a8798; font-size: 12px; }
-    @media(max-width:650px){.topbar{padding:0 18px}main{width:calc(100% - 28px);margin:20px auto}.card{padding:20px}}
+    @media(max-width:700px){.topbar{padding:0 18px}main{width:calc(100% - 28px);margin:20px auto}.card{padding:20px}.packages,.steps{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
   <header class="topbar"><img src="../../assets/orm-mark.svg" alt=""><strong>Open Redis Manager</strong><span>cPanel</span></header>
   <main>
     <h1>Your cache instance</h1>
-    <p class="intro">cPanel EA Podman setup · Account inventory check</p>
+    <p class="intro">First-time setup · Choose an account-owned cPanel EA Podman cache</p>
     <section class="card" aria-label="Synthetic EA Podman setup preview">
-      <span class="status"><i></i>Setup path checked · Ubuntu</span>
+      <span class="status"><i></i>Account inventory clear · AlmaLinux</span>
       <h2>Install a cPanel cache package</h2>
-      <p class="desc">The account inventory advertises these fixed EasyApache container packages.</p>
+      <p class="desc">Choose a fixed Redis or Valkey package. ORM queues the install for this cPanel account and verifies the container before reporting success.</p>
       <div class="packages">
-        <article class="package"><div class="package-head"><h3>Redis 6.2</h3><span class="available">Available for account</span></div><p>Open cPanel Terminal or connect by SSH as this cPanel account, then run:</p><code class="cmd">/usr/local/cpanel/scripts/ea-podman install ea-redis62</code></article>
-        <article class="package"><div class="package-head"><h3>Valkey 7.2</h3><span class="available">Available for account</span></div><p>To use Valkey instead, run this fixed package command:</p><code class="cmd">/usr/local/cpanel/scripts/ea-podman install ea-valkey72</code></article>
+        <article class="package">
+          <div class="package-head"><h3>Redis 6.2</h3><span class="available">Available</span></div>
+          <p>Install the cPanel-provided Redis package under this account. ORM checks the resulting container and socket.</p>
+          <button type="button">Install Redis 6.2 in this account</button>
+          <details><summary>Use cPanel Terminal instead</summary><code>/usr/local/cpanel/scripts/ea-podman install ea-redis62</code></details>
+        </article>
+        <article class="package">
+          <div class="package-head"><h3>Valkey 7.2</h3><span class="available">Available</span></div>
+          <p>Install the cPanel-provided Valkey package under this account. ORM checks the resulting container and socket.</p>
+          <button type="button">Install Valkey 7.2 in this account</button>
+          <details><summary>Use cPanel Terminal instead</summary><code>/usr/local/cpanel/scripts/ea-podman install ea-valkey72</code></details>
+        </article>
       </div>
-      <ol class="steps"><li>Run one package command in your account shell and wait for cPanel to finish setup.</li><li>Return here and select <strong>Check again</strong>. ORM will verify the account-owned container and socket.</li><li>Copy the socket connection example for your application after verification.</li></ol>
-      <p class="prereq"><strong>Administrator prerequisite:</strong> cPanel EA Podman needs AlmaLinux, Rocky Linux, or Ubuntu, EasyApache 4 container support, user namespaces, and a normal non-jailed account shell. ORM does not change host packages or kernel settings.</p>
-      <div class="links"><a href="#check">Check again</a><a href="#admin">Administrator setup guide</a><a href="#back">Back to setup choices</a></div>
+      <section class="next" aria-label="What happens next">
+        <h3>What happens next</h3>
+        <ol class="steps">
+          <li>Choose a package. ORM queues the fixed install as your cPanel account.</li>
+          <li>Refresh this page to check progress and verify the account-owned container.</li>
+          <li>Copy the socket connection example after ORM confirms the cache is reachable.</li>
+        </ol>
+      </section>
+      <p class="prereq"><strong>Administrator prerequisite:</strong> EA Podman needs a supported AlmaLinux, Rocky Linux, or Ubuntu host, EasyApache 4 container support, user namespaces, and a normal non-jailed account shell. ORM does not change host packages or kernel settings.</p>
+      <div class="links"><a href="#back">Back to setup choices</a><a href="#admin">Administrator setup guide</a></div>
     </section>
-    <p class="footer">Preview with synthetic inventory data · installation was not run</p>
+    <p class="footer">Static UX preview with synthetic inventory data · no install was run</p>
   </main>
 </body>
 </html>
