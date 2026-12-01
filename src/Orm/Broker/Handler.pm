@@ -107,6 +107,17 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.search') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $fleet_response = eval { $fleet_inventory->search_page($request->{offset}, $request->{query}, $request->{state}) };
+                $response = ref($fleet_response) eq 'HASH' ? $fleet_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.summary') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();

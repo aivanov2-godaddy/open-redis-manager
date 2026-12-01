@@ -691,6 +691,26 @@ sub page {
     return _failure('operation_failed') if !eval { $self->{instance_manager}->can('backups') };
     my ($accounts, $scanError) = $self->_verified_accounts();
     return _failure($scanError) if defined($scanError);
+    return $self->_page_verified($accounts, $offset, undef);
+}
+
+# Search scans at most four verified name matches per request. A state filter
+# retains unverifiable entries so an unavailable status is never hidden.
+sub search_page {
+    my ($self, $offset, $query, $state) = @_;
+    return _failure('invalid_request') if !defined($offset) || ref($offset)
+        || $offset !~ /\A(?:0|[1-9][0-9]{0,4})\z/ || $offset > 10000
+        || !defined($query) || ref($query) || $query !~ /\A[a-zA-Z0-9_-]{0,16}\z/
+        || !defined($state) || ref($state) || $state !~ /\A(?:all|running|starting|stopping|stopped|failed|unhealthy)\z/;
+    return _failure('operation_failed') if !eval { $self->{instance_manager}->can('backups') };
+    my ($accounts, $scanError, $unverified) = $self->_verified_accounts();
+    return _failure($scanError) if defined($scanError);
+    my @matched = grep { index(lc($_->{username}), lc($query)) >= 0 } @{$accounts};
+    return $self->_page_verified(\@matched, $offset, $state, $unverified);
+}
+
+sub _page_verified {
+    my ($self, $accounts, $offset, $state_filter, $unverified) = @_;
     my @accounts = @{$accounts};
     my $total = scalar @accounts;
     return _failure('invalid_request') if $offset > $total;
@@ -704,6 +724,8 @@ sub page {
                 ? $status->{state} : 'unhealthy';
             $state = 'unhealthy' if !defined($state)
                 || $state !~ /\A(?:stopped|starting|running|stopping|failed)\z/;
+            next if defined($state_filter) && $state_filter ne 'all' && $state ne $state_filter
+                && $state ne 'unhealthy';
             my $backend = eval { $self->{instance_manager}->backend($candidate->{account}) };
             $backend = 'unknown' if !defined($backend) || ref($backend) || $backend !~ /\A(?:redis|valkey)\z/;
             my $backup_response = eval { $self->{instance_manager}->backups($candidate->{account}) };
@@ -751,13 +773,18 @@ sub page {
             };
         }
     }
-    return {
+    my $response = {
         entries => \@page,
         offset => 0 + $offset,
         success => JSON::PP::true,
         total => $total,
         version => 1,
     };
+    if (defined($state_filter)) {
+        $response->{scanned} = $end - $offset;
+        $response->{unverified} = 0 + $unverified;
+    }
+    return $response;
 }
 
 sub _package_policy_context {

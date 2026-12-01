@@ -79,9 +79,10 @@ $assertions = [
         && str_contains($whmPage, 'scanFleetRecovery($username)')
         && str_contains($whmPage, 'repairFleetAccount($username, $repair)')
         && str_contains($whmPage, 'Read-only scan') && str_contains($whmPage, 'Start service')
-        && str_contains($whmPage, 'verified configured ORM accounts in the full inventory')
-        && str_contains($whmPage, 'State counts for this page only')
-        && str_contains($whmPage, '<option value="unhealthy">Unverifiable</option>')
+        && str_contains($whmPage, 'ORM account directories have verified cPanel identities.')
+        && str_contains($whmPage, 'Directory identity does not establish a valid instance.')
+        && str_contains($whmPage, 'State counts for displayed rows only')
+        && str_contains($whmPage, "'unhealthy' => 'Unverifiable'")
         && str_contains($whmPage, "? 'Unverifiable' : ucfirst(\$entry['state'])")
         && str_contains($whmPage, 'manifest, ownership, or service state'),
     is_string($packageMap) && str_contains($packageMap, 'ProviderPolicyStore.php')

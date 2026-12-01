@@ -631,13 +631,19 @@ final class BrokerClient
     }
 
     /** @return array{success:bool,version:int,offset:int,total:int,entries:list<array{username:string,state:string,backend:string,backups_available:bool,backups:list<array{id:string,created_at:int,size_bytes:int}>,usage:array{connected_clients:?int,client_limit:?int,memory_limit_bytes:?int,memory_used_bytes:?int,sampled_at:?int,state:string}}>}|null */
-    public function requestFleetPage(int $offset): ?array
+    public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array
     {
         if ($offset < 0 || $offset > 10000) {
             return null;
         }
+        $search = $query !== null || $state !== null;
+        if ($search && (!is_string($query) || preg_match('/\A[a-zA-Z0-9_-]{0,16}\z/', $query) !== 1
+            || !is_string($state) || !in_array($state, ['all', 'running', 'starting', 'stopping', 'stopped', 'failed', 'unhealthy'], true))) {
+            return null;
+        }
         $request = json_encode(
-            ['offset' => $offset, 'operation' => 'fleet.list', 'version' => 1],
+            $search ? ['offset' => $offset, 'operation' => 'fleet.search', 'query' => $query, 'state' => $state, 'version' => 1]
+                : ['offset' => $offset, 'operation' => 'fleet.list', 'version' => 1],
             JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
         ) . "\n";
         $response = $this->exchange === null
@@ -656,20 +662,33 @@ final class BrokerClient
         if (!is_array($decoded) || ($decoded['success'] ?? null) !== true || ($decoded['version'] ?? null) !== 1
             || ($decoded['offset'] ?? null) !== $offset || !is_int($decoded['total'] ?? null)
             || $decoded['total'] < 0 || $decoded['total'] > 10000 || !is_array($decoded['entries'] ?? null)
+            || !array_is_list($decoded['entries'])
             || count($decoded['entries']) > 4) {
             return null;
         }
         $keys = array_keys($decoded);
         sort($keys);
-        if ($keys !== ['entries', 'offset', 'success', 'total', 'version']) {
+        if ($keys !== ($search ? ['entries', 'offset', 'scanned', 'success', 'total', 'unverified', 'version']
+            : ['entries', 'offset', 'success', 'total', 'version'])) {
+            return null;
+        }
+        if ($search && (!is_int($decoded['scanned']) || $offset > $decoded['total']
+            || $decoded['scanned'] !== min(4, $decoded['total'] - $offset)
+            || !is_int($decoded['unverified']) || $decoded['unverified'] < 0
+            || $decoded['unverified'] + $decoded['total'] > 10000
+            || count($decoded['entries']) > $decoded['scanned'])) {
             return null;
         }
         $previous = '';
         foreach ($decoded['entries'] as $entry) {
             if (!is_array($entry) || !is_string($entry['username'] ?? null)
                 || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['username']) !== 1
-                || $entry['username'] <= $previous || !is_string($entry['state'] ?? null)
+                || strcmp($entry['username'], $previous) <= 0 || !is_string($entry['state'] ?? null)
                 || !in_array($entry['state'], ['stopped', 'starting', 'running', 'stopping', 'failed', 'unhealthy'], true)) {
+                return null;
+            }
+            if ($search && (stripos($entry['username'], $query) === false
+                || ($state !== 'all' && $entry['state'] !== $state && $entry['state'] !== 'unhealthy'))) {
                 return null;
             }
             $entryKeys = array_keys($entry);
