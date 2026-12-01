@@ -109,11 +109,16 @@ foreach ([
     ["17 other.service start running\n", '', 'inactive'],
     ['', "orm-instance@test.service loaded activating start ORM instance\n", 'busy'],
     ['', "orm-broker.service loaded deactivating stop ORM broker\n", 'busy'],
+    ['', "orm-cache.service loaded maintenance maintenance ORM cache\n", 'busy'],
+    ['', "orm-cache.service loaded refreshing refresh ORM cache\n", 'busy'],
+    ['', "orm-cache.service loaded future_state waiting ORM cache\n", 'unavailable'],
+    ['', "orm-instance@test.service loaded active running ORM instance\norm-broker.service loaded inactive dead ORM broker\norm-metrics@test.service loaded failed failed ORM metrics\n", 'inactive'],
+    ['', "orm-cache.service not-found inactive dead ORM cache\n", 'unavailable'],
     ["invalid systemctl output\n", '', 'unavailable'],
     ["\0", '', 'unavailable'],
     ["17 orm-instance@test.service start unknown\n", '', 'unavailable'],
     ['', "unrecognized unit output\n", 'unavailable'],
-    [str_repeat('x', 4097), '', 'unavailable'],
+    [str_repeat('x', 65537), '', 'unavailable'],
 ] as [$jobs, $units, $expected]) {
     $result = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
         static function (array $argv, array $environment) use ($jobs, $units): array {

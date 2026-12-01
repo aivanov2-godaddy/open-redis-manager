@@ -17,6 +17,7 @@ final class ReleaseApplyJob
     private const WORKER = '/usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl';
     private const MAX_RECORD_BYTES = 8192;
     private const MAX_OUTPUT_BYTES = 4096;
+    private const MAX_SYSTEMD_OUTPUT_BYTES = 65536;
     private const MAX_JOB_RECORDS = 100;
 
     /** @param array<string,mixed> $preview */
@@ -700,12 +701,12 @@ final class ReleaseApplyJob
         $commands = [
             ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', '--plain'],
             ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'list-units', '--all',
-                '--state=activating,deactivating,reloading', '--type=service,timer', '--no-legend', '--no-pager', '--plain', 'orm-*'],
+                '--type=service,timer', '--no-legend', '--no-pager', '--plain', 'orm-*'],
         ];
         foreach ($commands as $index => $argv) {
-            $result = $runner === null ? self::execute($argv, $environment) : $runner($argv, $environment);
+            $result = $runner === null ? self::execute($argv, $environment, self::MAX_SYSTEMD_OUTPUT_BYTES) : $runner($argv, $environment);
             if (!is_array($result) || ($result['exit_code'] ?? null) !== 0 || !is_string($result['stdout'] ?? null)
-                || strlen($result['stdout']) > self::MAX_OUTPUT_BYTES) {
+                || strlen($result['stdout']) > self::MAX_SYSTEMD_OUTPUT_BYTES) {
                 return 'unavailable';
             }
             $busy = false;
@@ -719,10 +720,15 @@ final class ReleaseApplyJob
                     }
                     $busy = $busy || str_starts_with($match[1], 'orm-');
                 } else {
-                    if (preg_match('/\A[ \t]*orm-[!-~]+[ \t]+[A-Za-z0-9_-]+[ \t]+(?:activating|deactivating|reloading)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/D', $line) !== 1) {
+                    if (preg_match('/\A[ \t]*orm-[!-~]+[ \t]+([A-Za-z0-9_-]+)[ \t]+([A-Za-z0-9_-]+)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/D', $line, $match) !== 1
+                        || $match[1] !== 'loaded') {
                         return 'unavailable';
                     }
-                    $busy = true;
+                    if (!in_array($match[2], ['active', 'inactive', 'failed', 'activating', 'deactivating',
+                        'reloading', 'maintenance', 'refreshing'], true)) {
+                        return 'unavailable';
+                    }
+                    $busy = $busy || !in_array($match[2], ['active', 'inactive', 'failed'], true);
                 }
             }
             if ($busy) {
@@ -733,7 +739,7 @@ final class ReleaseApplyJob
     }
 
     /** @param list<string> $argv @param array<string,string> $environment @return array{exit_code:int,stdout:string} */
-    private static function execute(array $argv, array $environment): array
+    private static function execute(array $argv, array $environment, int $maxOutputBytes = self::MAX_OUTPUT_BYTES): array
     {
         $process = @proc_open($argv, [
             0 => ['file', '/dev/null', 'r'],
@@ -743,7 +749,7 @@ final class ReleaseApplyJob
         if (!is_resource($process)) {
             return ['exit_code' => 1, 'stdout' => ''];
         }
-        $stdout = stream_get_contents($pipes[1], self::MAX_OUTPUT_BYTES + 1);
+        $stdout = stream_get_contents($pipes[1], $maxOutputBytes + 1);
         fclose($pipes[1]);
         $status = proc_close($process);
         return ['exit_code' => is_int($status) ? $status : 1, 'stdout' => is_string($stdout) ? $stdout : ''];

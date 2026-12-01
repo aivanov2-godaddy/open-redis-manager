@@ -1209,7 +1209,7 @@ orm_maintenance_systemd_idle() {
         local %ENV = (LC_ALL => "C", LANG => "C", SYSTEMD_COLORS => "0", PATH => "/usr/sbin:/usr/bin:/sbin:/bin");
         my @queries = (
             [qw(list-jobs --no-legend --no-pager --plain)],
-            [qw(list-units --all --state=activating,deactivating,reloading --type=service,timer --no-legend --no-pager --plain), "orm-*"]
+            [qw(list-units --all --type=service,timer --no-legend --no-pager --plain), "orm-*"]
         );
         for my $index (0 .. $#queries) {
             open my $fh, "-|", "/usr/bin/timeout", "--signal=KILL", "5s", $systemctl, @{$queries[$index]} or exit 2;
@@ -1229,7 +1229,11 @@ orm_maintenance_systemd_idle() {
                     $line =~ /\A[ \t]*[0-9]+[ \t]+([!-~]+)[ \t]+[A-Za-z0-9_-]+[ \t]+(?:running|waiting)[ \t]*\z/ or exit 2;
                     $busy = 1 if index($1, "orm-") == 0;
                 } else {
-                    $line =~ /\A[ \t]*orm-[!-~]+[ \t]+[A-Za-z0-9_-]+[ \t]+(?:activating|deactivating|reloading)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/ or exit 2;
+                    $line =~ /\A[ \t]*orm-[!-~]+[ \t]+([A-Za-z0-9_-]+)[ \t]+([A-Za-z0-9_-]+)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/ or exit 2;
+                    my ($load, $state) = ($1, $2);
+                    exit 2 if $load ne "loaded";
+                    next if $state =~ /\A(?:active|inactive|failed)\z/;
+                    exit 2 if $state !~ /\A(?:activating|deactivating|reloading|maintenance|refreshing)\z/;
                     $busy = 1;
                 }
             }
