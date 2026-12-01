@@ -39,6 +39,8 @@ sudo bash packaging/apply-release.sh \
 
 The command line above is an example format, not a supported-host claim. Review `packaging/preview-release.sh` output first and validate both success and recovery on a disposable cPanel host. The optional final `TEST_TARGET_ROOT` argument exists only for isolated root-owned Linux fixtures. The archive limits are 128 MiB compressed, 640 MiB expanded, 64 MiB per member, and 512 MiB declared file content. Runtime dependencies include Perl `Archive::Tar`, `IO::Uncompress::Gunzip`, `JSON::PP`, and `Digest::SHA`, OpenSSL, GNU `date`, and GNU `timeout` for the WHM preview process bound.
 
+For broker changes, the [maintenance design](../validation/broker-maintenance-design.md) records the current drain, runtime-state and interruption-recovery gaps. It is not an implemented maintenance procedure or a claim of live validation.
+
 cPanel documents `install_plugin` as the supported way to register a plugin and `uninstall_plugin` as the supported way to remove that registration; the ORM bridge uses both for a reversible replacement ([cPanel plugin installation guide](https://api.docs.cpanel.net/guides/guide-to-cpanel-plugins), [`install_plugin` reference](https://docs.cpanel.net/whm/scripts/the-install_plugin-script/), [cPanel plugin uninstall guide](https://api.docs.cpanel.net/guides/guide-to-cpanel-plugins/guide-to-cpanel-plugins-uninstall-plugins)).
 
 ## Reviewed no-migration release contract
