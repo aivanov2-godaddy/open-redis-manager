@@ -163,5 +163,8 @@ $assert(str_contains($cpanel, 'PodmanCacheDiscovery::firstRunSetupPolicy')
     && str_contains($cpanel, '!$podmanInventoryVerifiedAbsent')
     && str_contains($cpanel, 'it will not recommend installing another one'),
     'keep first-run native setup available when Podman discovery is unknown while withholding duplicate Podman install steps');
+$assert(str_contains($cpanel, 'Do not delete or recreate this cPanel account while its container installation is running')
+    && str_contains($cpanel, 'An empty setup page alone does not confirm that installation has stopped'),
+    'explain the account-removal race and avoid treating an empty page as proof that setup stopped');
 
 fwrite(STDOUT, "Fleet UI checks passed: {$checks}\n");

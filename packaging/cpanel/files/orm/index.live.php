@@ -547,6 +547,7 @@ try {
               <p class="orm-setup-status" role="status">ORM could not verify EA Podman package availability for this account. The result is unknown; it does not mean Redis or Valkey is absent. Check account shell access and ask the administrator to verify the host setup.</p>
             <?php endif; ?>
             <p>cPanel EA Podman requires a supported AlmaLinux, Rocky Linux, or Ubuntu host with EasyApache 4 containers and user namespaces enabled. ORM does not probe the kernel namespace policy; the administrator must verify that prerequisite. ORM will not run a host package manager or accept custom images, package names, or shell commands.</p>
+            <p>Do not delete or recreate this cPanel account while its container installation is running. If installation is interrupted, ask your hosting administrator to check for setup still in progress and review the account’s container registry before retrying. An empty setup page alone does not confirm that installation has stopped.</p>
             <div class="orm-setup-links">
               <a href="?orm_setup=podman">Check again</a>
               <a href="https://docs.cpanel.net/ea4/containers/easyapache-4-containers/" target="_blank" rel="noopener noreferrer">Administrator setup guide</a>

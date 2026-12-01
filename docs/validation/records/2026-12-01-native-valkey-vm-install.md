@@ -1,0 +1,11 @@
+# Native Valkey first-install probe in a disposable VM
+
+On 2026-12-01, a disposable nested KVM guest booted the AlmaLinux 10.3 Generic Cloud image `10.3-20261116.0` with systemd 257. The image's SHA-256 was `845d3a4e41fde973bdbf9763b62a88538c1a1fadc2332a89f6ea01e2c17c78ee`. The official checksum file's detached signature verified with the distribution's AlmaLinux 10 signing key, and the downloaded image matched that checksum. The guest used an ephemeral disk overlay, a temporary key, user-mode networking and no host filesystem shares. It did not have cPanel installed.
+
+Before installation, the Valkey package and service user were absent. Both `valkey.service` and `valkey-sentinel.service` were not found and inactive. The `logrotate` package and its enabled, active timer already existed in the guest.
+
+With only the BaseOS and AppStream repositories enabled, `gpgcheck=1`, and weak dependencies disabled, DNF installed `valkey-8.1.10-2.el10_3.x86_64`; its history reported no additional package installations. The RPM carried the AlmaLinux 10 signing key, `rpm -V valkey` succeeded, both server and CLI binaries were executable, and the package created the Valkey system user and group. Both Valkey and Sentinel units were loaded but inactive and disabled afterward. The logrotate timer remained active and enabled. The distribution and repository configuration in this guest had package signature checking enabled.
+
+This verifies one first-install transaction under the guest's default systemd presets. The package scriptlets invoke the systemd preset helper for both units; administrators can configure different presets, so other systems may have different enablement outcomes. Repository and dependency changes can also alter the transaction. This test did not cover cPanel, ORM's proposed installer, upgrades, pre-existing Valkey, modified presets, concurrent package managers, interrupted transactions, recovery, or other platforms.
+
+The guest was powered off and its disk, image, cloud-init files and temporary key were removed. The host retained the authorized QEMU and ISO-creation tools installed for the test. Its existing Valkey package was not changed; Valkey remained inactive and disabled, and the ORM broker remained active.

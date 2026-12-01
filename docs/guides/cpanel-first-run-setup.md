@@ -12,6 +12,8 @@ The native path uses an installed host Redis or Valkey server and matching CLI b
 
 When native binaries are missing or incomplete, the wizard gives the account owner a short administrator checklist: install the server and matching CLI from a trusted operating-system repository, select the detected backend in WHM, allow the cPanel package in provider policy, and return to recheck. The hosting administrator must install the supported native package and select the default backend in WHM before provisioning. The cPanel account cannot install host packages or change WHM policy. Provisioning remains subject to provider package enablement, resource limits, and reseller policy in the root-owned broker.
 
+A future root-WHM package installer is tracked in [issue #396](https://github.com/aivanov2-godaddy/open-redis-manager/issues/396). Separate [container](../validation/records/2026-12-01-native-valkey-container-package-probe.md) and [systemd VM](../validation/records/2026-12-01-native-valkey-vm-install.md) probes describe one distribution's package effects; they do not establish ORM installer support.
+
 ### cPanel EA Podman
 
 The wizard verifies the host's `/etc/os-release` ID when readable. cPanel documents EA Podman containers for AlmaLinux, Rocky Linux, and Ubuntu; CloudLinux/CageFS container installation is not supported by this integration. It also checks that the account has a normal shell and runs the fixed, read-only `ea-podman avail` command under the authenticated cPanel account. The inventory response is limited to 8 KiB across standard output and standard error, with a four-second polling deadline. An oversized or timed-out response is treated as unavailable, not as evidence that a package is present or absent. On timeout, ORM attempts to terminate the direct child; descendants may continue to run, and waiting for the child to close is not a hard wall-clock guarantee.
@@ -29,6 +31,8 @@ or:
 ```
 
 Run the command in cPanel Terminal or SSH as the cPanel account, then return to ORM and choose **Check again**. ORM then verifies the account-owned container directory and socket and presents connection examples. ORM does not run the package installation request in a web request because the first installation can download an image and exceed cPanel/PHP request timeouts.
+
+Do not delete or recreate the account during container installation. An installation can continue through separate cPanel or system processes, and an observed account-removal race left container state after removal. If installation is interrupted, an administrator should verify that installation work has stopped and inspect the account's cPanel container registry before attempting it again. A missing container in ORM's setup page alone does not establish that the earlier installation has stopped.
 
 ## Host prerequisites and unknown states
 
