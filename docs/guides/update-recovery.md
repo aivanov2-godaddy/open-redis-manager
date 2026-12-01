@@ -7,7 +7,7 @@
 - SIGKILL, a machine reset, and power loss can interrupt workspace preparation, directory creation, temporary-file creation, journal publication, completion, or workspace cleanup. These windows are not all covered by the recovery command, and the journal and file changes are not guaranteed durable across power loss.
 - A signal while creating a new target directory can leave a directory outside the recorded rollback list. A hard interruption can also leave temporary files or incomplete transaction material. Preserve unexpected files and use a host snapshot or administrator review; do not assume recovery has removed every extra file.
 - Path checks do not establish race-proof protection against a writable or replaceable parent directory. Updates require trusted, administrator-controlled parent directories; safe exclusion of hostile parent changes remains a validation gate.
-- A transaction recorded as complete is not rolled back by the recovery command. An interruption during completion or audit finalization can require administrator review.
+- A transaction recorded as complete is not rolled back or finalized by the recovery command. `--preview` can compare its candidate file digests and manifest with the journal; a match does not establish a committed update, audit outcome, broker state, durability, or absence of untracked files. An interruption during completion or audit finalization requires administrator review.
 
 ## Before recovery
 

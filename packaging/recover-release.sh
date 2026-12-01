@@ -113,7 +113,7 @@ phase="${journal_lines[4]#phase|}"
 case "$phase" in
     applying|manifest_written|rolling_back) ;;
     applied_*) [[ "${phase#applied_}" =~ ^[1-9][0-9]*$ ]] || orm_die 'journal phase is malformed.' ;;
-    complete) orm_die 'transaction is already complete; recovery will not roll back a committed release.' ;;
+    complete) [[ "$operation" == --preview ]] || orm_die 'complete-phase transactions cannot be rolled back or finalized by this command.' ;;
     *) orm_die 'journal phase is unsupported; no files were changed.' ;;
 esac
 tail -n +6 -- "$workspace/journal" >"$temporary"
@@ -251,6 +251,19 @@ fi
 candidate_manifest_hash="$(sha256sum "$candidate_manifest" | awk '{print $1}')"
 [[ "$current_manifest_hash" == "$old_manifest_hash" || "$current_manifest_hash" == "$candidate_manifest_hash" ]] \
     || orm_die 'installed manifest is neither the exact old nor journal-derived candidate manifest.'
+if [[ "$phase" == complete ]]; then
+    [[ "$current_manifest_hash" == "$candidate_manifest_hash" ]] \
+        || orm_die 'complete-phase candidate manifest does not match; state requires administrator review.'
+    while IFS='|' read -r key op src dst perm digest previous; do
+        [[ "$key" != whm_appconfig ]] || digest="${old_digest[$key]}"
+        physical="$(physical_target "$dst")"
+        [[ -f "$physical" && ! -L "$physical" && "$(stat -c '%u:%a:%h' "$physical")" == "0:$perm:1" \
+            && "$(sha256sum -- "$physical" | awk '{print $1}')" == "$digest" ]] \
+            || orm_die "complete-phase candidate file does not match; state requires administrator review: $key"
+    done <"$workspace/actions.txt"
+    printf 'Candidate files and manifest match the complete-phase journal for %s. This does not verify audit, broker state, durability, or commit; no files changed.\n' "$transaction_id"
+    exit 0
+fi
 if (( broker_files_changed )) && [[ -z "$test_target_root" ]]; then
     [[ "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" != active ]] \
         || orm_die 'broker is active; recovery will not change broker or systemd files.'
