@@ -96,11 +96,19 @@ final class WhmSecurityReport
         $backendMetricsValid = self::validBackendMetrics($backendMetrics, $fleet['backend_counts'] ?? null,
             $metrics, $fleet['managed_count'] ?? null, $generatedAt);
         $fleetValid = ($fleet['success'] ?? null) === true && is_array($metrics)
+            && is_int($fleet['managed_count'] ?? null) && $fleet['managed_count'] >= 0
+            && $fleet['managed_count'] <= 10000
             && is_int($metrics['fresh_accounts'] ?? null) && $metrics['fresh_accounts'] >= 0
+            && $metrics['fresh_accounts'] <= $fleet['managed_count']
             && is_int($metrics['high_memory_accounts'] ?? null) && $metrics['high_memory_accounts'] >= 0
+            && $metrics['high_memory_accounts'] <= $metrics['fresh_accounts']
             && is_int($metrics['high_client_accounts'] ?? null) && $metrics['high_client_accounts'] >= 0
+            && $metrics['high_client_accounts'] <= $metrics['fresh_accounts']
             && is_int($metrics['low_hit_ratio_accounts'] ?? null) && $metrics['low_hit_ratio_accounts'] >= 0
-            && is_int($metrics['latest_sampled_at'] ?? null) && $metrics['latest_sampled_at'] > 0;
+            && $metrics['low_hit_ratio_accounts'] <= $metrics['fresh_accounts']
+            && is_int($metrics['latest_sampled_at'] ?? null) && $metrics['latest_sampled_at'] > 0
+            && $metrics['fresh_accounts'] > 0 && $metrics['latest_sampled_at'] <= $generatedAt
+            && $metrics['latest_sampled_at'] >= $generatedAt - self::METRIC_WINDOW_SECONDS;
         $ratesValid = ($fleet['success'] ?? null) === true && is_array($metrics)
             && is_int($fleet['managed_count'] ?? null)
             && $fleet['managed_count'] >= 0 && $fleet['managed_count'] <= 10000
@@ -169,7 +177,8 @@ final class WhmSecurityReport
         $partial = !$fleetValid || !$ratesValid || !$authRatesValid || !$backendMetricsValid
             || !$auditValid || ($fleet['partial'] ?? true) !== false
             || ($audit['partial'] ?? true) !== false || ($ratesValid && $metrics['rate_missing_accounts'] > 0);
-        $partial = $partial || ($authRatesValid && $metrics['auth_rate_missing_accounts'] > 0) || !$policyValid
+        $partial = $partial || ($fleetValid && $metrics['fresh_accounts'] < $fleet['managed_count'])
+            || ($authRatesValid && $metrics['auth_rate_missing_accounts'] > 0) || !$policyValid
             || !$podmanMetricsValid || ($podmanMetricsValid && $podmanMetrics['partial']);
         $findings = [];
 

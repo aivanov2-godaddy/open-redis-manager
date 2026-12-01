@@ -413,6 +413,26 @@ $assert($staleReport['partial'] && $staleCategories['metrics_unavailable']['coun
     && $staleCategories['client_authentication_failures']['count'] === 2,
     'preserve valid historical counter-rate and auth evidence when the separate fresh metrics source is unavailable');
 
+foreach ([
+    ['fresh_accounts', 6], ['high_memory_accounts', 6], ['high_client_accounts', 6],
+    ['low_hit_ratio_accounts', 6], ['latest_sampled_at', $now + 1],
+    ['latest_sampled_at', $now - 901],
+] as [$field, $value]) {
+    $invalidFleet = $fleet;
+    $invalidFleet['metrics'][$field] = $value;
+    $invalidReport = WhmSecurityReport::build($invalidFleet, $audit, $now);
+    $invalidCategories = array_column($invalidReport['findings'], null, 'category');
+    $assert($invalidReport['partial'] && ($invalidCategories['metrics_unavailable']['severity'] ?? null) === 'unknown'
+        && !isset($invalidCategories['memory_pressure']) && !isset($invalidCategories['client_pressure'])
+        && !isset($invalidCategories['low_hit_ratio']),
+        'reject inconsistent or out-of-window fleet metrics: ' . $field);
+}
+$partialMetricsFleet = $fleet;
+$partialMetricsFleet['metrics']['fresh_accounts'] = 4;
+$partialMetricsReport = WhmSecurityReport::build($partialMetricsFleet, $audit, $now);
+$assert($partialMetricsReport['partial'],
+    'mark missing fresh fleet metrics partial even when the source incorrectly claims complete coverage');
+
 $unsupportedAuthFleet = $fleet;
 $unsupportedAuthFleet['metrics']['auth_rate_accounts'] = 0;
 $unsupportedAuthFleet['metrics']['auth_rate_missing_accounts'] = 5;
