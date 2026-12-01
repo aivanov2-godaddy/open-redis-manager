@@ -69,6 +69,10 @@ record succeeded
 allowed
 printf '# drift\n' >>"$(dirname -- "$helper")/native_package_worker.py"
 blocked
+orm_native_install_is_idle "$root" recovery || { printf 'recovery gate rejected mixed helper digest\n' >&2; exit 1; }
+record running
+if orm_native_install_is_idle "$root" recovery; then printf 'recovery gate accepted a running native job\n' >&2; exit 1; fi
+record succeeded
 printf '# fixture\n' >"$(dirname -- "$helper")/native_package_worker.py"
 allowed
 printf '{"id":"%s","id":"%s","manifest_sha256":"%s","schema":1,"state":"succeeded"}\n' \

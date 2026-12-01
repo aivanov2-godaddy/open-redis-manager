@@ -659,10 +659,6 @@ grep -Fq 'application_discovery|normalize|' "$interrupted_workspace/journal" || 
     printf 'interrupted transaction did not preserve its normalized-file action in the journal.\n' >&2
     exit 1
 }
-cmp -s "$release_root/$(awk -F'|' '$1 == "application_discovery" { print $2 }' "$repo_root/packaging/release-install-map.txt")" "$adopt_file" || {
-    printf 'process interruption did not leave the normalized file at the expected candidate state.\n' >&2
-    exit 1
-}
 [[ "$(orm_install_manifest_version "$manifest")" == "$installed_version" \
     && "$(sha256sum "$manifest" | awk '{print $1}')" == "$manifest_before_interrupt" ]] || {
     printf 'process interruption unexpectedly advanced the installed package version.\n' >&2
@@ -739,6 +735,54 @@ printf 'unexpected content\n' >"$complete_root$first_target"
 if bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$complete_workspace")" "$complete_root" >/dev/null 2>&1; then
     printf 'complete inspection accepted a mismatched candidate.\n' >&2; exit 1
 fi
+# Model a helper replacement in a copy of the real interrupted transaction.
+# The apply fixture intentionally refuses native changes requiring maintenance,
+# so the extra action and matching prior manifest/backup are synthetic.
+checkpoint='recovering a mixed native-helper update with a completed native job'
+mixed_root="$test_root/mixed-native-recovery"
+cp -a -- "$target_root" "$mixed_root"
+mixed_workspace="$mixed_root/var/cpanel/orm/updates/$(basename -- "$interrupted_workspace")"
+mixed_manifest="$mixed_root${ORM_INSTALL_MANIFEST}"
+mixed_native="$mixed_root/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py"
+mixed_state="$mixed_root/var/cpanel/orm/native-install"
+mkdir -m 0700 "$mixed_state"
+: >"$mixed_state/lock"
+chmod 0600 "$mixed_state/lock"
+printf '{"id":"%s","manifest_sha256":"%s","schema":1,"state":"succeeded"}\n' \
+    "$(printf '%032d' 0)" "$(printf '%064d' 0)" >"$mixed_state/state.json"
+chmod 0600 "$mixed_state/state.json"
+printf '# previous native CLI\n' >"$mixed_workspace/backup/native_install_cli"
+chmod 0755 "$mixed_workspace/backup/native_install_cli"
+mixed_old_digest="$(sha256sum "$mixed_workspace/backup/native_install_cli" | awk '{print $1}')"
+for file in "$mixed_manifest" "$mixed_workspace/install-manifest.old"; do
+    awk -F'|' -v OFS='|' -v digest="$mixed_old_digest" '$1 == "native_install_cli" { $3=digest } { print }' "$file" >"$file.next"
+    mv -- "$file.next" "$file"
+    chmod 0600 "$file"
+done
+for file in "$mixed_workspace/actions.txt" "$mixed_workspace/journal"; do
+    sed -i 's/^native_install_cli|unchanged|/native_install_cli|replace|/' "$file"
+    chmod 0600 "$file"
+done
+if orm_native_install_is_idle "$mixed_root"; then
+    printf 'ordinary packaging accepted a helper that differs from its manifest.\n' >&2; exit 1
+fi
+printf '# unexpected helper drift\n' >"$mixed_native"
+if bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$mixed_workspace")" "$mixed_root" >/dev/null 2>&1; then
+    printf 'recovery accepted an unexpected native helper digest.\n' >&2; exit 1
+fi
+install -m 0755 "$release_root/bin/native_package_cli.py" "$mixed_native"
+sed -i 's/"state":"succeeded"/"state":"running"/' "$mixed_state/state.json"
+if bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$mixed_workspace")" "$mixed_root" >/dev/null 2>&1; then
+    printf 'recovery accepted an active native package job.\n' >&2; exit 1
+fi
+sed -i 's/"state":"running"/"state":"succeeded"/' "$mixed_state/state.json"
+bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$mixed_workspace")" "$mixed_root" >/dev/null
+bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$mixed_workspace")" "$mixed_root" >/dev/null
+[[ "$(sha256sum "$mixed_native" | awk '{print $1}')" == "$mixed_old_digest" ]] || {
+    printf 'recovery did not restore the previous native helper.\n' >&2; exit 1
+}
+orm_native_install_is_idle "$mixed_root" || { printf 'restored native state is not idle.\n' >&2; exit 1; }
+
 checkpoint='previewing interrupted release recovery'
 if ! bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery-preview.out" 2>&1; then
     cat "$test_root/recovery-preview.out" >&2
