@@ -997,6 +997,8 @@ WHM::header('Open Redis Manager', 0, 0);
             <p role="alert">The updater retained recovery material. Review the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-recovery.md">recovery guide</a> before attempting another update.</p>
           <?php elseif (($updateJobStatus['state'] ?? null) === 'interrupted'): ?>
             <p role="alert">The worker stopped before recording a result. Inspect updater state and the audit journal before retrying.</p>
+          <?php elseif (($updateJobStatus['state'] ?? null) === 'succeeded'): ?>
+            <p role="note">The signed update does not register or verify account creation and removal hooks. If a hook is missing or its registration is unverified, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md">post-update hook registration steps</a> before relying on it.</p>
           <?php endif; ?>
         <?php else: ?>
           <p role="alert"><?= htmlspecialchars((string) ($updateJobStatus['message'] ?? 'The update job status is unavailable.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
@@ -1079,6 +1081,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <button type="submit">Check update status</button>
       </form>
       <p>The preview reads fixed root-owned paths: <code>/var/cpanel/orm/updates/staged/</code> and <code>/etc/orm/release-keys/</code>. Releases are not downloaded automatically. The worker records bounded status separately from its protected transaction and recovery journal.</p>
+      <p>Signed updates do not register or verify account creation and removal hooks. If a hook is missing or its registration is unverified, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md">post-update hook registration steps</a> before relying on it.</p>
     </section>
     <section aria-labelledby="orm-fleet-title">
       <h2 id="orm-fleet-title">Managed ORM instances</h2>

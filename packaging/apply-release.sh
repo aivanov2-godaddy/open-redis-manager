@@ -523,3 +523,4 @@ append_audit success || orm_die 'could not record the completed update in the pr
 transaction_succeeded=1
 printf 'Open Redis Manager files updated from %s to %s. Managed files, package version, WHM registration, broker service state, and active broker socket readiness were verified. Redis/Valkey instance data and backend selection were not changed.\n' \
     "$installed_version" "$candidate_version"
+printf 'Account creation and removal hook registration was not checked or changed. If a hook is missing or its registration is unverified, follow the post-update hook registration steps in docs/guides/update-lifecycle.md before relying on it.\n'
