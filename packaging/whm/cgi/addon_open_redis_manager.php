@@ -979,6 +979,7 @@ WHM::header('Open Redis Manager', 0, 0);
     <section aria-labelledby="orm-update-preview-title">
       <h2 id="orm-update-preview-title">Signed update preview</h2>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
+      <p role="note">Signed updates do not verify or register the cPanel account-create and account-removal hooks. After updating, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md#reviewed-no-migration-release-contract">hook registration instructions</a> to verify and register them if needed. If registration fails, inspect the registry before retrying; one hook may already be registered.</p>
       <?php if ($updateAuditWarning): ?>
         <p role="alert">The updater action completed with the result shown above, but ORM could not confirm that its audit event was recorded. Check the host audit journal before proceeding.</p>
       <?php endif; ?>
