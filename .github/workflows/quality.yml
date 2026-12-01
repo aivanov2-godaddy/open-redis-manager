@@ -50,6 +50,7 @@ jobs:
           php tests/cpanel-podman-lifecycle.php
           php tests/cpanel-podman-metrics.php
           php tests/fleet-ui.php
+          php tests/fleet-page-render.php
           php tests/provider-policy-store.php
           php tests/provider-policy-ui.php
           php tests/release-apply-job.php
@@ -171,6 +172,8 @@ jobs:
         run: php tests/cpanel-podman-lifecycle.php
       - name: Check WHM fleet summary and batch UI guards
         run: php tests/fleet-ui.php
+      - name: Render WHM fleet search navigation
+        run: php tests/fleet-page-render.php
       - name: Check WHM report-only security findings and throttling
         run: php tests/whm-security-report.php
       - name: Check WHM security report threshold policy
