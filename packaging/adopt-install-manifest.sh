@@ -9,6 +9,7 @@ fi
 [[ $# -eq 0 ]] || orm_die 'unexpected arguments.'
 orm_require_root_and_platform
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_no_retained_update_transaction || orm_die 'a retained or unverifiable signed update transaction requires recovery review before packaging operations.'
 
 orm_registration_state || orm_die 'WHM registration is missing or could not be verified.'
 orm_appconfig_matches_package "$ORM_APPCONFIG" \

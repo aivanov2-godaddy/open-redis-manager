@@ -360,6 +360,36 @@ orm_acquire_lifecycle_lock() {
     exit "$status"
 }
 
+# The signed updater retains transaction.* before it mutates managed files.
+# Called under the lifecycle lock by other packaging operations; recovery must
+# remain able to inspect and explicitly handle the retained transaction.
+orm_no_retained_update_transaction() {
+    local test_root="${1:-}"
+    "$ORM_PERL" -MFcntl=:mode -e '
+        use strict; use warnings;
+        my $root=shift // q{};
+        if ($root ne q{}) {
+            exit 1 if $root !~ m{\A/} || $root =~ m{//|(?:\A|/)\.\.?(/|\z)};
+            my @r=lstat($root);
+            exit 1 if !@r || !S_ISDIR($r[2]) || $r[4]!=0 || ($r[2]&07777)!=0700;
+            $root =~ s{/\z}{};
+        }
+        my $dir="$root/var/cpanel/orm/updates"; my $current=q{}; my $parent_mode=0755;
+        for my $part (split m{/},$dir) {
+            next if $part eq q{}; $current.="/$part";
+            my @s=lstat($current);
+            if (!@s && $!{ENOENT}) { exit(($parent_mode&0022) ? 1 : 0) }
+            exit 1 if !@s || !S_ISDIR($s[2]) || $s[4]!=0
+                || (($s[2]&0022) && !($s[2]&01000));
+            $parent_mode=$s[2];
+        }
+        exit 1 if ($parent_mode&07777)!=0700;
+        opendir(my $dh,$dir) or exit 1;
+        my @entries=readdir($dh); closedir($dh) or exit 1;
+        exit((grep { /\Atransaction\./ } @entries) ? 1 : 0);
+    ' "$test_root"
+}
+
 orm_safe_target_parent_chain() {
     local target="${1:-}" parent rest component
     local -a components=()
