@@ -459,11 +459,13 @@ orm_appconfig_matches_package() {
 
 orm_validate_legacy_identity_v1() {
     local manifest="$ORM_PACKAGE_ROOT/legacy/identity-v1/install.manifest"
-    local key target mode expected_mode expected_digest actual_digest file_owner
+    local key target mode expected_mode expected_digest actual_digest file_owner manifest_header
     local -A recorded=() expected=()
     [[ -f "$manifest" && ! -L "$manifest" ]] \
         || { printf 'ORM upgrader: legacy baseline manifest is missing or unsafe.\n' >&2; return 1; }
-    [[ "$(head -n 1 -- "$manifest")" == orm-identity-install-v1 ]] \
+    manifest_header="$(head -n 1 -- "$manifest" | tr -d '\r')" \
+        || { printf 'ORM upgrader: could not read the legacy baseline manifest header.\n' >&2; return 1; }
+    [[ "$manifest_header" == orm-identity-install-v1 ]] \
         || { printf 'ORM upgrader: legacy baseline manifest version is unsupported.\n' >&2; return 1; }
     while IFS='|' read -r key mode expected_digest; do
         [[ "$key" =~ ^[a-z_]+$ && "$mode" =~ ^[0-7]{3,4}$ && "$expected_digest" =~ ^[a-f0-9]{64}$ ]] \
@@ -471,7 +473,7 @@ orm_validate_legacy_identity_v1() {
         [[ -z "${recorded[$key]+present}" ]] \
             || { printf 'ORM upgrader: legacy baseline manifest repeats a file key.\n' >&2; return 1; }
         recorded[$key]="$mode|$expected_digest"
-    done < <(tail -n +2 -- "$manifest")
+    done < <(tail -n +2 -- "$manifest" | sed 's/\r$//')
     while IFS='|' read -r key target mode; do
         expected[$key]=1
         orm_safe_target_parent_chain "$target" \
