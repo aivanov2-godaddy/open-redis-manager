@@ -24,7 +24,8 @@ The public gallery has three cPanel and nine WHM screenshots. Its cards open an 
 | [ORM fleet inventory](../../screenshots/whm-fleet.png) | Synthetic root-only account table with service controls and per-account snapshot/restore UI. |
 | [WHM account action preview](../../screenshots/previews/whm-fleet.html) | Synthetic account table with service controls, snapshot states, restore confirmation and per-account result messaging. |
 | [ORM stale metrics preview](../../screenshots/cpanel-monitoring-stale.png) | Synthetic stopped-service view with last-known values, a neutral stopped state, stale marker and sample-age guidance; [HTML source](../../screenshots/previews/cpanel-monitoring-stale.html). |
-| [cPanel connection helpers](../../screenshots/cpanel-connection-details.png) | Synthetic account page with seven socket-based client and application settings, per-example copy controls, and security/runtime notes. |
+| [cPanel connection helpers](../../screenshots/cpanel-connection-details.png) | Synthetic account page with socket-based client and application settings, per-example copy controls, and security/runtime notes. |
+| [Symfony cache helper](../../screenshots/cpanel-symfony-cache.png) | Synthetic expanded view of the named pool example and separate AUTH guidance; the sample does not connect to a live account. |
 | [ORM health guidance](../../screenshots/cpanel-health-guidance.png) | Synthetic account-scoped 25/100 advisory score with 4/4 evidence coverage and actionable memory/client/hit-ratio findings; unknown checks are not passes. |
 | [ORM diagnostics preview](../../screenshots/orm-diagnostics.png) | Synthetic cPanel support panel with a credential-redacted JSON preview and explicit download action. |
 | [WHM audit log](../../screenshots/whm-audit-log.png) | Root-only UTC filters, cPanel lifecycle/configuration events, source coverage, normalized records, and JSON export using synthetic sample data. |

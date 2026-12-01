@@ -662,6 +662,14 @@ try {
                         <pre><code><?= htmlspecialchars($podmanDetails['laravel_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                       </details>
                       <details>
+                        <summary>Symfony application cache</summary>
+                        <pre><code><?= htmlspecialchars($podmanDetails['symfony_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                        <p>Save this factory as <code>src/Cache/OrmRedisFactory.php</code> in your Symfony application:</p>
+                        <pre><code><?= htmlspecialchars($podmanDetails['symfony_factory'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                        <p class="orm-note">This creates a named cache pool and requires PHP 8.2 or newer and PhpRedis in the site's PHP runtime. If the container requires AUTH, configure the password separately as described in the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/symfony.md">Symfony guide</a>.</p>
+                        <p class="orm-note">Connection status is not verified.</p>
+                      </details>
+                      <details>
                         <summary>WordPress / WooCommerce</summary>
                         <pre><code><?= htmlspecialchars($podmanDetails['wordpress_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                       </details>
@@ -905,6 +913,15 @@ try {
                     <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Laravel environment settings" data-copy-target="orm-example-laravel" data-copy-label="Laravel">Copy settings</button></div>
                     <pre><code id="orm-example-laravel"><?= htmlspecialchars($connectionDetails['laravel_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                     <p class="orm-note">Configure cache, session, queue, and rate-limit features independently in your app; these environment values only identify the connection.</p>
+                  </details>
+                  <details>
+                    <summary>Symfony application cache</summary>
+                    <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Symfony cache settings" data-copy-target="orm-example-symfony" data-copy-label="Symfony cache">Copy settings</button></div>
+                    <pre><code id="orm-example-symfony"><?= htmlspecialchars($connectionDetails['symfony_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                    <p>Save this factory as <code>src/Cache/OrmRedisFactory.php</code> in your Symfony application:</p>
+                    <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy Symfony Redis factory" data-copy-target="orm-example-symfony-factory" data-copy-label="Symfony Redis factory">Copy factory</button></div>
+                    <pre><code id="orm-example-symfony-factory"><?= htmlspecialchars($connectionDetails['symfony_factory'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                    <p class="orm-note">This creates a named cache pool and requires PHP 8.2 or newer and PhpRedis in the site's PHP runtime. Set any AUTH password separately in your protected environment. See the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/applications/symfony.md">Symfony guide</a>. Connection status is not verified.</p>
                   </details>
                   <details>
                     <summary>Magento / Adobe Commerce</summary>

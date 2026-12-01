@@ -52,6 +52,10 @@ $assert(str_contains($details['laravel_example'], 'REDIS_HOST=/var/lib/orm-insta
     && str_contains($details['laravel_example'], 'REDIS_PORT=0')
     && !str_contains($details['laravel_example'], 'REDIS_PASSWORD'),
     'Laravel helper uses the socket host and port zero without a password');
+$assert(str_contains($details['symfony_example'], 'ORM_REDIS_SOCKET_BASE64=' . base64_encode('/var/lib/orm-instances/demo/redis.sock'))
+    && str_contains($details['symfony_example'], 'provider: app.orm_redis_provider')
+    && !str_contains($details['symfony_example'], 'ORM_REDIS_PASSWORD'),
+    'Symfony helper builds a named socket pool without inventing a password');
 $assert(str_contains($details['magento_values'], 'server=/var/lib/orm-instances/demo/redis.sock')
     && str_contains($details['magento_values'], 'port=0')
     && str_contains($details['magento_values'], 'page_cache_database=1'),
@@ -71,6 +75,14 @@ $assert(str_contains($authDetails['wordpress_example'], 'WP_REDIS_PASSWORD')
     && str_contains($authDetails['laravel_example'], 'REDIS_PASSWORD=${ORM_REDIS_PASSWORD}')
     && str_contains($authDetails['magento_values'], 'password=<paste the rotated ORM password>'),
     'include password guidance for WordPress, LiteSpeed, Laravel, and Magento');
+$assert(str_contains($authDetails['symfony_example'], "- '%env(ORM_REDIS_PASSWORD)%'")
+    && str_contains($authDetails['symfony_example'], "factory: ['App\\Cache\\OrmRedisFactory', 'create']"),
+    'Symfony helper supplies AUTH separately from the socket');
+$assert(str_contains($authDetails['symfony_factory'], 'connect($socket, 0, 2.0, null, 0, 2.0) !== true')
+    && str_contains($authDetails['symfony_factory'], 'auth($password) !== true')
+    && str_contains($authDetails['symfony_factory'], '$redis->ping()')
+    && str_contains($authDetails['symfony_factory'], "throw new \\RuntimeException('Redis cache connection failed.')"),
+    'Symfony factory checks connection, authentication and ping with bounded connect/read timeouts');
 $assert(!str_contains(implode("\n", $authDetails), 'actual-secret-canary'),
     'never put a credential value into generated helper text');
 $podmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock');
@@ -81,6 +93,12 @@ $assert(is_array($podmanDetails)
 $valkeyPodmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-valkey72.demo.02/valkey.sock');
 $assert(is_array($valkeyPodmanDetails) && str_contains($valkeyPodmanDetails['laravel_example'], 'REDIS_PORT=0'),
     'build application helpers for the current account Valkey pod socket');
+$specialSocket = '/home/a space]#&?/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
+$specialDetails = ConnectionDetails::forSocket('demo', $specialSocket);
+$assert(is_array($specialDetails)
+    && str_contains($specialDetails['symfony_example'], 'ORM_REDIS_SOCKET_BASE64=' . base64_encode($specialSocket))
+    && !str_contains($specialDetails['symfony_example'], $specialSocket),
+    'Symfony helper safely represents reserved socket path characters');
 $assert(ConnectionDetails::forSocket('demo', '/home/other/ea-podman.d/ea-redis62.other.01/redis.sock') === null
     && ConnectionDetails::forSocket('demo', '/var/lib/orm-instances/other/redis.sock') === null
     && ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/../redis.sock') === null,
@@ -93,6 +111,8 @@ foreach ([
     'orm-example-wordpress' => 'Copy WordPress and WooCommerce example',
     'orm-example-litespeed' => 'Copy LiteSpeed Cache settings',
     'orm-example-laravel' => 'Copy Laravel environment settings',
+    'orm-example-symfony' => 'Copy Symfony cache settings',
+    'orm-example-symfony-factory' => 'Copy Symfony Redis factory',
     'orm-example-magento' => 'Copy Magento connection values',
     'orm-example-node' => 'Copy Node.js with node-redis example',
     'orm-example-python' => 'Copy Python with redis-py example',
