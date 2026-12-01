@@ -45,13 +45,14 @@ final class ApplicationDiscovery
     ];
 
     /**
-     * Query only the authenticated account's cPanel APIs and return fixed app
-     * names. A mismatched execution user, failed API call, or malformed response
-     * fails closed without exposing cPanel errors or filesystem paths.
+     * Query the authenticated account's cPanel domain API and return fixed app
+     * names. Resolve its home from the executing account's passwd record. A
+     * mismatched execution user, failed API call, or malformed response fails
+     * closed without exposing cPanel errors or filesystem paths.
      *
      * @return array{available:bool,applications:list<string>,roots_inspected:int,truncated:bool}
      */
-    public static function fromLiveApi(object $liveApi, string $username): array
+    public static function fromLiveApi(object $liveApi, string $username, ?callable $identityResolver = null): array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
             || !is_callable([$liveApi, 'uapi'])
@@ -60,22 +61,29 @@ final class ApplicationDiscovery
             return self::unavailable();
         }
 
-        $executionAccount = @posix_getpwuid(posix_geteuid());
-        if (!is_array($executionAccount) || ($executionAccount['name'] ?? null) !== $username) {
+        $uid = posix_geteuid();
+        try {
+            $executionAccount = ($identityResolver ?? static fn (int $id): array|false => @posix_getpwuid($id))($uid);
+        } catch (\Throwable) {
+            return self::unavailable();
+        }
+        if (!is_array($executionAccount) || ($executionAccount['uid'] ?? null) !== $uid
+            || ($executionAccount['name'] ?? null) !== $username
+            || !is_string($executionAccount['dir'] ?? null)
+            || !str_starts_with($executionAccount['dir'], '/') || rtrim($executionAccount['dir'], '/') === ''
+            || strlen($executionAccount['dir']) > 4096
+            || preg_match('/[\x00-\x1f\x7f]/', $executionAccount['dir']) === 1) {
             return self::unavailable();
         }
 
         try {
-            $homeResponse = $liveApi->uapi('Variables', 'get_user_information', ['name' => 'homedir']);
             $domainsResponse = $liveApi->uapi('DomainInfo', 'domains_data', ['format' => 'hash']);
         } catch (\Throwable) {
             return self::unavailable();
         }
 
-        $homeData = self::successfulData($homeResponse);
         $domainsData = self::successfulData($domainsResponse);
-        $home = is_array($homeData) ? ($homeData['homedir'] ?? null) : null;
-        if (!is_string($home) || !is_array($domainsData)) {
+        if (!is_array($domainsData)) {
             return self::unavailable();
         }
 
@@ -83,7 +91,7 @@ final class ApplicationDiscovery
         $visited = 0;
         $truncated = false;
         self::collectDocumentRoots($domainsData, $roots, $visited, 0, $truncated);
-        $result = self::scan($home, $roots);
+        $result = self::scan($executionAccount['dir'], $roots);
         $result['truncated'] = $result['truncated'] || $truncated;
         return $result;
     }
@@ -97,6 +105,10 @@ final class ApplicationDiscovery
      */
     public static function scan(string $home, array $documentRoots): array
     {
+        if (strlen($home) > 4096 || preg_match('/[\x00-\x1f\x7f]/', $home) === 1
+            || !self::isAbsolutePath(self::normalizeSeparators($home))) {
+            return self::unavailable();
+        }
         $canonicalHome = realpath($home);
         if (!is_string($canonicalHome) || !is_dir($canonicalHome)) {
             return self::unavailable();
@@ -311,7 +323,7 @@ final class ApplicationDiscovery
     private static function isAbsolutePath(string $path): bool
     {
         return str_starts_with($path, '/')
-            || preg_match('/\A[A-Za-z]:\//', $path) === 1;
+            || (DIRECTORY_SEPARATOR === '\\' && preg_match('/\A[A-Za-z]:\//', $path) === 1);
     }
 
     private static function startsWithPath(string $path, string $prefix): bool
