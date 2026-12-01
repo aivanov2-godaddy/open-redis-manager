@@ -413,6 +413,7 @@ try {
     $valkeyFindingsRendered = !$requireValkeyEvidence || (
         str_contains($reportBody, '<strong>Managed Backend Coverage</strong>')
         && str_contains($reportBody, '1 managed instance.')
+        && str_contains($reportBody, '0 Redis and 1 Valkey')
         && str_contains($reportBody, '<strong>Valkey Operation Rate</strong>')
         && str_contains($reportBody, '1 backend instance.')
         && str_contains($reportBody, '<strong>Valkey Eviction Rate</strong>')

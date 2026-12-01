@@ -280,6 +280,7 @@ $assert(($byCategory['redis_operation_rate']['count'] ?? null) === 3
     && str_contains($byCategory['redis_operation_rate']['evidence'], 'maximum observed Redis average was 120')
     && str_contains($byCategory['valkey_operation_rate']['evidence'], 'maximum observed Valkey average was 60')
     && ($byCategory['managed_backend_coverage']['severity'] ?? null) === 'info'
+    && str_contains($byCategory['managed_backend_coverage']['evidence'], '3 Redis and 2 Valkey')
     && !str_contains(json_encode([$byCategory['redis_operation_rate'], $byCategory['valkey_operation_rate']], JSON_THROW_ON_ERROR), 'testacct'),
     'report validated Redis and Valkey counter aggregates separately without account identifiers');
 $assert(($byCategory['auth_management_events']['count'] ?? null) === 4
