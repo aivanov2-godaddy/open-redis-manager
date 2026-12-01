@@ -429,10 +429,11 @@ orm_no_retained_update_transaction() {
 # native package worker serializes preparation and execution with that lock;
 # this check is inert until its fixed state directory exists.
 orm_native_install_is_idle() {
-    local test_root="${1:-}"
+    local test_root="${1:-}" mode="${2:-normal}"
+    [[ "$mode" == normal || "$mode" == recovery ]] || return 1
     "$ORM_PERL" -MFcntl=:DEFAULT,:flock,:mode -MDigest::SHA -e '
         use strict; use warnings;
-        my $root=shift // q{};
+        my $root=shift // q{}; my $gate_mode=shift // q{};
         if ($root ne q{}) {
             exit 1 if $root !~ m{\A/} || $root =~ m{//|(?:\A|/)\.\.?(/|\z)};
             my @r=lstat($root); exit 1 if !@r || !S_ISDIR($r[2]) || $r[4]!=0 || ($r[2]&0777)!=0700;
@@ -494,7 +495,9 @@ orm_native_install_is_idle() {
                 || ($f[2]&07777)!=$mode || $f[7]>1048576 || $f[0]!=$fn[0] || $f[1]!=$fn[1];
             my $digest=Digest::SHA->new(256)->addfile($file_handle)->hexdigest;
             close($file_handle) or exit 1;
-            exit 1 if $digest ne $entry->[1];
+            # Recovery independently validates every target against the old
+            # manifest and its journal-derived candidate before changing files.
+            exit 1 if $gate_mode ne q{recovery} && $digest ne $entry->[1];
         }
         opendir(my $dh,$dir) or exit 1;
         my @names=grep { $_ ne q{.} && $_ ne q{..} } readdir($dh); closedir($dh) or exit 1;
@@ -525,7 +528,7 @@ orm_native_install_is_idle() {
         # The producer writes sorted, compact JSON and one final newline.
         exit 1 if $json !~ /\A\{"id":"[0-9a-f]{32}","manifest_sha256":"[0-9a-f]{64}","schema":1,"state":"succeeded"\}\n\z/;
         exit 0;
-    ' "$test_root"
+    ' "$test_root" "$mode"
 }
 
 orm_safe_target_parent_chain() {
