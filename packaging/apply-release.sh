@@ -396,6 +396,9 @@ if [[ -z "$test_target_root" ]]; then
     if (( broker_related_change )) && [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
         orm_die 'this transaction slice refuses broker or systemd updates while the broker is active; use the maintenance procedure.'
     fi
+    if (( broker_related_change )); then
+        orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units are active or unavailable; no package files were changed.'
+    fi
 fi
 
 cp -a -- "$install_manifest" "$manifest_backup"
@@ -409,6 +412,10 @@ while IFS='|' read -r key action source target mode digest previous; do
     fi
 done <"$actions_file"
 
+if [[ -z "$test_target_root" ]] && (( broker_related_change )); then
+    orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
+    orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
+fi
 write_journal applying || orm_die 'could not record the durable update recovery journal.'
 mutated=1
 while IFS='|' read -r key action source target mode digest previous; do

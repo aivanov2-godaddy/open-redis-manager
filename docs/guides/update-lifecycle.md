@@ -41,6 +41,10 @@ The command line above is an example format, not a supported-host claim. Review 
 
 For broker changes, the [maintenance design](../validation/broker-maintenance-design.md) records the current drain, runtime-state and interruption-recovery gaps. It is not an implemented maintenance procedure or a claim of live validation.
 
+For a signed update that replaces broker or ORM systemd files, the WHM queue preflight and the updater also inspect systemd for pending ORM jobs and all loaded ORM service and timer states. A pending job, any unit state other than `active`, `inactive` or `failed`, an unrecognized load state, or a failed, malformed or oversized query blocks the update. The updater repeats these checks immediately before file mutation. An idle observation is a point-in-time check: it does not prevent a new job, coordinate cPanel hooks or WHM operations, prove the broker drained, or provide interrupted-maintenance recovery. Keep the required quiet maintenance window and follow the design's remaining gates.
+
+These checks execute only in versions of the updater that include them. An update from an older installed version runs that older updater through WHM and is not retroactively protected. A reviewed candidate-source CLI bootstrap may contain the new checks, but it does not remove the remaining maintenance and recovery gates. Verify the executing source and its checks for the specific transition; an upgraded candidate preview alone is not evidence that the old updater performs them.
+
 cPanel documents `install_plugin` as the supported way to register a plugin and `uninstall_plugin` as the supported way to remove that registration; the ORM bridge uses both for a reversible replacement ([cPanel plugin installation guide](https://api.docs.cpanel.net/guides/guide-to-cpanel-plugins), [`install_plugin` reference](https://docs.cpanel.net/whm/scripts/the-install_plugin-script/), [cPanel plugin uninstall guide](https://api.docs.cpanel.net/guides/guide-to-cpanel-plugins/guide-to-cpanel-plugins-uninstall-plugins)).
 
 ## Reviewed no-migration release contract

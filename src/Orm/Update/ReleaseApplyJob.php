@@ -17,6 +17,7 @@ final class ReleaseApplyJob
     private const WORKER = '/usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl';
     private const MAX_RECORD_BYTES = 8192;
     private const MAX_OUTPUT_BYTES = 4096;
+    private const MAX_SYSTEMD_OUTPUT_BYTES = 65536;
     private const MAX_JOB_RECORDS = 100;
 
     /** @param array<string,mixed> $preview */
@@ -66,11 +67,22 @@ final class ReleaseApplyJob
 
         $state = self::brokerServiceState($runner);
         if ($state === 'inactive') {
+            $systemdState = self::maintenanceSystemdState($runner);
+            if ($systemdState !== 'idle') {
+                return [
+                    'required' => true,
+                    'ready' => false,
+                    'state' => $systemdState,
+                    'message' => $systemdState === 'busy'
+                        ? 'ORM systemd jobs or transitional units are still present. Wait for them to settle and run a fresh preview.'
+                        : 'ORM could not verify systemd jobs and transitional units. The update was not queued.',
+                ];
+            }
             return [
                 'required' => true,
                 'ready' => true,
                 'state' => $state,
-                'message' => 'The broker is inactive. The update worker will verify service state again before applying.',
+                'message' => 'The broker is inactive and no ORM systemd jobs or transitions were observed. The update worker will check again before applying.',
             ];
         }
         if ($state === 'active') {
@@ -682,8 +694,52 @@ final class ReleaseApplyJob
         return 'unavailable';
     }
 
+    private static function maintenanceSystemdState(?callable $runner): string
+    {
+        $environment = ['HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C', 'SYSTEMD_COLORS' => '0',
+            'PATH' => '/usr/sbin:/usr/bin:/sbin:/bin'];
+        $commands = [
+            ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', '--plain'],
+            ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl', 'list-units', '--all',
+                '--type=service,timer', '--no-legend', '--no-pager', '--plain', 'orm-*'],
+        ];
+        foreach ($commands as $index => $argv) {
+            $result = $runner === null ? self::execute($argv, $environment, self::MAX_SYSTEMD_OUTPUT_BYTES) : $runner($argv, $environment);
+            if (!is_array($result) || ($result['exit_code'] ?? null) !== 0 || !is_string($result['stdout'] ?? null)
+                || strlen($result['stdout']) > self::MAX_SYSTEMD_OUTPUT_BYTES) {
+                return 'unavailable';
+            }
+            $busy = false;
+            foreach (explode("\n", $result['stdout']) as $line) {
+                if (preg_match('/\A[ \t]*\z/D', $line) === 1) {
+                    continue;
+                }
+                if ($index === 0) {
+                    if (preg_match('/\A[ \t]*[0-9]+[ \t]+([!-~]+)[ \t]+[A-Za-z0-9_-]+[ \t]+(?:running|waiting)[ \t]*\z/D', $line, $match) !== 1) {
+                        return 'unavailable';
+                    }
+                    $busy = $busy || str_starts_with($match[1], 'orm-');
+                } else {
+                    if (preg_match('/\A[ \t]*orm-[!-~]+[ \t]+([A-Za-z0-9_-]+)[ \t]+([A-Za-z0-9_-]+)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/D', $line, $match) !== 1
+                        || $match[1] !== 'loaded') {
+                        return 'unavailable';
+                    }
+                    if (!in_array($match[2], ['active', 'inactive', 'failed', 'activating', 'deactivating',
+                        'reloading', 'maintenance', 'refreshing'], true)) {
+                        return 'unavailable';
+                    }
+                    $busy = $busy || !in_array($match[2], ['active', 'inactive', 'failed'], true);
+                }
+            }
+            if ($busy) {
+                return 'busy';
+            }
+        }
+        return 'idle';
+    }
+
     /** @param list<string> $argv @param array<string,string> $environment @return array{exit_code:int,stdout:string} */
-    private static function execute(array $argv, array $environment): array
+    private static function execute(array $argv, array $environment, int $maxOutputBytes = self::MAX_OUTPUT_BYTES): array
     {
         $process = @proc_open($argv, [
             0 => ['file', '/dev/null', 'r'],
@@ -693,7 +749,7 @@ final class ReleaseApplyJob
         if (!is_resource($process)) {
             return ['exit_code' => 1, 'stdout' => ''];
         }
-        $stdout = stream_get_contents($pipes[1], self::MAX_OUTPUT_BYTES + 1);
+        $stdout = stream_get_contents($pipes[1], $maxOutputBytes + 1);
         fclose($pipes[1]);
         $status = proc_close($process);
         return ['exit_code' => is_int($status) ? $status : 1, 'stdout' => is_string($stdout) ? $stdout : ''];

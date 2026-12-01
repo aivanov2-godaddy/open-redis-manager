@@ -99,9 +99,42 @@ $activePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
 $assert($activePreflight['required'] && !$activePreflight['ready'] && $activePreflight['state'] === 'active',
     'an active broker blocks a maintenance-required preview');
 $inactivePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
-    static fn (array $argv, array $environment): array => ['exit_code' => 3, 'stdout' => "inactive\n"]);
+    static fn (array $argv, array $environment): array => in_array('is-active', $argv, true)
+        ? ['exit_code' => 3, 'stdout' => "inactive\n"] : ['exit_code' => 0, 'stdout' => '']);
 $assert($inactivePreflight['required'] && $inactivePreflight['ready'] && $inactivePreflight['state'] === 'inactive',
-    'an inactive broker passes the maintenance preflight');
+    'an inactive broker with no observed ORM jobs or transitions passes the maintenance preflight');
+foreach ([
+    ["17 orm-instance@test.service start running\n", '', 'busy'],
+    ["17 orm-metrics-collect@test.timer stop waiting\n", '', 'busy'],
+    ["17 other.service start running\n", '', 'inactive'],
+    ['', "orm-instance@test.service loaded activating start ORM instance\n", 'busy'],
+    ['', "orm-broker.service loaded deactivating stop ORM broker\n", 'busy'],
+    ['', "orm-cache.service loaded maintenance maintenance ORM cache\n", 'busy'],
+    ['', "orm-cache.service loaded refreshing refresh ORM cache\n", 'busy'],
+    ['', "orm-cache.service loaded future_state waiting ORM cache\n", 'unavailable'],
+    ['', "orm-instance@test.service loaded active running ORM instance\norm-broker.service loaded inactive dead ORM broker\norm-metrics@test.service loaded failed failed ORM metrics\n", 'inactive'],
+    ['', "orm-cache.service not-found inactive dead ORM cache\n", 'unavailable'],
+    ["invalid systemctl output\n", '', 'unavailable'],
+    ["\0", '', 'unavailable'],
+    ["17 orm-instance@test.service start unknown\n", '', 'unavailable'],
+    ['', "unrecognized unit output\n", 'unavailable'],
+    [str_repeat('x', 65537), '', 'unavailable'],
+] as [$jobs, $units, $expected]) {
+    $result = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+        static function (array $argv, array $environment) use ($jobs, $units): array {
+            if (in_array('is-active', $argv, true)) {
+                return ['exit_code' => 3, 'stdout' => "inactive\n"];
+            }
+            return ['exit_code' => 0, 'stdout' => in_array('list-jobs', $argv, true) ? $jobs : $units];
+        });
+    $assert($result['state'] === $expected && $result['ready'] === ($expected === 'inactive'),
+        "maintenance preflight handles systemd output as {$expected}");
+}
+$unavailableJobs = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+    static fn (array $argv, array $environment): array => in_array('is-active', $argv, true)
+        ? ['exit_code' => 3, 'stdout' => "inactive\n"] : ['exit_code' => 1, 'stdout' => '']);
+$assert(!$unavailableJobs['ready'] && $unavailableJobs['state'] === 'unavailable',
+    'a systemd job query failure does not establish an idle system');
 $unknownPreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
     static fn (array $argv, array $environment): array => ['exit_code' => 4, 'stdout' => "unknown\n"]);
 $assert($unknownPreflight['required'] && !$unknownPreflight['ready'] && $unknownPreflight['state'] === 'unavailable',
