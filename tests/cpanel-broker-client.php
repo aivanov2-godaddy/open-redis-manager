@@ -21,6 +21,23 @@ $client = new BrokerClient(static function (string $request) use (&$requests): s
 $status = $client->request('instance.status');
 $assert($status === ['success' => true, 'state' => 'running', 'version' => 1], 'Parse a valid instance status response.');
 $assert($requests[0] === "{\"operation\":\"instance.status\",\"version\":1}\n", 'Send a canonical operation with no account-supplied identity.');
+$restartRequests = [];
+$restartClient = new BrokerClient(static function (string $request) use (&$restartRequests): string {
+    $restartRequests[] = $request;
+    return "{\"success\":true,\"state\":\"stopping\",\"version\":1}\n";
+});
+$assert(($restartClient->request('instance.restart')['state'] ?? null) === 'stopping'
+    && $restartRequests === ["{\"operation\":\"instance.restart\",\"version\":1}\n"],
+    'Request an account-scoped restart without a caller-selected identity and accept a pending state.');
+$oldRestartClient = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n"
+);
+$assert(($oldRestartClient->request('instance.restart')['error'] ?? null) === 'invalid_request',
+    'An older broker rejection remains an explicit failure without a stop/start fallback.');
+$badRestartClient = new BrokerClient(static fn (string $request): string =>
+    "{\"success\":true,\"state\":\"stopped\",\"version\":1}\n"
+);
+$assert($badRestartClient->request('instance.restart') === null, 'Reject an impossible successful restart state.');
 $authStatusRequests = [];
 $authStatusClient = new BrokerClient(static function (string $request) use (&$authStatusRequests): string {
     $authStatusRequests[] = $request;

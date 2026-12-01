@@ -127,6 +127,7 @@ sub dispatch {
     return $self->provision($account, defined($preset) ? $preset : 'generic') if $operation eq 'instance.provision';
     return $self->start($account) if $operation eq 'instance.start';
     return $self->stop($account) if $operation eq 'instance.stop';
+    return $self->restart($account) if $operation eq 'instance.restart';
     return _failure('invalid_request');
 }
 
@@ -629,7 +630,7 @@ sub _auth_audit {
 sub audit_account_operation {
     my ($self, $actor_uid, $account, $operation, $response) = @_;
     my %actions = map { $_ => 1 } qw(
-        instance.provision instance.configure instance.start instance.stop backup.create
+        instance.provision instance.configure instance.start instance.stop instance.restart backup.create
     );
     return 0 if ref($account) ne 'HASH' || !_valid_account($account)
         || !defined($actor_uid) || ref($actor_uid) || $actor_uid !~ /\A[0-9]{1,10}\z/
