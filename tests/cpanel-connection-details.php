@@ -103,6 +103,14 @@ $assert(ConnectionDetails::forSocket('demo', '/home/other/ea-podman.d/ea-redis62
     && ConnectionDetails::forSocket('demo', '/var/lib/orm-instances/other/redis.sock') === null
     && ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/../redis.sock') === null,
     'reject pod sockets outside the current cPanel account and unsafe paths');
+$podSuffix = '/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
+foreach (['/home/..' . $podSuffix, '/home/.' . $podSuffix, "/home/a\tb" . $podSuffix,
+    '/home/' . str_repeat('a', 4096) . $podSuffix] as $unsafePath) {
+    $assert(ConnectionDetails::forSocket('demo', $unsafePath) === null,
+        'reject unsafe prefix components and oversized pod socket paths');
+}
+$assert(ConnectionDetails::forSocket('demo', '/mnt/disk..v1' . $podSuffix) !== null,
+    'retain legitimate mount names containing dots');
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
 $assert(is_string($page), 'read the installed cPanel page template');
