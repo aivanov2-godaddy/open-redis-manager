@@ -67,7 +67,7 @@ $updaterLine = static function (int $timestamp, string $outcome, ?string $transa
     return json_encode($row, JSON_THROW_ON_ERROR);
 };
 $updaterLines = [
-    $updaterLine($now - 500, 'success'),
+    $updaterLine($now - 500, 'success', 'transaction.private123'),
     $updaterLine($now - 501, 'rolled_back', 'transaction.a1b2c3d4'),
     $updaterLine($now - 502, 'rejected'),
     $updaterLine($now - 503, 'recovery_required'),
@@ -224,6 +224,7 @@ $assert($limited['partial'] && $limited['sources'][0]['reason'] === 'journal que
     && $limited['sources'][1]['truncated'], 'Report timeouts and bounded/truncated reads.');
 $json = WhmAuditLog::toJson($result);
 $assert(is_string($json) && str_contains($json, 'schema_version') && !str_contains($json, 'do-not-export')
+    && !str_contains($json, 'transaction.private123')
     && !str_contains($json, 'raw message') && !str_contains($json, 'other-service')
     && !str_contains($json, str_repeat('d', 64)) && !str_contains($json, 'transaction.a1b2c3d4')
     && !str_contains($json, '1.2.3'), 'Export normalized records without raw journal or private updater metadata.');

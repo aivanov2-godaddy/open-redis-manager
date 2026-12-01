@@ -88,6 +88,8 @@ stale_transaction="$(find "$state_root" -mindepth 1 -maxdepth 1 -name 'transacti
     || orm_die 'an unfinished updater transaction exists; inspect its recovery journal before retrying.'
 workspace="$(mktemp -d "$state_root/transaction.XXXXXXXX")" \
     || orm_die 'could not create a private update workspace.'
+transaction_id="${workspace##*/}"
+[[ "$transaction_id" =~ ^transaction\.[A-Za-z0-9]{1,64}$ ]] || orm_die 'generated update transaction ID is invalid.'
 chmod 0700 -- "$workspace"
 chown root:root -- "$workspace"
 staging="$workspace/stage"
@@ -119,13 +121,13 @@ append_audit() {
     audit_size="$(stat -c '%s' -- "$audit_file")" || { exec {audit_fd}>&-; return 1; }
     (( audit_size <= 1048000 )) || { exec {audit_fd}>&-; return 1; }
     record="$("$ORM_PERL" -MJSON::PP -e '
-        my ($timestamp, $from, $to, $digest, $outcome) = @ARGV;
+        my ($timestamp, $from, $to, $digest, $outcome, $transaction_id) = @ARGV;
         print JSON::PP->new->canonical->encode({
             actor => "root", artifactSha256 => $digest, event => "release.update",
             fromVersion => $from, outcome => $outcome, timestamp => $timestamp,
-            toVersion => $to,
+            toVersion => $to, transactionId => $transaction_id,
         }), "\n";
-    ' "$timestamp" "$installed_version" "$candidate_version" "$artifact_digest" "$outcome")" \
+    ' "$timestamp" "$installed_version" "$candidate_version" "$artifact_digest" "$outcome" "$transaction_id")" \
         || { exec {audit_fd}>&-; return 1; }
     printf '%s\n' "$record" >&"$audit_fd" || { exec {audit_fd}>&-; return 1; }
     flock -u "$audit_fd" || { exec {audit_fd}>&-; return 1; }
