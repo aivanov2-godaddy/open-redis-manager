@@ -87,12 +87,25 @@ function ormSendAutoProvision(string $frame, string $username): string
     if (($decoded['action'] ?? null) !== 'auto_provision' || ($decoded['username'] ?? null) !== $username) {
         return 'outcome_unconfirmed';
     }
-    $outcome = $decoded['outcome'] ?? null;
-    if ($decoded['success'] === true && !in_array($outcome, ['disabled', 'already_present', 'provisioned'], true)) {
+    $hasAudit = array_key_exists('audit_logged', $decoded);
+    if ($hasAudit && !is_bool($decoded['audit_logged'])) {
         return 'outcome_unconfirmed';
     }
-    if ($decoded['success'] === false && ((!is_string($decoded['error'] ?? null))
-        || ($outcome !== null && $outcome !== 'failed'))) {
+    $fields = array_values(array_filter($keys, static fn ($key): bool => $key !== 'audit_logged'));
+    $outcome = $decoded['outcome'] ?? null;
+    $normalFields = $decoded['success']
+        ? ['action', 'outcome', 'state', 'success', 'username', 'version']
+        : ['action', 'error', 'outcome', 'state', 'success', 'username', 'version'];
+    $failureFields = ['action', 'error', 'success', 'username', 'version'];
+    $normal = $fields === $normalFields
+        && in_array($decoded['state'], ['not_configured', 'stopped', 'starting', 'running', 'stopping', 'failed', 'unavailable'], true)
+        && ($decoded['success'] ? in_array($outcome, ['disabled', 'already_present', 'provisioned'], true) : $outcome === 'failed');
+    $earlyFailure = !$decoded['success'] && $fields === $failureFields;
+    $failureErrors = $earlyFailure ? ['account_unavailable', 'operation_failed']
+        : ['operation_failed', 'provider_policy_denied', 'provider_policy_unavailable', 'backend_policy_required',
+            'backend_unavailable', 'storage_unavailable', 'service_failed', 'instance_unavailable'];
+    if ((!$normal && !$earlyFailure) || (!$decoded['success']
+        && !in_array($decoded['error'] ?? null, $failureErrors, true))) {
         return 'outcome_unconfirmed';
     }
     return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';

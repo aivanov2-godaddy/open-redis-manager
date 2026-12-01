@@ -86,12 +86,24 @@ function ormSendRemovalRequest(string $frame, string $username): string
     if (($decoded['action'] ?? null) !== 'account.remove.cleanup' || ($decoded['username'] ?? null) !== $username) {
         return 'outcome_unconfirmed';
     }
-    $outcome = $decoded['outcome'] ?? null;
-    if ($decoded['success'] === true && !in_array($outcome, ['removed', 'not_managed', 'already_clean'], true)) {
+    $hasAudit = array_key_exists('audit_logged', $decoded);
+    if ($hasAudit && !is_bool($decoded['audit_logged'])) {
         return 'outcome_unconfirmed';
     }
-    if ($decoded['success'] === false && ((!is_string($decoded['error'] ?? null))
-        || ($outcome !== null && $outcome !== 'cleanup_pending'))) {
+    $fields = array_values(array_filter($keys, static fn ($key): bool => $key !== 'audit_logged'));
+    $outcome = $decoded['outcome'] ?? null;
+    $normalFields = $decoded['success']
+        ? ['action', 'outcome', 'success', 'username', 'version']
+        : ['action', 'error', 'outcome', 'success', 'username', 'version'];
+    $failureFields = ['action', 'error', 'success', 'username', 'version'];
+    $normal = $fields === $normalFields && in_array($outcome,
+        $decoded['success'] ? ['removed', 'not_managed', 'already_clean']
+            : ['removed', 'not_managed', 'already_clean', 'cleanup_pending'], true);
+    $earlyFailure = !$decoded['success'] && $fields === $failureFields;
+    $failureErrors = $earlyFailure ? ['operation_failed'] : ['account_still_present', 'identity_reused',
+        'service_unavailable', 'operation_in_progress', 'manifest_unavailable', 'storage_unavailable', 'cleanup_pending'];
+    if ((!$normal && !$earlyFailure) || (!$decoded['success']
+        && !in_array($decoded['error'] ?? null, $failureErrors, true))) {
         return 'outcome_unconfirmed';
     }
     return ($decoded['audit_logged'] ?? null) === true ? 'confirmed' : 'audit_unconfirmed';

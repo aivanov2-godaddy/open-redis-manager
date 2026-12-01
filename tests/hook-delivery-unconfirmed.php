@@ -38,7 +38,12 @@ try {
         $structured = ['version' => 1, 'username' => 'privateacct', 'action' => $action,
             'success' => true, 'outcome' => $successOutcome, 'audit_logged' => true];
         $failed = ['version' => 1, 'username' => 'privateacct', 'action' => $action,
-            'success' => false, 'outcome' => $failureOutcome, 'error' => 'service_unavailable', 'audit_logged' => true];
+            'success' => false, 'outcome' => $failureOutcome,
+            'error' => $kind === 'create' ? 'service_failed' : 'service_unavailable', 'audit_logged' => true];
+        if ($kind === 'create') {
+            $structured['state'] = 'running';
+            $failed['state'] = 'unavailable';
+        }
         $noOutcomeFailure = ['version' => 1, 'username' => 'privateacct', 'action' => $action,
             'success' => false, 'error' => 'operation_failed', 'audit_logged' => true];
         $cases = [
@@ -53,12 +58,28 @@ try {
             'success_audit_false' => [array_replace($structured, ['audit_logged' => false]), 'audit_unconfirmed', 'valid'],
             'failure_audit_false' => [array_replace($failed, ['audit_logged' => false]), 'audit_unconfirmed', 'valid'],
             'failure_audit_missing' => [array_diff_key($noOutcomeFailure, ['audit_logged' => true]), 'audit_unconfirmed', 'valid'],
+            'invalid_audit_type' => [array_replace($structured, ['audit_logged' => 'true']), 'outcome_unconfirmed', 'valid'],
+            'unknown_error' => [array_replace($failed, ['error' => 'unrecognized_error']), 'outcome_unconfirmed', 'valid'],
+            'early_failure_unknown_error' => [array_replace($noOutcomeFailure, ['error' => 'unrecognized_error']), 'outcome_unconfirmed', 'valid'],
+            'wrong_error_for_early_failure' => [array_replace($noOutcomeFailure,
+                ['error' => $kind === 'create' ? 'service_failed' : 'cleanup_pending']), 'outcome_unconfirmed', 'valid'],
+            'wrong_error_for_normal_failure' => [array_replace($failed,
+                ['error' => $kind === 'create' ? 'account_unavailable' : 'operation_failed']), 'outcome_unconfirmed', 'valid'],
+            'extra_field' => [array_replace($structured, ['extra' => 'ignored']), 'outcome_unconfirmed', 'valid'],
+            'numeric_extra_field' => [array_replace($structured, [1 => 'ignored']), 'outcome_unconfirmed', 'valid'],
             'rate_limited' => [['version' => 1, 'success' => false, 'error' => 'rate_limited'], 'broker_rejected', 'valid'],
             'denied' => [['version' => 1, 'success' => false, 'error' => 'not_authorized'], 'broker_rejected', 'valid'],
             'generic_failure' => [['version' => 1, 'success' => false, 'error' => 'operation_failed'], 'outcome_unconfirmed', 'valid'],
             'wrong_account' => [array_replace($structured, ['username' => 'wrongacct']), 'outcome_unconfirmed', 'valid'],
             'malformed_reply' => ['{bad', 'delivery_unconfirmed', 'valid'],
         ];
+        if ($kind === 'create') {
+            $cases['missing_state'] = [array_diff_key($structured, ['state' => true]), 'outcome_unconfirmed', 'valid'];
+            $cases['unknown_state'] = [array_replace($structured, ['state' => 'unexpected']), 'outcome_unconfirmed', 'valid'];
+            $cases['failure_missing_state'] = [array_diff_key($failed, ['state' => true]), 'outcome_unconfirmed', 'valid'];
+        } else {
+            $cases['unexpected_state'] = [array_replace($structured, ['state' => 'running']), 'outcome_unconfirmed', 'valid'];
+        }
         foreach ($cases as $scenario => [$reply, $expected, $mode]) {
             $listener = null;
             $socket = 'unix://' . str_replace('\\', '/', $temp) . '/no-listener-' . bin2hex(random_bytes(8));
