@@ -1,6 +1,6 @@
 # RC19 to RC20 test transition assessment
 
-This is a source review for a proposed disposable-host candidate. The baseline is the RC19 source commit `42752473f5b48341908352ed5223df08c8a13049`; the reviewed development diff ends at `8581760`. The release commit, signed artifact, live preview, apply, and post-update checks remain pending. This assessment does not establish production compatibility.
+This is a source review for a proposed disposable-host candidate. The baseline is the RC19 source commit `42752473f5b48341908352ed5223df08c8a13049`; the reviewed development diff ends at `8581760`. An earlier test-only RC20 artifact was signed, staged and previewed, but not applied. It predates later merged changes; a current candidate and its exact source require a fresh review and build. Apply and post-update checks remain pending. This assessment does not establish production compatibility.
 
 ## Persistent state review
 

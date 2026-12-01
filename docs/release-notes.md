@@ -21,7 +21,7 @@
 
 **Updated:** 2026-12-01
 
-**Upcoming test candidate:** `0.1.0-rc.20` is being prepared for a signed update on the owner-designated disposable cPanel host. This version has not yet been built, signed, applied, or validated. It is not a public release. The RC19 installed verifier does not recognize the two new account-removal hook paths; the transition requires the reviewed source CLI preview and a conflict-free transaction. Hook registration is a separate, verified installer step. Review the [transition assessment](validation/rc20-transition-assessment.md) before applying it.
+**Upcoming test candidate:** An earlier test-only `0.1.0-rc.20` bundle was built, signed, staged, and previewed on the disposable cPanel host, but was not applied. It predates subsequent merged changes and is not a release of current main. A new candidate must be built and reviewed from its exact source before any update. The RC19 installed verifier does not recognize the new account-removal hook paths; the transition requires a reviewed source CLI preview and a conflict-free transaction. Hook registration is a separate step. Review the [transition assessment](validation/rc20-transition-assessment.md) before applying it.
 
 **Previous candidate:** `0.1.0-rc.19` packages source commit `42752473f5b48341908352ed5223df08c8a13049` (merged through PR #339). Its signed update passed on one owner-designated disposable test system. It is not a public release; the broader host-support, authenticated workflow, and compatibility gates remain open. See the [sanitized RC19 validation record](validation/records/2026-11-30-rc19-source-matched-update-live.md).
 
