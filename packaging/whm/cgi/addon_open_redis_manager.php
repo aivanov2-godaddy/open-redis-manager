@@ -1231,7 +1231,7 @@ WHM::header('Open Redis Manager', 0, 0);
           <?php endif; ?>
         </section>
       <form method="get" class="orm-fleet-search">
-        <label for="orm-fleet-search">Search all managed accounts</label>
+        <label for="orm-fleet-search">Search ORM account directories</label>
         <input id="orm-fleet-search" name="fleet_query" type="search" maxlength="16" pattern="[A-Za-z0-9_-]*" value="<?= htmlspecialchars($fleetQuery, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" autocomplete="off">
         <label for="orm-fleet-state">Filter by state</label>
         <select id="orm-fleet-state" name="fleet_state">
@@ -1246,13 +1246,13 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php else: ?>
         <?php $fleetPageCount = count($fleetPage['entries']); $fleetScanned = $fleetSearchMode ? $fleetPage['scanned'] : $fleetPageCount; $fleetFirstAccount = $fleetScanned > 0 ? $fleetOffset + 1 : 0; $fleetLastAccount = $fleetOffset + $fleetScanned; ?>
         <?php if ($fleetSearchMode): ?>
-          <p><strong><?= (int) $fleetPage['total'] ?></strong> verified configured accounts match the name. Checked <?= $fleetScanned > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'none' ?> for this page; <?= $fleetPageCount ?> <?= $fleetState === 'all' ? 'shown' : 'match or have an unverifiable state' ?>. State matches across other pages are not counted.</p>
+          <p><strong><?= (int) $fleetPage['total'] ?></strong> ORM account directories with verified cPanel identities match the name. Checked <?= $fleetScanned > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'none' ?> for this page; <?= $fleetPageCount ?> <?= $fleetState === 'all' ? 'shown' : 'match or have an unverifiable state' ?>. State matches across other pages are not counted.</p>
           <?php if ($fleetPage['unverified'] > 0): ?><p role="status"><?= (int) $fleetPage['unverified'] ?> inventory entries could not be verified and were not searched. Review the fleet summary for coverage.</p><?php endif; ?>
           <?php if ($fleetState !== 'all'): ?><p>Unverifiable states remain visible so unknown accounts are not hidden by the state filter. If no rows appear, use Next page to continue checking.</p><?php endif; ?>
         <?php else: ?>
-          <p><strong><?= (int) $fleetPage['total'] ?></strong> verified configured ORM accounts in the full inventory. Showing <?= $fleetPageCount > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'no accounts' ?> of <?= (int) $fleetPage['total'] ?>.</p>
+          <p><strong><?= (int) $fleetPage['total'] ?></strong> ORM account directories have verified cPanel identities. Showing <?= $fleetPageCount > 0 ? $fleetFirstAccount . '–' . $fleetLastAccount : 'no directories' ?> of <?= (int) $fleetPage['total'] ?>. Other inventory entries may be unverified; use search or the fleet summary to see coverage.</p>
         <?php endif; ?>
-        <p>State counts for displayed rows only (<?= $fleetPageCount ?> accounts): running <?= $fleetPageStateCounts['running'] ?>, stopped <?= $fleetPageStateCounts['stopped'] ?>, starting <?= $fleetPageStateCounts['starting'] ?>, stopping <?= $fleetPageStateCounts['stopping'] ?>, failed <?= $fleetPageStateCounts['failed'] ?>, unverifiable <?= $fleetPageStateCounts['unhealthy'] ?>. “Unverifiable” means ORM could not confirm the manifest, ownership, or service state.</p>
+        <p>Directory identity does not establish a valid instance. Each displayed row is checked separately; its manifest, ownership, or service state may be unverifiable. State counts for displayed rows only (<?= $fleetPageCount ?> accounts): running <?= $fleetPageStateCounts['running'] ?>, stopped <?= $fleetPageStateCounts['stopped'] ?>, starting <?= $fleetPageStateCounts['starting'] ?>, stopping <?= $fleetPageStateCounts['stopping'] ?>, failed <?= $fleetPageStateCounts['failed'] ?>, unverifiable <?= $fleetPageStateCounts['unhealthy'] ?>.</p>
         <?php if ($fleetPage['total'] > 0): ?>
         <p>Each row shows snapshots retained for that account. Migration is available for running Redis instances only. Stop all application writers before using it; service connections will be interrupted while the snapshot is validated and the backend is switched.</p>
         <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes; older retained samples are stale. Missing or invalid samples are unknown and are never treated as zero.</p>
@@ -1460,7 +1460,7 @@ WHM::header('Open Redis Manager', 0, 0);
           })();
         </script>
         <?php else: ?>
-          <p>No ORM-managed instances have been initialized.</p>
+          <p>No ORM account directories with verified cPanel identities matched this view. Unverified inventory entries may exist.</p>
         <?php endif; ?>
       <?php endif; ?>
       <p>This root-only view lists verified account names, normalized states, and bounded snapshot metadata. Every service and backup action is validated against trusted cPanel identity by the broker; restores use a per-account safety snapshot and rollback path. Batch operations affect at most two running accounts on the visible page and report each outcome separately. Diagnostic and summary probes use fixed reads and validated counters only. Actions are audited and do not expose service paths, credentials, Redis keys, or values.</p>

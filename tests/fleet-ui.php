@@ -81,13 +81,20 @@ $assert(str_contains($whm, 'class="orm-security-report"')
     && str_contains($whm, '@media(max-width:760px)'),
     'render the WHM security report as a responsive, evidence-status UI');
 $fleetPageGuard = strpos($whm, '<?php if ($fleetPage === null): ?>');
-$assert(str_contains($whm, 'Search all managed accounts')
+$assert(str_contains($whm, 'Search ORM account directories')
     && str_contains($whm, 'name="fleet_query"') && str_contains($whm, 'name="fleet_state"')
     && str_contains($whm, '$fleetClient->requestFleetPage($fleetOffset, $fleetQuery, $fleetState)')
     && str_contains($whm, 'State matches across other pages are not counted.')
     && str_contains($whm, "\$fleetPage['unverified']")
     && str_contains($whm, '$fleetPageUrl($fleetOffset + $fleetScanned)'),
-    'search all verified accounts with bounded state pages and honest incomplete coverage');
+    'search identity-verified account directories with bounded state pages and honest incomplete coverage');
+$assert(str_contains($whm, 'ORM account directories with verified cPanel identities match the name.')
+    && str_contains($whm, 'ORM account directories have verified cPanel identities.')
+    && str_contains($whm, 'Directory identity does not establish a valid instance.')
+    && str_contains($whm, 'manifest, ownership, or service state may be unverifiable.')
+    && !str_contains($whm, 'verified configured accounts match the name')
+    && !str_contains($whm, 'No ORM-managed instances have been initialized.'),
+    'distinguish directory identity from instance and manifest validity in search and default views');
 $summaryForm = strpos($whm, 'name="orm_action" value="fleet.summary"');
 $securitySection = strpos($whm, '<section class="orm-security-report" aria-labelledby="orm-security-report-title">');
 $securitySectionEnd = $securitySection === false ? false : strpos($whm, '</section>', $securitySection);

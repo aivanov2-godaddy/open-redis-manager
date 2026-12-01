@@ -343,6 +343,9 @@ is(scalar @Local::FleetManager::STATUS_CALLS, 4, 'bound search service calls to 
 is_deeply([map { $_->{username} } @{$search->{entries}}], ['acct31', 'acct32'],
     'retain unknown states when filtering for running instances');
 ok($search->{unverified} >= 1, 'report unverified inventory coverage without revealing paths');
+my $not_configured = $inventory->search_page(0, 'acct32', 'all');
+is($not_configured->{total}, 1, 'identity-verified directory remains in name-match count without a configured instance');
+is($not_configured->{entries}[0]->{state}, 'unhealthy', 'do not claim an unconfigured instance is configured');
 my $next_search = $inventory->search_page(4, 'acct3', 'running');
 is($next_search->{scanned}, 2, 'scan only the remaining candidates on the last page');
 is(scalar @{$next_search->{entries}}, 0, 'allow a page with no state matches');
