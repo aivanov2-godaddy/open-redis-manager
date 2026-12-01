@@ -573,6 +573,12 @@ orm_release_install_map_is_compatible() {
     local candidate="$1" installed="$2" line added_row approved
     local -a approved_additions=() added_rows=()
     approved_additions+=(
+        'native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644'
+        'native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755'
+        'native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644'
+        'native_install_verifier|bin/native_package_verifier.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py|644'
+        'native_install_worker|bin/native_package_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py|644'
+        'native_install_online_worker|bin/native_package_online_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py|644'
         'application_discovery|src/Orm/Cpanel/ApplicationDiscovery.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php|644'
         'hook_recovery_queue|src/Orm/Cpanel/HookRecoveryQueue.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HookRecoveryQueue.php|644'
         'hook_recovery_cli|bin/orm-hook-recovery.php|/usr/local/cpanel/3rdparty/bin/orm-hook-recovery.php|755'

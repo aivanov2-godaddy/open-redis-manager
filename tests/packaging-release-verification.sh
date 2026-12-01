@@ -235,6 +235,42 @@ printf '%s\n' "$preview" | "$ORM_PERL" -MJSON::PP -e '
     "$expected_created_at" "$expected_expires_at" "$third_target" "$third_observed_digest" "$expected_add" \
     || { printf 'release preview JSON did not report correct read-only target actions.\n' >&2; exit 1; }
 
+# Exercise a signed subsequent candidate containing the six preapproved files.
+cp "$artifact" "$test_root/original-artifact"
+cp "$metadata" "$test_root/original-metadata"
+cp "$signature" "$test_root/original-signature"
+future_map="$test_root/future-native-map"
+cat >"$future_map" <<'MAP'
+native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644
+native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755
+native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644
+native_install_verifier|bin/native_package_verifier.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py|644
+native_install_worker|bin/native_package_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py|644
+native_install_online_worker|bin/native_package_online_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py|644
+MAP
+while IFS='|' read -r key source target mode; do
+    mkdir -p "$test_root/orm-0.2.0/$(dirname -- "$source")"
+    printf 'future fixture %s\n' "$key" >"$test_root/orm-0.2.0/$source"
+    chmod 0644 "$test_root/orm-0.2.0/$source"
+    printf '%s\n' "$source" >>"$test_root/orm-0.2.0/packaging/release-required-files.txt"
+done <"$future_map"
+cat "$future_map" >>"$test_root/orm-0.2.0/packaging/release-install-map.txt"
+tar -czf "$artifact" -C "$test_root" orm-0.2.0
+sed -i -e "s/^artifact_size|.*/artifact_size|$(stat -c '%s' "$artifact")/" \
+    -e "s/^artifact_sha256|.*/artifact_sha256|$(sha256sum "$artifact" | awk '{print $1}')/" "$metadata"
+openssl dgst -sha256 -sign "$private_key" -out "$signature" "$metadata"
+future_preview="$(bash "$repo_root/packaging/preview-release.sh" \
+    "$metadata" "$signature" "$artifact" "$key_dir" '0.1.0-dev' "$installed_manifest" "$target_root")"
+printf '%s\n' "$future_preview" | "$ORM_PERL" -MJSON::PP -e '
+    local $/; my $p=decode_json(<STDIN>); exit 1 unless $p->{verified};
+    for my $key (qw(native_install_ui native_install_cli native_install_journal native_install_verifier native_install_worker native_install_online_worker)) {
+        exit 1 unless grep { $_->{key} eq $key && $_->{action} eq "add" } @{$p->{fileActions}};
+    }
+' || { printf 'future native installer preview was not accepted.\n' >&2; exit 1; }
+cp "$test_root/original-artifact" "$artifact"
+cp "$test_root/original-metadata" "$metadata"
+cp "$test_root/original-signature" "$signature"
+
 assert_adoption_is_conflict() {
     local case_name="$1" result
     result="$(printf '%s\n' "$raw_inventory" | "$ORM_PERL" \

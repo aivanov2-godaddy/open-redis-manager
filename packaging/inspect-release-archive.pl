@@ -62,6 +62,16 @@ close $required_handle
     or die "ORM release archive: could not finish reading required-file manifest.\n";
 scalar(keys %required) >= 40
     or die "ORM release archive: required-file manifest is incomplete.\n";
+# Optional until the future native installer is shipped. Keep these exact;
+# adding them to the required manifest would reject this compatibility release.
+my %optional = map { $_ => 1 } qw(
+    src/Orm/Backend/NativeInstall.php
+    bin/native_package_cli.py
+    bin/native_package_journal.py
+    bin/native_package_verifier.py
+    bin/native_package_worker.py
+    bin/native_package_online_worker.py
+);
 for my $core_file (qw(VERSION README.md packaging/lib.sh packaging/install.sh packaging/upgrade.sh packaging/release-lib.sh packaging/inspect-release-archive.pl packaging/preview-release.sh packaging/apply-release.sh packaging/adopt-install-manifest.sh packaging/release-install-map.txt packaging/compare-release-preview.pl packaging/release-required-files.txt bin/orm-update-worker.pl src/Orm/Update/ReleaseApplyJob.php)) {
     exists($required{$core_file})
         or die "ORM release archive: required-file manifest omits a core package file.\n";
@@ -130,13 +140,13 @@ while (1) {
     if ($is_dir) {
         ($mode == 0755 || $mode == 0775)
             or die "ORM release archive: directory permissions are not canonical.\n";
-        my $expected_directory = grep { index($_, "$relative/") == 0 } keys %required;
+        my $expected_directory = grep { index($_, "$relative/") == 0 } (keys %required, keys %optional);
         $expected_directory || !length($relative)
             or die "ORM release archive: unexpected directory is present.\n";
     } else {
         ($mode == 0644 || $mode == 0664 || $mode == 0755 || $mode == 0775)
             or die "ORM release archive: file permissions are not canonical.\n";
-        exists($required{$relative})
+        (exists($required{$relative}) || exists($optional{$relative}))
             or die "ORM release archive: unexpected file is present.\n";
         my $size = $member->size;
         defined($size) && $size >= 0 && $size <= $max_file_bytes
@@ -182,6 +192,12 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php
     /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php
@@ -276,7 +292,7 @@ for my $line (split /\n/, $install_map_contents) {
         or die "ORM release archive: install target mode is invalid.\n";
     !$install_targets{$target}++
         or die "ORM release archive: install target map repeats a destination.\n";
-    exists($inventory_by_path{$source}) && exists($required{$source})
+    exists($inventory_by_path{$source}) && (exists($required{$source}) || exists($optional{$source}))
         or die "ORM release archive: install target map references an absent package file.\n";
     push @install_map, { key => $key, source => $source, target => $target, mode => $mode };
 }
