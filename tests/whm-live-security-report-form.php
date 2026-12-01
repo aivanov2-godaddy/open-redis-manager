@@ -17,7 +17,7 @@ const ORM_WHM_AUDIT_LOG = ORM_INSTALL_ROOT . '/src/Orm/Security/WhmAuditLog.php'
 const ORM_REPORT_POLICY_FILE = '/etc/orm-security-report-policy.json';
 
 if (in_array('--help', $argv, true)) {
-    fwrite(STDOUT, "Usage: php tests/whm-live-security-report-form.php (--fleet-summary-only | --fleet-summary-fast | --confirm-report-write | --confirm-report-fast | --confirm-policy-roundtrip)\n"
+    fwrite(STDOUT, "Usage: php tests/whm-live-security-report-form.php (--check-source-match | --fleet-summary-only | --fleet-summary-fast | --confirm-report-write | --confirm-report-fast | --confirm-policy-roundtrip)\n"
         . "Requires root on a disposable cPanel & WHM host. The fleet-summary modes submit only a read-only POST.\n"
         . "The fast modes skip waits to exercise rapid submits while fleet operations may be rate-limited.\n"
         . "The policy-roundtrip mode requires expected SHA-256 environment values for the installed WHM page,\n"
@@ -29,16 +29,19 @@ if (in_array('--help', $argv, true)) {
         . "Run only during a quiet maintenance window with no concurrent WHM policy edits. Forced termination can\n"
         . "leave the unchanged effective thresholds in canonical file form and a private temporary SSO directory.\n"
         . "The report-write mode generates one report, consumes its one-minute throttle, and writes a metadata-only\n"
-        . "audit event. Output contains sanitized status and response diagnostics only.\n");
+        . "audit event. It also requires the installed report path to match the source checkout before SSO.\n"
+        . "Set ORM_EXPECTED_SOURCE_ROOT when this harness is outside that checkout. Output contains sanitized\n"
+        . "status and response diagnostics only.\n");
     exit(0);
 }
 
+$checkSourceMatch = in_array('--check-source-match', $argv, true);
 $fleetSummaryOnly = in_array('--fleet-summary-only', $argv, true);
 $fleetSummaryFast = in_array('--fleet-summary-fast', $argv, true);
 $confirmReportWrite = in_array('--confirm-report-write', $argv, true);
 $confirmReportFast = in_array('--confirm-report-fast', $argv, true);
 $confirmPolicyRoundtrip = in_array('--confirm-policy-roundtrip', $argv, true);
-$selectedModes = (int) $fleetSummaryOnly + (int) $fleetSummaryFast
+$selectedModes = (int) $checkSourceMatch + (int) $fleetSummaryOnly + (int) $fleetSummaryFast
     + (int) $confirmReportWrite + (int) $confirmReportFast + (int) $confirmPolicyRoundtrip;
 if ($selectedModes !== 1) {
     fwrite(STDERR, "Choose exactly one live smoke mode. See --help.\n");
@@ -53,6 +56,81 @@ if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !
     || !function_exists('curl_init')) {
     fwrite(STDERR, "Live WHM report-form smoke requires root, cPanel, installed ORM, and PHP cURL.\n");
     exit(2);
+}
+
+if ($checkSourceMatch || $confirmReportWrite || $confirmPolicyRoundtrip) {
+    $configuredSourceRoot = getenv('ORM_EXPECTED_SOURCE_ROOT');
+    $sourceRoot = realpath(is_string($configuredSourceRoot) && $configuredSourceRoot !== ''
+        ? $configuredSourceRoot : dirname(__DIR__));
+    if (!is_string($sourceRoot) || !is_file($sourceRoot . '/packaging/release-install-map.txt')) {
+        fwrite(STDERR, "Live WHM mutation smoke requires the matching ORM source checkout.\n");
+        exit(2);
+    }
+
+    $sourceMatches = [
+        'VERSION' => ORM_INSTALL_ROOT . '/VERSION',
+        'packaging/release-install-map.txt' => ORM_INSTALL_ROOT . '/packaging/release-install-map.txt',
+        'packaging/whm/cgi/addon_open_redis_manager.php' => ORM_WHM_PAGE,
+        'src/Orm/Backend/BackendDiscovery.php' => ORM_INSTALL_ROOT . '/src/Orm/Backend/BackendDiscovery.php',
+        'src/Orm/Backend/BackendPolicyStore.php' => ORM_INSTALL_ROOT . '/src/Orm/Backend/BackendPolicyStore.php',
+        'src/Orm/Backend/ProviderPolicyStore.php' => ORM_INSTALL_ROOT . '/src/Orm/Backend/ProviderPolicyStore.php',
+        'src/Orm/Cpanel/BrokerClient.php' => ORM_INSTALL_ROOT . '/src/Orm/Cpanel/BrokerClient.php',
+        'src/Orm/Security/SessionRequestGuard.php' => ORM_SESSION_GUARD,
+        'src/Orm/Security/WhmAcl.php' => ORM_WHM_ACL,
+        'src/Orm/Security/WhmAuditEventWriter.php' => ORM_AUDIT_EVENT_WRITER,
+        'src/Orm/Security/WhmAuditLog.php' => ORM_WHM_AUDIT_LOG,
+        'src/Orm/Security/WhmSecurityReport.php' => ORM_INSTALL_ROOT . '/src/Orm/Security/WhmSecurityReport.php',
+        'src/Orm/Security/WhmSecurityReportPolicyStore.php' => ORM_REPORT_POLICY_STORE,
+        'src/Orm/Update/ReleaseApplyJob.php' => ORM_INSTALL_ROOT . '/src/Orm/Update/ReleaseApplyJob.php',
+        'src/Orm/Update/ReleasePreview.php' => ORM_INSTALL_ROOT . '/src/Orm/Update/ReleasePreview.php',
+        'bin/orm-broker.pl' => ORM_INSTALL_ROOT . '/bin/orm-broker.pl',
+        'bin/orm-metrics-collect.pl' => ORM_INSTALL_ROOT . '/bin/orm-metrics-collect.pl',
+        'bin/orm-podman-metrics-collect.pl' => ORM_INSTALL_ROOT . '/bin/orm-podman-metrics-collect.pl',
+        'packaging/systemd/orm-broker.service' => '/etc/systemd/system/orm-broker.service',
+        'packaging/systemd/orm-metrics-collect@.service' => '/etc/systemd/system/orm-metrics-collect@.service',
+        'packaging/systemd/orm-metrics-collect@.timer' => '/etc/systemd/system/orm-metrics-collect@.timer',
+        'packaging/systemd/orm-podman-metrics.service' => '/etc/systemd/system/orm-podman-metrics.service',
+        'packaging/systemd/orm-podman-metrics.timer' => '/etc/systemd/system/orm-podman-metrics.timer',
+    ];
+    $brokerSources = glob($sourceRoot . '/src/Orm/Broker/*.pm') ?: [];
+    sort($brokerSources, SORT_STRING);
+    foreach ($brokerSources as $brokerSource) {
+        $relativePath = 'src/Orm/Broker/' . basename($brokerSource);
+        $sourceMatches[$relativePath] = ORM_INSTALL_ROOT . '/lib/Orm/Broker/' . basename($brokerSource);
+    }
+
+    $hashRegularFile = static function (string $path): ?string {
+        clearstatcache(true, $path);
+        $stat = @lstat($path);
+        if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0100000)) {
+            return null;
+        }
+        $hash = @hash_file('sha256', $path);
+        return is_string($hash) ? $hash : null;
+    };
+    $sourceMismatches = [];
+    foreach ($sourceMatches as $relativePath => $installedPath) {
+        $sourcePath = $sourceRoot . '/' . $relativePath;
+        $sourceHash = $hashRegularFile($sourcePath);
+        $installedHash = $hashRegularFile($installedPath);
+        if (!is_string($sourceHash) || !is_string($installedHash)
+            || !hash_equals($sourceHash, $installedHash)) {
+            $sourceMismatches[] = $relativePath;
+        }
+    }
+    if ($brokerSources === []) {
+        $sourceMismatches[] = 'src/Orm/Broker/*.pm';
+    }
+    if ($sourceMismatches !== []) {
+        fwrite(STDERR, "Live WHM mutation smoke requires exact installed/source matches; mismatches: "
+            . implode(', ', $sourceMismatches) . ".\n");
+        exit(2);
+    }
+}
+
+if ($checkSourceMatch) {
+    fwrite(STDOUT, "Live WHM report source match passed.\n");
+    exit(0);
 }
 
 if ($confirmPolicyRoundtrip) {
