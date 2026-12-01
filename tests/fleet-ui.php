@@ -155,10 +155,12 @@ $assert(str_contains($cpanel, "extension_loaded('redis')")
     && str_contains($cpanel, 'PhpRedis in this cPanel page runtime')
     && str_contains($cpanel, 'does not report the PHP version or extensions selected for your domains'),
     'show truthful PhpRedis availability for only the cPanel page runtime and preserve domain-runtime uncertainty');
-$assert(str_contains($cpanel, 'ea-podman install <?= htmlspecialchars($packageInfo[\'package\']')
+$assert(str_contains($cpanel, 'name="orm_podman_action" value="install"')
+    && str_contains($cpanel, 'PodmanInstallJob::submit')
+    && str_contains($cpanel, 'Check install status')
     && str_contains($cpanel, 'will not run a host package manager')
     && str_contains($cpanel, 'could not safely verify this account’s cPanel container inventory'),
-    'show only fixed EA package setup instructions and preserve unknown inventory states');
+    'offer the account-scoped fixed EA install job and preserve unknown inventory states');
 $assert(str_contains($cpanel, 'PodmanCacheDiscovery::firstRunSetupPolicy')
     && str_contains($cpanel, '!$podmanInventoryVerifiedAbsent')
     && str_contains($cpanel, 'it will not recommend installing another one'),

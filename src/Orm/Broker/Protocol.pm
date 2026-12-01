@@ -147,7 +147,7 @@ sub parse_request {
     if ($frame =~ /\A\{"backend":"(redis|valkey)","operation":"provider\.backend\.selected","version":1\}\n\z/) {
         return { backend => $1, operation => 'provider.backend.selected', version => 1 };
     }
-    return undef if $frame !~ /\A\{"operation":"(identity|instance\.status|instance\.auth\.status|instance\.auth\.rotate|instance\.auth\.disable|instance\.metrics|instance\.provision|instance\.start|instance\.stop|instance\.restart|backup\.create|backup\.list|provider\.exposure|provider\.branding|provider\.resellers)","version":1\}\n\z/;
+    return undef if $frame !~ /\A\{"operation":"(identity|instance\.status|instance\.auth\.status|instance\.auth\.rotate|instance\.auth\.disable|instance\.metrics|instance\.provision|instance\.start|instance\.stop|instance\.restart|backup\.create|backup\.list|provider\.cache\.install\.allowed|provider\.exposure|provider\.branding|provider\.resellers)","version":1\}\n\z/;
 
     my ($operation) = $frame =~ /\A\{"operation":"([^"\\]+)",/;
     return undef if !defined($operation);

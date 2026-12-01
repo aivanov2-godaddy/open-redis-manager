@@ -17,6 +17,7 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/DiagnosticReport.php
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanCacheDiscovery.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanLifecycleManager.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanInstallJob.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php';
 
 $cpanel = new CPANEL();
@@ -31,19 +32,40 @@ $brokerVerified = $account !== null
 $instanceClient = new \Orm\Cpanel\BrokerClient();
 $podmanActionResult = null;
 $podmanActionMessage = null;
+$podmanInstallResult = null;
+$podmanInstallMessage = null;
 $podmanAction = $_POST['orm_podman_action'] ?? null;
 if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
-    && is_string($podmanAction) && in_array($podmanAction, ['start', 'stop', 'restart'], true)) {
-    $podmanContainer = $_POST['orm_podman_container'] ?? null;
-    $podmanActionResult = is_string($podmanContainer)
-        ? \Orm\Cpanel\PodmanLifecycleManager::manage($account->username(), $podmanContainer, $podmanAction)
-        : ['success' => false, 'reason' => 'invalid'];
-    $podmanActionMessage = match ($podmanActionResult['reason'] ?? 'failed') {
-        'ok' => 'The cPanel container action completed.',
-        'unsupported-shell' => 'This account shell does not support cPanel EA Podman controls. Ask your hosting administrator to enable a normal, non-jailed shell.',
-        'timeout' => 'The cPanel container action timed out. Check the container status in cPanel before trying again.',
-        default => 'The container action could not be completed. Confirm this is an existing container owned by your cPanel account and check its status in cPanel.',
-    };
+    && is_string($podmanAction)) {
+    if ($podmanAction === 'install') {
+        $package = $_POST['orm_podman_package'] ?? null;
+        $podmanInstallResult = is_string($package)
+            ? \Orm\Cpanel\PodmanInstallJob::submit($account->username(), $package)
+            : ['ok' => false, 'error' => 'invalid'];
+        $podmanInstallMessage = match ($podmanInstallResult['error'] ?? '') {
+            '' => 'The account-scoped install job was queued. Refresh this page to check progress.',
+            'launch-unconfirmed' => 'The install launch could not be confirmed. Refresh this page and check the job before retrying.',
+            'job-active-or-unknown' => 'An install is already active or its result is unknown. Check its status before retrying.',
+            'inventory-unknown-or-present' => 'An EA Podman container is present or the account inventory could not be verified.',
+            'provider-policy-denied' => 'Your hosting provider has disabled cache access for this cPanel package.',
+            'provider-policy-unavailable' => 'The hosting provider policy could not be verified, so no install was started.',
+            'rate-limited' => 'Please wait before attempting another install.',
+            'history-full' => 'The account install history is full. Contact your hosting provider for help.',
+            'not-eligible' => 'The host, account shell, or package availability does not meet the requirements for installation.',
+            default => 'The account install could not be started safely.',
+        };
+    } elseif (in_array($podmanAction, ['start', 'stop', 'restart'], true)) {
+        $podmanContainer = $_POST['orm_podman_container'] ?? null;
+        $podmanActionResult = is_string($podmanContainer)
+            ? \Orm\Cpanel\PodmanLifecycleManager::manage($account->username(), $podmanContainer, $podmanAction)
+            : ['success' => false, 'reason' => 'invalid'];
+        $podmanActionMessage = match ($podmanActionResult['reason'] ?? 'failed') {
+            'ok' => 'The cPanel container action completed.',
+            'unsupported-shell' => 'This account shell does not support cPanel EA Podman controls. Ask your hosting administrator to enable a normal, non-jailed shell.',
+            'timeout' => 'The cPanel container action timed out. Check the container status in cPanel before trying again.',
+            default => 'The container action could not be completed. Confirm this is an existing container owned by your cPanel account and check its status in cPanel.',
+        };
+    }
 }
 $podmanInventory = $account !== null
     ? \Orm\Cpanel\PodmanCacheDiscovery::currentAccountInventory($account->username())
@@ -138,6 +160,9 @@ $showSetupWizard = $setupPolicy['show_wizard'];
 $podmanInventoryVerifiedAbsent = $setupPolicy['allow_podman_install'];
 $podmanSetup = $showSetupWizard && $setupMode === 'podman'
     ? \Orm\Cpanel\PodmanLifecycleManager::inspectSetup($account->username()) : null;
+$podmanInstallJobId = $_GET['orm_podman_job'] ?? null;
+$podmanInstallStatus = $brokerVerified && $showSetupWizard && $setupMode === 'podman' && is_string($podmanInstallJobId)
+    ? \Orm\Cpanel\PodmanInstallJob::status($account->username(), $podmanInstallJobId) : null;
 $nativeDiscovery = $showSetupWizard && $setupMode === 'native'
     ? (new \Orm\Backend\BackendDiscovery())->discover() : null;
 $canRequestMetrics = $brokerVerified && is_array($instanceStatus) && ($instanceStatus['success'] ?? false) === true
@@ -515,6 +540,30 @@ try {
             <div class="orm-setup-links"><a href="?orm_setup=choose">Back to setup choices</a></div>
           <?php else: ?>
             <h4>cPanel EA Podman readiness</h4>
+            <?php if (is_string($podmanInstallMessage)): ?>
+              <p class="orm-setup-status" role="status"><?= htmlspecialchars($podmanInstallMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+              <?php if (is_string($podmanInstallResult['jobId'] ?? null)): ?>
+                <p>Install job: <code><?= htmlspecialchars($podmanInstallResult['jobId'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></p>
+                <a href="?orm_setup=podman&amp;orm_podman_job=<?= rawurlencode($podmanInstallResult['jobId']) ?>">Check install status</a>
+              <?php endif; ?>
+            <?php endif; ?>
+            <?php if (is_array($podmanInstallStatus) && ($podmanInstallStatus['ok'] ?? false) === true): ?>
+              <?php $installJob = $podmanInstallStatus['job']; ?>
+              <?php if (($installJob['error'] ?? null) === 'provider-policy-denied'): ?>
+                <?php $installStateMessage = 'Your hosting provider disabled cache access while this install was queued.'; ?>
+              <?php elseif (($installJob['error'] ?? null) === 'provider-policy-unavailable'): ?>
+                <?php $installStateMessage = 'The provider policy could not be verified, so no install was started.'; ?>
+              <?php else: ?>
+                <?php $installStateMessage = match ($installJob['state']) {
+                    'queued' => 'The install is queued. Refresh this page shortly to check progress.',
+                    'running' => 'The install is in progress. Refresh this page to check progress.',
+                    'succeeded' => 'The requested cPanel cache package was installed and verified for this account.',
+                    'failed' => 'The install failed or was interrupted. ORM verified that the requested cache package is not present; you can retry after the cooldown.',
+                    default => 'The install result is unknown. ORM will not start another install until the account inventory can be verified.',
+                }; ?>
+              <?php endif; ?>
+              <p class="orm-setup-status" role="status"><?= htmlspecialchars($installStateMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+            <?php endif; ?>
             <?php if (!$podmanInventoryVerifiedAbsent): ?>
               <p class="orm-setup-status" role="status">ORM cannot verify whether this account already has an EA Podman cache, so it will not recommend installing another one. Ask your hosting administrator to verify the account inventory, then choose <a href="?orm_setup=podman">Check again</a>.</p>
             <?php elseif (($podmanSetup['status'] ?? null) === 'ea-podman-unavailable'): ?>
@@ -530,9 +579,17 @@ try {
                   <h4><?= htmlspecialchars($packageInfo['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h4>
                   <?php if (($podmanSetup[$backendId] ?? null) === 'available'): ?>
                     <?php if (in_array($podmanSetup['host_platform'], ['AlmaLinux', 'Rocky Linux', 'Ubuntu'], true)): ?>
-                    <p>This fixed cPanel package is advertised for this account. In cPanel Terminal or SSH as this account, run:</p>
-                    <code class="orm-setup-command">/usr/local/cpanel/scripts/ea-podman install <?= htmlspecialchars($packageInfo['package'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code>
-                    <p>After it completes, return here and refresh. ORM will verify the account-owned container and socket.</p>
+                    <p>This fixed cPanel package is available. ORM can install it under this account and will check the resulting container before reporting success.</p>
+                    <form method="post" class="orm-preset-form">
+                      <input type="hidden" name="orm_podman_action" value="install">
+                      <input type="hidden" name="orm_podman_package" value="<?= htmlspecialchars($packageInfo['package'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <button type="submit">Install <?= htmlspecialchars($packageInfo['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> in this account</button>
+                    </form>
+                    <details>
+                      <summary>Use cPanel Terminal instead</summary>
+                      <p>Run this fixed cPanel command as your account, then return here and check again:</p>
+                      <code class="orm-setup-command">/usr/local/cpanel/scripts/ea-podman install <?= htmlspecialchars($packageInfo['package'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code>
+                    </details>
                     <?php else: ?>
                       <p>This fixed package is advertised, but the host operating system could not be verified. Ask the administrator to confirm the supported host and user-namespace prerequisites before installing.</p>
                     <?php endif; ?>

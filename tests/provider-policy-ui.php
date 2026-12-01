@@ -122,7 +122,8 @@ $assertions = [
         && str_contains($cpanelPage, 'Choose a cPanel EA Podman container')
         && str_contains($cpanelPage, 'server-only') && str_contains($cpanelPage, 'client-only')
         && str_contains($cpanelPage, 'Install a supported Redis or Valkey server package and its matching CLI')
-        && str_contains($cpanelPage, 'ea-podman install <?= htmlspecialchars($packageInfo[\'package\']'),
+        && str_contains($cpanelPage, 'name="orm_podman_action" value="install"')
+        && str_contains($cpanelPage, 'PodmanInstallJob::submit'),
     is_string($cpanelPage) && str_contains($cpanelPage, 'if ($instanceNotConfigured && $showSetupWizard)')
         && strpos($cpanelPage, 'id="orm-first-run-setup"') !== false
         && strpos($cpanelPage, 'section aria-labelledby="orm-ready-title"') !== false

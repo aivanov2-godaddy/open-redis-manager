@@ -118,10 +118,12 @@ $podmanActions = $actionsForInput($cpanelPage, 'orm_podman_action');
 $podmanAllowlistMatch = [];
 $podmanAllowlistFound = preg_match('/in_array\(\$podmanAction,\s*\[([^\]]*)\],\s*true\)/s', $cpanelPage, $podmanAllowlistMatch);
 $podmanAllowedActions = $podmanAllowlistFound === 1 ? $stringLiterals($podmanAllowlistMatch[1]) : [];
-$assert($podmanActions === ['restart', 'start', 'stop'] && $podmanAllowedActions === $podmanActions,
-    'keep cPanel EA Podman controls to fixed current-account lifecycle actions');
-$assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$podmanAction) && in_array(\$podmanAction, ['start', 'stop', 'restart'], true))"),
-    'require verified account identity and the cPanel session guard for every EA Podman action');
+$assert($podmanActions === ['install', 'restart', 'start', 'stop'] && $podmanAllowedActions === ['restart', 'start', 'stop'],
+    'keep EA Podman installation and lifecycle actions to the fixed UI action set');
+$assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$podmanAction))")
+    && str_contains($cpanelPage, "if (\$podmanAction === 'install')")
+    && str_contains($cpanelPage, '\\Orm\\Cpanel\\PodmanInstallJob::submit'),
+    'require verified account identity and the cPanel session guard before enqueueing account installs');
 $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$allowedActions ="),
     'place the cPanel action allowlist behind verified-account and cPanel-session authorization');
 $controllerStart = strpos($cpanelPage, '$actionResult = null;');

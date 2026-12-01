@@ -120,6 +120,7 @@ sub dispatch {
     return $self->metrics_history($account, $metrics_range) if $operation eq 'metrics.history';
     return $self->provider_exposure() if $operation eq 'provider.exposure';
     return $self->provider_branding() if $operation eq 'provider.branding';
+    return $self->cache_install_policy($account) if $operation eq 'provider.cache.install.allowed';
     return $self->backups($account) if $operation eq 'backup.list';
     return $self->create_backup($account) if $operation eq 'backup.create';
     return $self->restore_backup($account, $backup_id) if $operation eq 'backup.restore';
@@ -129,6 +130,15 @@ sub dispatch {
     return $self->stop($account) if $operation eq 'instance.stop';
     return $self->restart($account) if $operation eq 'instance.restart';
     return _failure('invalid_request');
+}
+
+sub cache_install_policy {
+    my ($self, $account) = @_;
+    my $decision = eval { $self->{provider_policy}->cache_install_decision($account) };
+    return _failure('provider_policy_unavailable') if ref($decision) ne 'HASH'
+        || !defined($decision->{allowed}) || ref($decision->{allowed});
+    return { allowed => $decision->{allowed} ? JSON::PP::true : JSON::PP::false,
+        success => JSON::PP::true, version => 1 };
 }
 
 sub provider_exposure {

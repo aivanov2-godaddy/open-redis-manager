@@ -41,6 +41,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-podman-install-worker-launch
+        name: cPanel Podman worker launcher checks
+        entry: php tests/cpanel-podman-install-worker-launch.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-health-guidance
         name: cPanel health guidance checks
         entry: php tests/cpanel-health-guidance.php
