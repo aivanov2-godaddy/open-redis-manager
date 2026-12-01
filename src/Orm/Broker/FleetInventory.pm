@@ -822,7 +822,7 @@ sub _is_integer {
 }
 
 sub summary {
-    my ($self, $include_oldest) = @_;
+    my ($self, $include_oldest, $include_rate_oldest) = @_;
     return _failure('operation_failed') if !eval { $self->{instance_manager}->can('fleet_summary') };
     my ($accounts, $scanError, $unverified) = $self->_verified_accounts();
     return _failure($scanError) if defined($scanError);
@@ -831,6 +831,12 @@ sub summary {
     return _failure('operation_failed') if ref($summary) ne 'HASH' || !$summary->{success};
     delete $summary->{metrics}->{oldest_sampled_at}
         if !$include_oldest && ref($summary->{metrics}) eq 'HASH';
+    if (!$include_rate_oldest) {
+        for my $bucket ($summary->{metrics}, values %{ $summary->{backend_metrics} || {} }) {
+            next if ref($bucket) ne 'HASH';
+            delete @{$bucket}{qw(rate_window_earliest_end_at auth_rate_window_earliest_end_at)};
+        }
+    }
     my $podman = eval {
         Orm::Broker::PodmanMetricsCollector->read_snapshot($self->{podman_snapshot_path}, now => $self->{clock}->());
     };

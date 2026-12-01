@@ -919,6 +919,28 @@ $fallback = $fallbackClient->requestFleetSummary(true);
 $assert(count($fallbackRequests) === 2 && is_array($fallback)
     && !array_key_exists('oldest_sampled_at', $fallback['metrics']),
     'Fall back to the legacy shape only for an explicitly unsupported versioned request.');
+$v3FallbackRequests = [];
+$v3FallbackPayload = json_decode($summaryResponse, true, 8, JSON_THROW_ON_ERROR);
+$v3FallbackPayload['metrics']['oldest_sampled_at'] = 1794759990;
+$v3FallbackClient = new BrokerClient(static function (string $request) use (&$v3FallbackRequests, $v3FallbackPayload): string {
+    $v3FallbackRequests[] = $request;
+    return count($v3FallbackRequests) === 1 ? "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n"
+        : json_encode($v3FallbackPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$v3Fallback = $v3FallbackClient->requestFleetSummary(true, true);
+$assert(count($v3FallbackRequests) === 2 && is_array($v3Fallback)
+    && !array_key_exists('rate_window_earliest_end_at', $v3Fallback['metrics']),
+    'An unsupported v3 broker falls back without inventing oldest rate evidence.');
+$v3LegacyRequests = [];
+$v3LegacyClient = new BrokerClient(static function (string $request) use (&$v3LegacyRequests, $summaryResponse): string {
+    $v3LegacyRequests[] = $request;
+    return count($v3LegacyRequests) < 3 ? "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n" : $summaryResponse;
+});
+$v3Legacy = $v3LegacyClient->requestFleetSummary(true, true);
+$assert(count($v3LegacyRequests) === 3 && is_array($v3Legacy)
+    && !array_key_exists('rate_window_earliest_end_at', $v3Legacy['metrics'])
+    && !array_key_exists('oldest_sampled_at', $v3Legacy['metrics']),
+    'An unsupported v3 and v2 broker falls back to the original summary.');
 $failedRequests = [];
 $failedClient = new BrokerClient(static function (string $request) use (&$failedRequests): string {
     $failedRequests[] = $request;
@@ -1051,6 +1073,26 @@ $backendSummaryResult = $backendSummaryClient->requestFleetSummary();
 $assert(($backendSummaryResult['backend_metrics']['redis']['max_operations_per_second'] ?? null) === 5
     && ($backendSummaryResult['backend_metrics']['valkey']['rate_missing_accounts'] ?? null) === 1,
     'Accept bounded identifier-free Redis and Valkey counter buckets with separate incomplete coverage.');
+$v3Payload = $backendSummaryPayload;
+$v3Payload['metrics']['oldest_sampled_at'] = 1794759990;
+foreach (['rate', 'auth_rate'] as $prefix) {
+    $field = $prefix . '_window_earliest_end_at';
+    $v3Payload['metrics'][$field] = 1794760000;
+    $v3Payload['backend_metrics']['redis'][$field] = 1794760000;
+    $v3Payload['backend_metrics']['valkey'][$field] = 0;
+}
+$v3Requests = [];
+$v3Client = new BrokerClient(static function (string $request) use (&$v3Payload, &$v3Requests): string {
+    $v3Requests[] = $request;
+    return json_encode($v3Payload, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert(($v3Client->requestFleetSummary(true, true)['metrics']['rate_window_earliest_end_at'] ?? null) === 1794760000
+    && $v3Requests === ["{\"operation\":\"fleet.summary.v3\",\"version\":1}\n"],
+    'Request the v3 aggregate and preserve oldest rate endpoints.');
+$v3Payload['backend_metrics']['redis']['rate_window_earliest_end_at'] = 1794759999;
+$assert($v3Client->requestFleetSummary(true, true) === null, 'Reject inconsistent backend and fleet oldest endpoints.');
+$v3Payload['backend_metrics']['redis']['rate_window_earliest_end_at'] = 1794760001;
+$assert($v3Client->requestFleetSummary(true, true) === null, 'Reject a backend oldest endpoint after its latest endpoint.');
 $inconsistentBackendPayload = $backendSummaryPayload;
 $inconsistentBackendPayload['backend_metrics']['valkey']['rate_accounts'] = 1;
 $inconsistentBackendClient = new BrokerClient(static fn (string $request): string =>

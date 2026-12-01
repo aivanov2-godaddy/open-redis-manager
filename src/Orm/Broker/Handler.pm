@@ -121,13 +121,13 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
-        if ($request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2') {
+        if ($request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
             } elsif (!defined($fleet_inventory)) {
                 $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             } else {
-                my $summary = eval { $fleet_inventory->summary($request->{operation} eq 'fleet.summary.v2') };
+                my $summary = eval { $fleet_inventory->summary($request->{operation} ne 'fleet.summary', $request->{operation} eq 'fleet.summary.v3') };
                 $response = ref($summary) eq 'HASH' ? $summary
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }

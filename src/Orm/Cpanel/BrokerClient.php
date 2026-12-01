@@ -780,10 +780,12 @@ final class BrokerClient
     }
 
     /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
-    public function requestFleetSummary(bool $withOldest = false): ?array
+    public function requestFleetSummary(bool $withOldest = false, bool $withRateOldest = false): ?array
     {
-        $request = $withOldest ? "{\"operation\":\"fleet.summary.v2\",\"version\":1}\n"
-            : "{\"operation\":\"fleet.summary\",\"version\":1}\n";
+        $withOldest = $withOldest || $withRateOldest;
+        $request = $withRateOldest ? "{\"operation\":\"fleet.summary.v3\",\"version\":1}\n"
+            : ($withOldest ? "{\"operation\":\"fleet.summary.v2\",\"version\":1}\n"
+            : "{\"operation\":\"fleet.summary\",\"version\":1}\n");
         $response = $this->exchange === null
             ? $this->exchangeWithLocalBroker($request, 60)
             : ($this->exchange)($request);
@@ -795,6 +797,9 @@ final class BrokerClient
             $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
         } catch (Throwable) {
             return null;
+        }
+        if ($withRateOldest && $decoded === ['error' => 'invalid_request', 'success' => false, 'version' => 1]) {
+            return $this->requestFleetSummary(true);
         }
         if ($withOldest && $decoded === ['error' => 'invalid_request', 'success' => false, 'version' => 1]) {
             return $this->requestFleetSummary();
@@ -880,6 +885,10 @@ final class BrokerClient
             'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at', 'auth_rate_window_max_seconds',
             'auth_rate_window_min_seconds', 'max_auth_failures_per_window'];
         $authExtendedMetricKeys = [...$extendedMetricKeys, ...$authRateMetricKeys];
+        if ($withRateOldest) {
+            $authExtendedMetricKeys[] = 'rate_window_earliest_end_at';
+            $authExtendedMetricKeys[] = 'auth_rate_window_earliest_end_at';
+        }
         sort($legacyMetricKeys);
         sort($extendedMetricKeys);
         sort($authExtendedMetricKeys);
@@ -887,6 +896,9 @@ final class BrokerClient
         sort($actualMetricKeys);
         $hasAuthRateMetrics = $actualMetricKeys === $authExtendedMetricKeys;
         $hasRateMetrics = $hasAuthRateMetrics || $actualMetricKeys === $extendedMetricKeys;
+        if ($withRateOldest && !$hasAuthRateMetrics) {
+            return null;
+        }
         if (!$hasRateMetrics && $actualMetricKeys !== $legacyMetricKeys) {
             return null;
         }
@@ -899,9 +911,9 @@ final class BrokerClient
                 $maximum = self::MAX_DIAGNOSTIC_INTEGER;
             } elseif ($field === 'max_auth_failures_per_window') {
                 $maximum = self::MAX_DIAGNOSTIC_INTEGER;
-            } elseif (in_array($field, ['rate_window_earliest_start_at', 'rate_window_latest_end_at'], true)) {
+            } elseif (in_array($field, ['rate_window_earliest_start_at', 'rate_window_earliest_end_at', 'rate_window_latest_end_at'], true)) {
                 $maximum = 9_999_999_999;
-            } elseif (in_array($field, ['auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at'], true)) {
+            } elseif (in_array($field, ['auth_rate_window_earliest_start_at', 'auth_rate_window_earliest_end_at', 'auth_rate_window_latest_end_at'], true)) {
                 $maximum = 9_999_999_999;
             } elseif (in_array($field, ['rate_window_max_seconds', 'rate_window_min_seconds'], true)) {
                 $maximum = 26 * 60 * 60;
@@ -919,6 +931,17 @@ final class BrokerClient
                     && ($decoded['metrics']['oldest_sampled_at'] < 1
                         || $decoded['metrics']['oldest_sampled_at'] > $decoded['metrics']['latest_sampled_at'])))) {
             return null;
+        }
+        if ($withRateOldest) {
+            foreach (['rate', 'auth_rate'] as $prefix) {
+                $count = $decoded['metrics'][$prefix . '_accounts'];
+                $oldest = $decoded['metrics'][$prefix . '_window_earliest_end_at'];
+                $latest = $decoded['metrics'][$prefix . '_window_latest_end_at'];
+                if (($count === 0 && $oldest !== 0) || ($count > 0 && ($oldest < 1 || $oldest > $latest
+                    || $oldest < $decoded['metrics'][$prefix . '_window_earliest_start_at']))) {
+                    return null;
+                }
+            }
         }
         $expectedPartial = $decoded['unverified_count'] > 0 || $decoded['state_counts']['unavailable'] > 0
             || $decoded['metrics']['stale_accounts'] > 0 || $decoded['metrics']['missing_accounts'] > 0;
@@ -983,7 +1006,7 @@ final class BrokerClient
             return null;
         }
         if ($hasBackendMetrics && (!$hasBackendCounts || !self::validBackendMetrics(
-            $decoded['backend_metrics'], $decoded['backend_counts'], $decoded['metrics'], $decoded['managed_count']
+            $decoded['backend_metrics'], $decoded['backend_counts'], $decoded['metrics'], $decoded['managed_count'], $withRateOldest
         ))) {
             return null;
         }
@@ -994,7 +1017,7 @@ final class BrokerClient
 
     /** @param mixed $backendMetrics @param mixed $backendCounts @param mixed $metrics */
     private static function validBackendMetrics(mixed $backendMetrics, mixed $backendCounts, mixed $metrics,
-        int $managedCount): bool
+        int $managedCount, bool $withRateOldest = false): bool
     {
         if (!is_array($backendMetrics) || !is_array($backendCounts) || !is_array($metrics)) {
             return false;
@@ -1013,11 +1036,17 @@ final class BrokerClient
             'rate_missing_accounts', 'rate_window_earliest_start_at', 'rate_window_latest_end_at',
             'rate_window_max_seconds', 'rate_window_min_seconds',
         ];
+        if ($withRateOldest) {
+            array_push($fields, 'rate_window_earliest_end_at', 'auth_rate_window_earliest_end_at');
+        }
         sort($fields);
         $boundedFields = [
             'auth_rate_window_earliest_start_at', 'auth_rate_window_latest_end_at',
             'rate_window_earliest_start_at', 'rate_window_latest_end_at',
         ];
+        if ($withRateOldest) {
+            array_push($boundedFields, 'rate_window_earliest_end_at', 'auth_rate_window_earliest_end_at');
+        }
         $windowFields = [
             'auth_rate_window_max_seconds', 'auth_rate_window_min_seconds',
             'rate_window_max_seconds', 'rate_window_min_seconds',
@@ -1050,6 +1079,17 @@ final class BrokerClient
                 || $bucket['auth_rate_accounts'] + $bucket['auth_rate_missing_accounts'] !== $backendCount
                 || $bucket['auth_failure_accounts'] > $bucket['auth_rate_accounts']) {
                 return false;
+            }
+            if ($withRateOldest) {
+                foreach (['rate', 'auth_rate'] as $prefix) {
+                    $count = $bucket[$prefix . '_accounts'];
+                    $oldest = $bucket[$prefix . '_window_earliest_end_at'];
+                    $latest = $bucket[$prefix . '_window_latest_end_at'];
+                    if (($count === 0 && $oldest !== 0) || ($count > 0 && ($oldest < 1 || $oldest > $latest
+                        || $oldest < $bucket[$prefix . '_window_earliest_start_at']))) {
+                        return false;
+                    }
+                }
             }
             foreach ([
                 ['rate_accounts', 'rate_window_min_seconds', 'rate_window_max_seconds',
@@ -1094,6 +1134,17 @@ final class BrokerClient
                 $expected = $values === [] ? 0 : (str_contains($field, 'min_seconds')
                     || str_contains($field, 'earliest_start_at') ? min($values) : max($values));
                 if (!is_int($metrics[$field] ?? null) || $metrics[$field] !== $expected) {
+                    return false;
+                }
+            }
+        }
+        if ($withRateOldest) {
+            foreach (['rate', 'auth_rate'] as $prefix) {
+                $field = $prefix . '_window_earliest_end_at';
+                $measured = array_values(array_filter(['redis', 'valkey'], static fn (string $backend): bool =>
+                    $backendMetrics[$backend][$prefix . '_accounts'] > 0));
+                $values = array_map(static fn (string $backend): int => $backendMetrics[$backend][$field], $measured);
+                if (($metrics[$field] ?? null) !== ($values === [] ? 0 : min($values))) {
                     return false;
                 }
             }

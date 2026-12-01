@@ -69,6 +69,13 @@ $fleet = [
         ],
     ],
 ];
+foreach (['rate', 'auth_rate'] as $prefix) {
+    $fleet['metrics'][$prefix . '_window_earliest_end_at'] = $fleet['metrics'][$prefix . '_window_latest_end_at'];
+    foreach (['redis', 'valkey'] as $backend) {
+        $fleet['backend_metrics'][$backend][$prefix . '_window_earliest_end_at'] =
+            $fleet['backend_metrics'][$backend][$prefix . '_window_latest_end_at'];
+    }
+}
 $fleet['podman_metrics'] = [
     'backend_counts' => ['redis' => 2, 'valkey' => 1],
     'discovered_count' => 3,
@@ -470,6 +477,45 @@ $missingOldestReport = WhmSecurityReport::build($missingOldestFleet, $audit, $no
 $missingOldestCategories = array_column($missingOldestReport['findings'], null, 'category');
 $assert($missingOldestReport['partial'] && isset($missingOldestCategories['metrics_unavailable']),
     'treat a legacy broker without oldest-sample evidence as unknown');
+
+foreach (['rate', 'auth_rate'] as $prefix) {
+    $expiredRateFleet = $fleet;
+    $field = $prefix . '_window_earliest_end_at';
+    $expiredRateFleet['metrics'][$field] = $now - 26 * 60 * 60 - 1;
+    $expiredRateFleet['backend_metrics']['redis'][$field] = $expiredRateFleet['metrics'][$field];
+    $start = $prefix . '_window_earliest_start_at';
+    $expiredRateFleet['metrics'][$start] = $expiredRateFleet['metrics'][$field] - 60;
+    $expiredRateFleet['backend_metrics']['redis'][$start] = $expiredRateFleet['metrics'][$start];
+    $expiredRateReport = WhmSecurityReport::build($expiredRateFleet, $audit, $now);
+    $expiredRateCategories = array_column($expiredRateReport['findings'], null, 'category');
+    $assert($expiredRateReport['partial'] && isset($expiredRateCategories['managed_backend_attribution_unknown']),
+        'an expired oldest rate endpoint cannot be concealed by a newer sample');
+    $boundaryFleet = $fleet;
+    $boundaryFleet['metrics'][$field] = $now - 26 * 60 * 60;
+    $boundaryFleet['backend_metrics']['redis'][$field] = $boundaryFleet['metrics'][$field];
+    $boundaryFleet['metrics'][$start] = $boundaryFleet['metrics'][$field] - 60;
+    $boundaryFleet['backend_metrics']['redis'][$start] = $boundaryFleet['metrics'][$start];
+    $boundaryReport = WhmSecurityReport::build($boundaryFleet, $audit, $now);
+    $assert(!$boundaryReport['partial'], 'the exact rate freshness cutoff remains valid');
+    $backendExpiredFleet = $fleet;
+    $backendExpiredFleet['backend_metrics']['redis'][$field] = $now - 26 * 60 * 60 - 1;
+    $backendExpiredFleet['backend_metrics']['redis'][$start] = $now - 26 * 60 * 60 - 61;
+    $backendExpiredReport = WhmSecurityReport::build($backendExpiredFleet, $audit, $now);
+    $backendExpiredCategories = array_column($backendExpiredReport['findings'], null, 'category');
+    $assert(isset($backendExpiredCategories['managed_backend_attribution_unknown']),
+        'an expired endpoint in a backend bucket is unknown even with a newer fleet endpoint');
+}
+$legacyRateFleet = $fleet;
+unset($legacyRateFleet['metrics']['rate_window_earliest_end_at'], $legacyRateFleet['metrics']['auth_rate_window_earliest_end_at']);
+foreach (['redis', 'valkey'] as $backend) {
+    unset($legacyRateFleet['backend_metrics'][$backend]['rate_window_earliest_end_at'],
+        $legacyRateFleet['backend_metrics'][$backend]['auth_rate_window_earliest_end_at']);
+}
+$legacyRateReport = WhmSecurityReport::build($legacyRateFleet, $audit, $now);
+$legacyRateCategories = array_column($legacyRateReport['findings'], null, 'category');
+$assert(($legacyRateCategories['eviction_rate']['severity'] ?? null) === 'unknown'
+    && isset($legacyRateCategories['memory_pressure']) && !isset($legacyRateCategories['metrics_unavailable']),
+    'missing oldest rate evidence leaves counter rates unknown without invalidating fresh gauge findings');
 
 $unsupportedAuthFleet = $fleet;
 $unsupportedAuthFleet['metrics']['auth_rate_accounts'] = 0;

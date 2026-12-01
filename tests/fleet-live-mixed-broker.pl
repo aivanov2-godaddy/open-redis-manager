@@ -19,7 +19,14 @@ my $now = time;
             memory_used_bytes => 60 * 1024 * 1024, connected_clients => 90,
             keyspace_hits => 30, keyspace_misses => 70 };
     };
-    *Orm::Broker::InstanceManager::_read_security_metrics_snapshot = sub { return undef; };
+    *Orm::Broker::InstanceManager::_read_security_metrics_snapshot = sub {
+        my ($self, $account) = @_;
+        my $end = $now - ($account->{name} eq 'ormfixture1' ? 120 : 60);
+        return { available => 1, auth_available => 1, sampled_at => $end,
+            window_seconds => 60, window_start_at => $end - 60,
+            auth_window_seconds => 60, auth_window_start_at => $end - 60,
+            total_commands_processed_delta => 60, evicted_keys_delta => 1, auth_failures_delta => 1 };
+    };
     *Orm::Broker::InstanceManager::_fleet_systemctl_states = sub { return { map { $_ => 'active' } @{$_[1]} }; };
     Orm::Broker::Server->run();
 }

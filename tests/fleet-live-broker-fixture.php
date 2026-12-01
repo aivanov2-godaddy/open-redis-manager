@@ -43,5 +43,10 @@ usleep(1_100_000);
 $summaryV1 = $client->requestFleetSummary();
 $assert(is_array($summaryV1) && !array_key_exists('oldest_sampled_at', $summaryV1['metrics']),
     'legacy summary through the real broker retains its original response shape');
+usleep(1_100_000);
+$summaryV3 = $client->requestFleetSummary(true, true);
+$assert(is_array($summaryV3) && $summaryV3['metrics']['rate_window_earliest_end_at'] === 0
+    && $summaryV3['backend_metrics']['redis']['auth_rate_window_earliest_end_at'] === 0,
+    'v3 summary through the real broker reports zero oldest rate endpoints for an empty fleet');
 
 fwrite(STDOUT, "Isolated live fleet broker checks passed: {$checks}\n");

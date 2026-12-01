@@ -145,4 +145,16 @@ if (!is_array($result) || ($result["success"] ?? null) !== false || ($result["er
     fwrite(STDERR, "Unprivileged versioned summary did not receive the expected authorization denial.\n"); exit(1);
 }
 echo "Unprivileged versioned fleet summary denied.\n";
+sleep(2);
+$socket = stream_socket_client("unix:///run/orm/broker.sock", $errno, $error, 3);
+if (!$socket) { fwrite(STDERR, "Unprivileged v3-summary fixture could not connect.\n"); exit(1); }
+stream_set_timeout($socket, 3);
+fwrite($socket, "{\"operation\":\"fleet.summary.v3\",\"version\":1}\n");
+stream_socket_shutdown($socket, STREAM_SHUT_WR);
+$result = json_decode(stream_get_contents($socket), true);
+fclose($socket);
+if (!is_array($result) || ($result["success"] ?? null) !== false || ($result["error"] ?? null) !== "not_authorized") {
+    fwrite(STDERR, "Unprivileged v3 summary did not receive the expected authorization denial.\n"); exit(1);
+}
+echo "Unprivileged v3 fleet summary denied.\n";
 '

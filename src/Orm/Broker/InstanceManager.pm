@@ -249,11 +249,11 @@ sub fleet_summary {
         rate_accounts => 0, rate_missing_accounts => 0, eviction_activity_accounts => 0,
         max_evictions_per_window => 0, max_operations_per_second => 0,
         rate_window_min_seconds => 0, rate_window_max_seconds => 0,
-        rate_window_earliest_start_at => 0, rate_window_latest_end_at => 0,
+        rate_window_earliest_start_at => 0, rate_window_earliest_end_at => 0, rate_window_latest_end_at => 0,
         auth_rate_accounts => 0, auth_rate_missing_accounts => 0, auth_failure_accounts => 0,
         max_auth_failures_per_window => 0, auth_rate_window_min_seconds => 0,
         auth_rate_window_max_seconds => 0, auth_rate_window_earliest_start_at => 0,
-        auth_rate_window_latest_end_at => 0,
+        auth_rate_window_earliest_end_at => 0, auth_rate_window_latest_end_at => 0,
     } } qw(redis valkey);
     my $unconfigured = 0;
     my $unverified = 0;
@@ -287,11 +287,11 @@ sub fleet_summary {
         rate_accounts => 0, rate_missing_accounts => 0, eviction_activity_accounts => 0,
         max_evictions_per_window => 0, max_operations_per_second => 0,
         rate_window_min_seconds => 0, rate_window_max_seconds => 0,
-        rate_window_earliest_start_at => 0, rate_window_latest_end_at => 0,
+        rate_window_earliest_start_at => 0, rate_window_earliest_end_at => 0, rate_window_latest_end_at => 0,
         auth_rate_accounts => 0, auth_rate_missing_accounts => 0, auth_failure_accounts => 0,
         max_auth_failures_per_window => 0, auth_rate_window_min_seconds => 0,
         auth_rate_window_max_seconds => 0, auth_rate_window_earliest_start_at => 0,
-        auth_rate_window_latest_end_at => 0,
+        auth_rate_window_earliest_end_at => 0, auth_rate_window_latest_end_at => 0,
     );
     my $stateUnavailable = 0;
     my $now = time;
@@ -327,6 +327,8 @@ sub fleet_summary {
                         || $securitySample->{window_start_at} < $target->{rate_window_earliest_start_at};
                 $target->{rate_window_latest_end_at} = $securitySample->{sampled_at}
                     if $securitySample->{sampled_at} > $target->{rate_window_latest_end_at};
+                $target->{rate_window_earliest_end_at} = $securitySample->{sampled_at}
+                    if !$target->{rate_window_earliest_end_at} || $securitySample->{sampled_at} < $target->{rate_window_earliest_end_at};
             }
         }
         if (ref($securitySample) eq 'HASH' && $securitySample->{auth_available} == 1
@@ -348,6 +350,8 @@ sub fleet_summary {
                         || $securitySample->{auth_window_start_at} < $target->{auth_rate_window_earliest_start_at};
                 $target->{auth_rate_window_latest_end_at} = $securitySample->{sampled_at}
                     if $securitySample->{sampled_at} > $target->{auth_rate_window_latest_end_at};
+                $target->{auth_rate_window_earliest_end_at} = $securitySample->{sampled_at}
+                    if !$target->{auth_rate_window_earliest_end_at} || $securitySample->{sampled_at} < $target->{auth_rate_window_earliest_end_at};
             }
         }
 
