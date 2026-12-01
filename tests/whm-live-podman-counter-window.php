@@ -14,7 +14,8 @@ const ORM_SAMPLER_STATE = '/var/lib/orm-podman';
 if (in_array('--help', $argv, true)) {
     fwrite(STDOUT, "Usage: php tests/whm-live-podman-counter-window.php --account=ACCOUNT\n"
         . "Requires root on a disposable cPanel host, one running EA Podman Redis/Valkey cache,\n"
-        . "an inactive ORM sampler timer, and no existing /var/lib/orm-podman state.\n"
+        . "an inactive ORM sampler timer, an exact ORM source checkout (set ORM_EXPECTED_SOURCE_ROOT\n"
+        . "if the harness is copied outside it), and no existing /var/lib/orm-podman state.\n"
         . "It takes two samples 65 seconds apart, verifies report findings, then removes only\n"
         . "the state it created. Output contains aggregate status only.\n");
     exit(0);
@@ -35,6 +36,23 @@ foreach ($argv as $argument) {
 }
 if (!is_string($account) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $account) !== 1) {
     fwrite(STDERR, "Provide one valid disposable cPanel account with --account.\n");
+    exit(2);
+}
+
+$sourceCheck = proc_open([PHP_BINARY, '/root/whm-live-security-report-form.php', '--check-source-match'],
+    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $sourceCheckPipes);
+if (!is_resource($sourceCheck)) {
+    fwrite(STDERR, "The installed report source-match preflight could not start.\n");
+    exit(2);
+}
+fclose($sourceCheckPipes[0]);
+$sourceCheckOutput = stream_get_contents($sourceCheckPipes[1], 8192);
+stream_get_contents($sourceCheckPipes[2], 8192);
+fclose($sourceCheckPipes[1]);
+fclose($sourceCheckPipes[2]);
+if (proc_close($sourceCheck) !== 0 || !is_string($sourceCheckOutput)
+    || !str_contains($sourceCheckOutput, 'Live WHM report source match passed.')) {
+    fwrite(STDERR, "The installed report path does not match the reviewed ORM source checkout.\n");
     exit(2);
 }
 
