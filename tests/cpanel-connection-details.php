@@ -52,6 +52,11 @@ $assert(str_contains($details['laravel_example'], 'REDIS_HOST="/var/lib/orm-inst
     && str_contains($details['laravel_example'], 'REDIS_PORT=0')
     && !str_contains($details['laravel_example'], 'REDIS_PASSWORD'),
     'Laravel helper uses the socket host and port zero without a password');
+$settings = [];
+eval($details['drupal_example']);
+$assert(($settings['redis.connection'] ?? null) === [
+    'interface' => 'PhpRedis', 'host' => '/var/lib/orm-instances/demo/redis.sock', 'port' => 0, 'base' => 0,
+], 'Drupal helper evaluates to the expected no-AUTH socket settings');
 $assert(str_contains($details['symfony_example'], 'ORM_REDIS_SOCKET_BASE64=' . base64_encode('/var/lib/orm-instances/demo/redis.sock'))
     && str_contains($details['symfony_example'], 'provider: app.orm_redis_provider')
     && !str_contains($details['symfony_example'], 'ORM_REDIS_PASSWORD'),
@@ -78,6 +83,30 @@ $assert(str_contains($authDetails['wordpress_example'], 'WP_REDIS_PASSWORD')
 $assert(str_contains($authDetails['symfony_example'], "- '%env(ORM_REDIS_PASSWORD)%'")
     && str_contains($authDetails['symfony_example'], "factory: ['App\\Cache\\OrmRedisFactory', 'create']"),
     'Symfony helper supplies AUTH separately from the socket');
+$savedDrupalPassword = getenv('ORM_REDIS_PASSWORD');
+putenv('ORM_REDIS_PASSWORD');
+$settings = [];
+$missingDrupalPasswordRejected = false;
+try {
+    eval($authDetails['drupal_example']);
+} catch (RuntimeException) {
+    $missingDrupalPasswordRejected = true;
+}
+putenv('ORM_REDIS_PASSWORD=');
+$emptyDrupalPasswordRejected = false;
+try {
+    eval($authDetails['drupal_example']);
+} catch (RuntimeException) {
+    $emptyDrupalPasswordRejected = true;
+}
+putenv('ORM_REDIS_PASSWORD=fixture-only-password');
+$settings = [];
+eval($authDetails['drupal_example']);
+$assert($missingDrupalPasswordRejected && $emptyDrupalPasswordRejected
+    && ($settings['redis.connection']['password'] ?? null) === 'fixture-only-password'
+    && !str_contains($authDetails['drupal_example'], 'fixture-only-password'),
+    'Drupal AUTH requires a separately supplied password and does not embed it');
+if ($savedDrupalPassword === false) { putenv('ORM_REDIS_PASSWORD'); } else { putenv('ORM_REDIS_PASSWORD=' . $savedDrupalPassword); }
 $assert(str_contains($authDetails['symfony_factory'], 'connect($socket, 0, 2.0, null, 0, 2.0) !== true')
     && str_contains($authDetails['symfony_factory'], 'auth($password) !== true')
     && str_contains($authDetails['symfony_factory'], '$redis->ping()')
@@ -99,6 +128,12 @@ $assert(is_array($specialDetails)
     && str_contains($specialDetails['symfony_example'], 'ORM_REDIS_SOCKET_BASE64=' . base64_encode($specialSocket))
     && !str_contains($specialDetails['symfony_example'], $specialSocket),
     'Symfony helper safely represents reserved socket path characters');
+$quotedSocket = "/home/a'\\quoted/demo/ea-podman.d/ea-redis62.demo.01/redis.sock";
+$quotedDetails = ConnectionDetails::forSocket('demo', $quotedSocket);
+$settings = [];
+eval($quotedDetails['drupal_example']);
+$assert(($settings['redis.connection']['host'] ?? null) === $quotedSocket,
+    'Drupal helper preserves quotes and backslashes in a valid account socket path');
 $dotenvSocket = '/home/a space#"\\${CANARY}/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
 $dotenvDetails = ConnectionDetails::forSocket('demo', $dotenvSocket);
 $assert(is_array($dotenvDetails)
@@ -119,11 +154,39 @@ $assert(ConnectionDetails::forSocket('demo', '/mnt/disk..v1' . $podSuffix) !== n
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
 $assert(is_string($page), 'read the installed cPanel page template');
+$renderDrupalSection = static function (string $template, string $variable, array $value): string {
+    $startMarker = "<?php if (is_string(\$" . $variable . "['drupal_example'] ?? null)): ?>";
+    $endMarker = '<?php endif; ?>';
+    $start = strpos($template, $startMarker);
+    $end = $start === false ? false : strpos($template, $endMarker, $start);
+    if ($start === false || $end === false) {
+        throw new RuntimeException('Drupal section guard is missing.');
+    }
+    $fragment = substr($template, $start, $end + strlen($endMarker) - $start);
+    $$variable = $value;
+    ob_start();
+    try {
+        eval('?>' . $fragment);
+        return (string) ob_get_contents();
+    } finally {
+        ob_end_clean();
+    }
+};
+foreach (['connectionDetails', 'podmanDetails'] as $detailsVariable) {
+    $assert(trim($renderDrupalSection($page, $detailsVariable, [])) === '',
+        'hide the Drupal section when an older helper omits the field: ' . $detailsVariable);
+    $assert(trim($renderDrupalSection($page, $detailsVariable, ['drupal_example' => 42])) === '',
+        'hide the Drupal section when the field is not a string: ' . $detailsVariable);
+    $rendered = $renderDrupalSection($page, $detailsVariable, ['drupal_example' => '<fixture>']);
+    $assert(str_contains($rendered, '&lt;fixture&gt;') && !str_contains($rendered, '<fixture>'),
+        'render and escape a current Drupal helper: ' . $detailsVariable);
+}
 foreach ([
     'orm-example-php' => 'Copy PHP with PhpRedis example',
     'orm-example-wordpress' => 'Copy WordPress and WooCommerce example',
     'orm-example-litespeed' => 'Copy LiteSpeed Cache settings',
     'orm-example-laravel' => 'Copy Laravel environment settings',
+    'orm-example-drupal' => 'Copy Drupal connection settings',
     'orm-example-symfony' => 'Copy Symfony cache settings',
     'orm-example-symfony-factory' => 'Copy Symfony Redis factory',
     'orm-example-magento' => 'Copy Magento connection values',
