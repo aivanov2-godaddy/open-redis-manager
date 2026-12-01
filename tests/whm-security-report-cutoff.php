@@ -30,7 +30,7 @@ namespace {
             $GLOBALS['fixtureTime'] = 1002;
             return ['success' => true, 'managed_count' => 1, 'partial' => true, 'metrics' => [
                 'fresh_accounts' => 1, 'high_memory_accounts' => 1, 'high_client_accounts' => 0,
-                'low_hit_ratio_accounts' => 0, 'latest_sampled_at' => 1001,
+                'low_hit_ratio_accounts' => 0, 'latest_sampled_at' => 1001, 'oldest_sampled_at' => 1001,
             ]];
         }
     }

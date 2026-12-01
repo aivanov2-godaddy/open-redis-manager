@@ -34,5 +34,14 @@ $assert(is_array($page) && count($page['entries']) === 4
     && array_unique(array_column($page['entries'], 'state')) === ['unhealthy'],
     'a state filter keeps unverified instance states visible');
 $assert($client->requestFleetPage(0, '../invalid', 'all') === null, 'invalid query is rejected');
+usleep(1_100_000);
+$summaryV2 = $client->requestFleetSummary(true);
+$assert(is_array($summaryV2) && $summaryV2['managed_count'] === 0
+    && ($summaryV2['metrics']['oldest_sampled_at'] ?? null) === 0,
+    'versioned summary through the real broker returns zero oldest timestamp for an empty managed fleet');
+usleep(1_100_000);
+$summaryV1 = $client->requestFleetSummary();
+$assert(is_array($summaryV1) && !array_key_exists('oldest_sampled_at', $summaryV1['metrics']),
+    'legacy summary through the real broker retains its original response shape');
 
 fwrite(STDOUT, "Isolated live fleet broker checks passed: {$checks}\n");

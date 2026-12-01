@@ -822,13 +822,15 @@ sub _is_integer {
 }
 
 sub summary {
-    my ($self) = @_;
+    my ($self, $include_oldest) = @_;
     return _failure('operation_failed') if !eval { $self->{instance_manager}->can('fleet_summary') };
     my ($accounts, $scanError, $unverified) = $self->_verified_accounts();
     return _failure($scanError) if defined($scanError);
     my @resolved = map { $_->{account} } @{$accounts};
     my $summary = eval { $self->{instance_manager}->fleet_summary(\@resolved) };
     return _failure('operation_failed') if ref($summary) ne 'HASH' || !$summary->{success};
+    delete $summary->{metrics}->{oldest_sampled_at}
+        if !$include_oldest && ref($summary->{metrics}) eq 'HASH';
     my $podman = eval {
         Orm::Broker::PodmanMetricsCollector->read_snapshot($self->{podman_snapshot_path}, now => $self->{clock}->());
     };
