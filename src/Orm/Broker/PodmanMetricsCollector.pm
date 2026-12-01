@@ -547,8 +547,17 @@ sub _valid_snapshot {
     return 0 if join(',', @actual) ne join(',', @expected);
     return 0 if !JSON::PP::is_bool($snapshot->{success}) || !$snapshot->{success};
     return 0 if !defined($snapshot->{sampled_at}) || $snapshot->{sampled_at} !~ /\A[0-9]{1,12}\z/;
-    for my $field (qw(discovered_count sampled_count reachable_count unmeasured_count skipped_count unverified_account_count)) {
-        return 0 if !defined($snapshot->{$field}) || $snapshot->{$field} !~ /\A[0-9]{1,8}\z/ || $snapshot->{$field} > $MAX_DISCOVERED_CONTAINERS;
+    my %count_limits = (
+        discovered_count => $MAX_DISCOVERED_CONTAINERS,
+        sampled_count => $MAX_PROBES_PER_RUN,
+        reachable_count => $MAX_PROBES_PER_RUN,
+        unmeasured_count => $MAX_PROBES_PER_RUN,
+        skipped_count => $MAX_DISCOVERED_CONTAINERS,
+        unverified_account_count => $MAX_ACCOUNT_ENTRIES,
+    );
+    for my $field (keys %count_limits) {
+        return 0 if !defined($snapshot->{$field}) || $snapshot->{$field} !~ /\A[0-9]{1,8}\z/
+            || $snapshot->{$field} > $count_limits{$field};
     }
     return 0 if $snapshot->{sampled_count} != $snapshot->{reachable_count} + $snapshot->{unmeasured_count};
     return 0 if $snapshot->{sampled_count} + $snapshot->{skipped_count} != $snapshot->{discovered_count};
@@ -558,9 +567,10 @@ sub _valid_snapshot {
     for my $field (qw(backend_counts sampled_backend_counts)) {
         my $counts = $snapshot->{$field};
         return 0 if ref($counts) ne 'HASH' || join(',', sort keys %{$counts}) ne 'redis,valkey';
+        my $count_limit = $field eq 'backend_counts' ? $MAX_DISCOVERED_CONTAINERS : $MAX_PROBES_PER_RUN;
         for my $backend (qw(redis valkey)) {
             return 0 if !defined($counts->{$backend}) || $counts->{$backend} !~ /\A[0-9]{1,8}\z/
-                || $counts->{$backend} > $MAX_DISCOVERED_CONTAINERS;
+                || $counts->{$backend} > $count_limit;
         }
     }
     return 0 if $snapshot->{backend_counts}->{redis} + $snapshot->{backend_counts}->{valkey} != $snapshot->{discovered_count}
