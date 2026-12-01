@@ -79,8 +79,10 @@ if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
         $wrongUid = $readJob->invoke(null, $jobPath, [...$identity, 'uid' => $identity['uid'] + 1]) === null;
         $wrongHome = $readJob->invoke(null, $jobPath, [...$identity, 'home' => '/home/other']) === null;
         $modeSet = @chmod($jobPath, 0644);
+        clearstatcache(true, $jobPath);
         $unsafeModeRejected = $modeSet && $readJob->invoke(null, $jobPath, $identity) === null;
         @chmod($jobPath, 0600);
+        clearstatcache(true, $jobPath);
 
         $symlinkPath = $testDirectory . DIRECTORY_SEPARATOR . 'linked.json';
         $symlinkRejected = @symlink($jobPath, $symlinkPath)
