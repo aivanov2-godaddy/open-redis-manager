@@ -1,0 +1,11 @@
+# Native Valkey package probe in a disposable container
+
+On 2026-12-01, two fresh AlmaLinux 10 container filesystems were used to examine a native Valkey package installation. Neither container had Valkey installed at the start. The containers used their own package databases and filesystems; they did not mount the host's package database or systemd directories. This is package-transaction evidence, not a supported-host validation.
+
+- With the default dependency policy, DNF installed `valkey-8.1.10-2.el10_3`, `logrotate`, `valkey-rdma`, `libibverbs`, `librdmacm`, and `libnl3`. The logrotate package's scriptlet created a `logrotate.timer` enablement symlink inside the container.
+- With weak dependencies disabled, a fresh container installed Valkey and its required `logrotate` dependency. The logrotate scriptlet still created the timer symlink. Both `/usr/bin/valkey-server` and `/usr/bin/valkey-cli` were present and `rpm -V valkey` succeeded.
+- The inspected Valkey RPM preinstall script creates a `valkey` system user and group when absent. Its first-install script invokes the distribution's systemd update helper for both `valkey.service` and `valkey-sentinel.service`. On the inspected host, that helper applies systemd presets; upgrade scriptlets mark both units for restart.
+
+Dependency resolution and package scriptlets can change with repository metadata, installed packages, distribution configuration, and package versions. A preview is not a binding transaction unless the full dependency set, package identities, repository trust and applicable configuration are captured and revalidated. An installer must disclose dependency and scriptlet effects, and treat interruption or ambiguous package state as requiring reconciliation rather than an automatic retry or rollback.
+
+The probe did not run cPanel or a booted systemd instance in the containers. It did not establish real-host service behavior, repository-signature policy, concurrent package-manager behavior, interruption recovery, or a supported operating-system matrix. The temporary containers and the image pulled for this probe were removed. The installed host Valkey package was not changed; its service remained inactive and disabled, and the ORM broker remained active.
