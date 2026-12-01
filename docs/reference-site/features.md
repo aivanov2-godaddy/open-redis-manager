@@ -1,7 +1,7 @@
 # Reference site: feature inventory
 
 **Sources:** [product home](https://cpanelredismanager.com/index.php) and [public documentation](https://cpanelredismanager.com/documentation.php)
-**Observed:** 2026-11-30. This is a paraphrased catalog of public claims and does not imply feature parity or independently verified behavior in ORM.
+**Observed:** 2026-12-01. This is a paraphrased catalog of public claims and does not imply feature parity or independently verified behavior in ORM.
 
 ## cPanel account features
 
@@ -18,7 +18,7 @@
 - Server-wide status and account-level instance oversight.
 - Per-account start, stop, restart, configuration, authentication, and file-recovery operations.
 - A Redis command interface for administrators, plus maintenance and diagnostics tools.
-- Backup management and recovery. The documentation describes scanning plugin session storage and repairing affected session files.
+- Backup management and recovery. The documentation describes scanning plugin session storage, showing affected accounts, and repairing one selected account or only accounts that need attention. It says repairs can correct parent directories owned by root, leave healthy accounts alone, retain existing `.cpanel` permissions, ACL rules, and immutable status, and create audit entries. CloudLinux, CageFS, Isolates, and PHP Selector detection are also described.
 - Backend discovery and selection, global defaults, and policy controls.
 - Package tiers, reseller quotas, and interface branding.
 - Update availability and an in-panel update workflow, followed by a verification checklist.
@@ -36,4 +36,4 @@ The home page places security, Redis authentication, and licensing work in the n
 
 ## ORM parity and safety notes
 
-The [ORM feature catalog](../features/catalog.md) is the source of truth for implementation status. ORM includes fixed read-only WHM probes and a root-only, bounded Redis/Valkey command console for ORM-managed direct instances; it does not execute shell commands or target EA Podman containers. The public site's session-storage scan/repair description is not implemented; its exact path and ownership policy are unverified. It is tracked in [issue #333](https://github.com/aivanov2-godaddy/open-redis-manager/issues/333), with scan-first and affected-account-only safeguards. Security features that inspect user passwords require a separate threat model and must not be inferred from marketing language.
+The [ORM feature catalog](../features/catalog.md) is the source of truth for implementation status. ORM includes fixed read-only WHM probes and a root-only, bounded Redis/Valkey command console for ORM-managed direct instances; it does not execute shell commands or target EA Podman containers. The public site's session-storage scan/repair description is not implemented; its exact path and per-component ownership policy remain unverified. It is tracked in [issue #333](https://github.com/aivanov2-godaddy/open-redis-manager/issues/333), with scan-first and affected-account-only safeguards. Security features that inspect user passwords require a separate threat model and must not be inferred from marketing language.
