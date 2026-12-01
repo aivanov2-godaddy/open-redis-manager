@@ -49,7 +49,11 @@ final class PodmanInstallJob
             $history = [];
             foreach ($files as $file) {
                 $job = self::read($file, $identity);
-                if ($job === null || in_array($job['state'], ['queued', 'running', 'unknown'], true)) {
+                if ($job === null) {
+                    return ['ok' => false, 'error' => 'job-active-or-unknown'];
+                }
+                $job = self::reconcileRecord($job, $file, $identity);
+                if (in_array($job['state'], ['queued', 'running', 'unknown'], true)) {
                     return ['ok' => false, 'error' => 'job-active-or-unknown'];
                 }
                 $history[] = ['path' => $file, 'job' => $job];
@@ -107,24 +111,7 @@ final class PodmanInstallJob
             if ($job === null || $job['username'] !== $username) {
                 return ['ok' => false, 'error' => 'unavailable'];
             }
-            if (in_array($job['state'], ['queued', 'running', 'unknown'], true)) {
-                $inventory = PodmanCacheDiscovery::currentAccountInventory($username);
-                $workerAlive = self::workerGroupAlive($job['pid'] ?? null);
-                if ($workerAlive === false && self::packagePresent($inventory, $job['package'])) {
-                    $job['state'] = 'succeeded';
-                    $job['updatedAt'] = gmdate('Y-m-d\TH:i:s\Z');
-                    $job['finishedAt'] = $job['updatedAt'];
-                    self::write($path, $job);
-                } elseif ($workerAlive === false
-                    && (($job['state'] === 'queued' && $job['pid'] === null
-                        && (time() - strtotime($job['createdAt'])) >= self::QUEUED_STALE_SECONDS)
-                        || in_array($job['state'], ['running', 'unknown'], true))) {
-                    $job['state'] = ($inventory['status'] ?? null) === 'not-installed' ? 'failed' : 'unknown';
-                    $job['updatedAt'] = gmdate('Y-m-d\TH:i:s\Z');
-                    if ($job['state'] === 'failed') { $job['finishedAt'] = $job['updatedAt']; }
-                    self::write($path, $job);
-                }
-            }
+            $job = self::reconcileRecord($job, $path, $identity);
             $publicJob = ['id' => $job['id'], 'package' => $job['package'], 'state' => $job['state'],
                 'createdAt' => $job['createdAt'], 'updatedAt' => $job['updatedAt']];
             if (is_string($job['error'] ?? null)) { $publicJob['error'] = $job['error']; }
@@ -257,6 +244,44 @@ final class PodmanInstallJob
         if (!is_int($pid) || $pid < 2 || $pid >= 2_147_483_647 || !function_exists('posix_kill')) { return null; }
         if (@posix_kill(-$pid, 0)) { return true; }
         return function_exists('posix_get_last_error') && posix_get_last_error() === 3 ? false : null;
+    }
+
+    /** Reconcile an active record only when worker liveness is known to be false. */
+    private static function reconcileRecord(array $job, string $path, array $identity): array
+    {
+        if (!in_array($job['state'] ?? null, ['queued', 'running', 'unknown'], true)) { return $job; }
+        $inventory = PodmanCacheDiscovery::currentAccountInventory($identity['username']);
+        $workerAlive = self::workerGroupAlive($job['pid'] ?? null);
+        $reconciled = self::reconcileState($job, $inventory, $workerAlive, time());
+        if ($reconciled !== $job && !self::write($path, $reconciled)) { return $job; }
+        return $reconciled;
+    }
+
+    /** Pure install-job state transition shared by the status and submit paths. */
+    private static function reconcileState(array $job, array $inventory, ?bool $workerAlive, int $nowEpoch): array
+    {
+        if (!in_array($job['state'] ?? null, ['queued', 'running', 'unknown'], true) || $workerAlive !== false) {
+            return $job;
+        }
+        $package = $job['package'] ?? null;
+        if (is_string($package) && self::packagePresent($inventory, $package)) {
+            $job['state'] = 'succeeded';
+            $job['updatedAt'] = gmdate('Y-m-d\TH:i:s\Z', $nowEpoch);
+            $job['finishedAt'] = $job['updatedAt'];
+            unset($job['error']);
+            return $job;
+        }
+        $state = $job['state'];
+        $staleQueued = $state === 'queued' && ($job['pid'] ?? null) === null
+            && is_string($job['createdAt'] ?? null)
+            && $nowEpoch - (int) strtotime($job['createdAt']) >= self::QUEUED_STALE_SECONDS;
+        if (!$staleQueued && !in_array($state, ['running', 'unknown'], true)) { return $job; }
+        $nextState = ($inventory['status'] ?? null) === 'not-installed' ? 'failed' : 'unknown';
+        if ($nextState === $state) { return $job; }
+        $job['state'] = $nextState;
+        $job['updatedAt'] = gmdate('Y-m-d\TH:i:s\Z', $nowEpoch);
+        if ($nextState === 'failed') { $job['finishedAt'] = $job['updatedAt']; }
+        return $job;
     }
 
     private static function identity(string $username): ?array
