@@ -14,7 +14,7 @@ When native binaries are missing or incomplete, the wizard gives the account own
 
 ### cPanel EA Podman
 
-The wizard verifies the host's `/etc/os-release` ID when readable. cPanel documents EA Podman containers for AlmaLinux, Rocky Linux, and Ubuntu; CloudLinux/CageFS container installation is not supported by this integration. It also checks that the account has a normal shell and runs the fixed, read-only `ea-podman avail` command under the authenticated cPanel account. The inventory response is bounded to 8 KiB and four seconds.
+The wizard verifies the host's `/etc/os-release` ID when readable. cPanel documents EA Podman containers for AlmaLinux, Rocky Linux, and Ubuntu; CloudLinux/CageFS container installation is not supported by this integration. It also checks that the account has a normal shell and runs the fixed, read-only `ea-podman avail` command under the authenticated cPanel account. The inventory response is limited to 8 KiB across standard output and standard error, with a four-second polling deadline. An oversized or timed-out response is treated as unavailable, not as evidence that a package is present or absent. On timeout, ORM attempts to terminate the direct child; descendants may continue to run, and waiting for the child to close is not a hard wall-clock guarantee.
 
 When the account inventory advertises an approved package, the wizard shows its fixed account-scoped command:
 

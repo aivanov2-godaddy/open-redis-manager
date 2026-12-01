@@ -21,6 +21,10 @@ if (PHP_OS_FAMILY !== 'Linux' || !function_exists('posix_geteuid')) {
 }
 
 $uid = posix_geteuid();
+if ($uid === 0) {
+    fwrite(STDERR, "cPanel Podman lifecycle checks require a non-root Linux user.\n");
+    exit(1);
+}
 $home = sys_get_temp_dir() . '/orm-podman-lifecycle-' . bin2hex(random_bytes(5));
 mkdir($home, 0700);
 $podmanRoot = $home . '/ea-podman.d';
@@ -57,7 +61,14 @@ $timedOut = PodmanLifecycleManager::manage('ormtest', $container, 'restart',
     static fn (): array => ['exit_code' => null, 'timeout' => true], $identity);
 $assert($timedOut === ['success' => false, 'reason' => 'timeout'], 'report a bounded command timeout');
 $scriptResolver = new ReflectionMethod(PodmanLifecycleManager::class, 'trustedEaPodmanScript');
-$assert($scriptResolver->invoke(null) === null, 'fail closed when the cPanel EA Podman script is absent on the test host');
+$resolvedScript = $scriptResolver->invoke(null);
+if (!file_exists('/usr/local/cpanel/scripts/ea-podman')) {
+    $assert($resolvedScript === null, 'fail closed when the cPanel EA Podman script is absent');
+} else {
+    $scriptTarget = realpath('/usr/local/cpanel/scripts/ea-podman');
+    $assert($resolvedScript === null || (is_string($scriptTarget) && $resolvedScript === $scriptTarget),
+        'accept only the resolved fixed cPanel EA Podman script when present');
+}
 
 $inventorySeen = null;
 $inventoryRunner = static function (array $argv, array $env, int $timeout) use (&$inventorySeen): array {
@@ -108,6 +119,32 @@ $assert($otherInventory['status'] === 'not-installed' && $otherInventory['caches
 $assert(PodmanLifecycleManager::runSetupInventory(['/bin/sh', 'avail'], [], 4)
     === ['exit_code' => null, 'timeout' => false, 'stdout' => ''],
     'reject arbitrary executables from the real inventory runner');
+
+$boundedRunner = new ReflectionMethod(PodmanLifecycleManager::class, 'runBoundedSetupCommand');
+$runInventoryFixture = static fn (string $code, int $timeout = 4): array => $boundedRunner->invoke(
+    null, [PHP_BINARY, '-r', $code], ['PATH' => '/usr/bin:/bin'], $timeout
+);
+$completeOutput = $runInventoryFixture('fwrite(STDOUT, "ea-redis62 available\\n");');
+$assert($completeOutput['exit_code'] === 0 && $completeOutput['stdout'] === "ea-redis62 available\n",
+    'accept a complete bounded inventory from a successful subprocess');
+$oversizedOutput = $runInventoryFixture('fwrite(STDOUT, "ea-redis62 ".str_repeat("x", 8193));');
+$assert($oversizedOutput['exit_code'] === null && strlen($oversizedOutput['stdout']) <= 8192,
+    'reject oversized stdout even if the package identifier was seen first');
+$oversizedError = $runInventoryFixture('fwrite(STDOUT, "ea-redis62"); fwrite(STDERR, str_repeat("x", 8193));');
+$assert($oversizedError['exit_code'] === null && strlen($oversizedError['stdout']) <= 8192,
+    'include stderr in the aggregate output limit and do not accept partial results');
+for ($attempt = 0; $attempt < 10; ++$attempt) {
+    $fastExit = $runInventoryFixture('fwrite(STDOUT, "ea-redis62 ".str_repeat("x", 8193));');
+    $assert($fastExit['exit_code'] === null,
+        'never accept truncated output when the subprocess exits during a read');
+}
+if (function_exists('pcntl_fork')) {
+    $heldPipe = $runInventoryFixture(
+        'if (pcntl_fork() === 0) { usleep(3000000); exit; } fwrite(STDOUT, "ea-redis62");', 1
+    );
+    $assert($heldPipe['timeout'] && $heldPipe['exit_code'] === null,
+        'time out rather than accept an inventory whose descendant keeps the output pipes open');
+}
 
 @rmdir($podmanRoot . '/' . $container);
 @rmdir($podmanRoot);
