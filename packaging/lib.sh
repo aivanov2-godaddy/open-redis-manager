@@ -624,7 +624,7 @@ orm_legacy_managed_v1_file_map() {
         ((count += 1))
         printf '%s|%s|%s|%s|%s\n' "$key" "$source" "$target" "$mode" "$digest"
     done <"$map"
-    [[ "$count" -eq 33 ]]
+    [[ "$count" -eq 28 ]]
 }
 
 orm_release_install_map_is_compatible() {
