@@ -9,6 +9,7 @@ namespace Orm\Security {
         public static function allowsMutation(array $server): bool { return false; }
     }
     final class WhmAcl { public static function allowsAdministrativeAccess(?string $user): bool { return $user === 'root'; } }
+    final class WhmSecurityReport { public static function registerMaintenanceAdmissionShutdown(): bool { return true; } }
     final class WhmSecurityReportPolicyStore { public function load(): ?array { return null; } }
 }
 namespace Orm\Backend {
