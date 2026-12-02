@@ -247,7 +247,7 @@ sub unit_enablement_digest {
 
 sub valid_timer_unit {
     my ($unit) = @_;
-    defined($unit) && $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
+    defined($unit) && $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@(?:[A-Za-z0-9_.-]+)?\.timer)\z/;
 }
 
 sub timer_states {

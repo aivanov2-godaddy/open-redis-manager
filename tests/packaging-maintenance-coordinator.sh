@@ -167,6 +167,7 @@ case "$1" in
     list-jobs) exit 0 ;;
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
+        printf 'orm-metrics-collect@.timer static -\n'
         ;;
     list-units)
         if [[ "$args" == *"--type=timer "* ]]; then
