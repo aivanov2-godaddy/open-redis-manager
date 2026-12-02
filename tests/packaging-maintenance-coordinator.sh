@@ -8,7 +8,21 @@ chmod 0700 "$fixture"
 root="$fixture/root"
 mkdir -- "$root"
 chmod 0700 "$root"
-cleanup() { rm -rf -- "$fixture"; }
+coordinator_pid=''
+cleanup() {
+    if [[ -n "$coordinator_pid" ]] && kill -0 "$coordinator_pid" 2>/dev/null; then
+        kill -KILL "$coordinator_pid" 2>/dev/null || true
+        wait "$coordinator_pid" 2>/dev/null || true
+    fi
+    if [[ -f "$root/timeout-pid" ]]; then
+        timeout_pid="$(cat -- "$root/timeout-pid")"
+        for _ in $(seq 1 200); do
+            kill -0 "$timeout_pid" 2>/dev/null || break
+            sleep 0.05
+        done
+    fi
+    rm -rf -- "$fixture"
+}
 trap cleanup EXIT
 
 state="$root/var/cpanel/orm/updates"
@@ -74,6 +88,17 @@ if [[ -z "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
 fi
 "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
     "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
+: >"$root/apply-called"
+if [[ -e "$root/pause-apply" ]]; then
+    : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
+    chmod 0600 "$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
+    : >"$root/apply-paused"
+    coordinator="${ORM_MAINTENANCE_COORDINATOR_PID:-}"
+    [[ "$coordinator" =~ ^[1-9][0-9]*$ ]] || exit 80
+    while kill -0 "$coordinator" 2>/dev/null; do sleep 0.02; done
+    rm -- "$root/apply-paused"
+    exit 43
+fi
 if [[ -e "$ORM_MAINTENANCE_TEST_ROOT/apply.fail" ]]; then
     : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
     chmod 0600 "$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
@@ -196,7 +221,12 @@ root="$ORM_MAINTENANCE_TEST_ROOT"
 args=" $* "
 printf '%s\n' "$*" >>"$root/systemctl.calls"
 case "$1" in
-    list-jobs) exit 0 ;;
+    list-jobs)
+        if [[ -e "$root/system-job-pending" ]]; then
+            printf '1 orm-provider-events.service start running\n'
+        fi
+        exit 0
+        ;;
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
         printf 'orm-metrics-collect@.timer static -\n'
@@ -232,7 +262,34 @@ case "$1" in
                 printf '%s loaded inactive dead ORM update fixture\n' "$unit"
             fi
         elif [[ "$args" == *"--type=service "* ]]; then
-            printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
+            if [[ -e "$root/pause-at-timers-stopped" && -f "$root/var/cpanel/orm/updates/maintenance.journal.json" ]]; then
+                phase="$(/usr/bin/perl -MJSON::PP -e 'local $/; print decode_json(<>)->{phase}' \
+                    "$root/var/cpanel/orm/updates/maintenance.journal.json")"
+                if [[ "$phase" == timers_stopped ]]; then
+                    : >"$root/oneshot-paused"
+                    printf '%s\n' "$PPID" >"$root/timeout-pid"
+                    coordinator="$(/usr/bin/perl -MJSON::PP -e 'local $/; print decode_json(<>)->{coordinator_pid}' \
+                        "$root/var/cpanel/orm/updates/maintenance.journal.json")"
+                    while kill -0 "$coordinator" 2>/dev/null; do sleep 0.02; done
+                    rm -- "$root/oneshot-paused"
+                    : >"$root/oneshot-pause-exited"
+                    exit 75
+                fi
+            fi
+            if [[ -e "$root/oneshot-started" ]]; then
+                polls="$(cat -- "$root/oneshot-polls")"
+                polls=$((polls + 1))
+                printf '%s\n' "$polls" >"$root/oneshot-polls"
+                if (( polls < 2 )); then
+                    printf 'orm-provider-events.service loaded active running ORM provider events\n'
+                else
+                    rm -- "$root/oneshot-started"
+                    : >"$root/oneshot-drained"
+                    printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
+                fi
+            else
+                printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
+            fi
         else
             exit 2
         fi
@@ -257,6 +314,13 @@ case "$1" in
     stop|start)
         if [[ "${2:-}" == orm-provider-events.timer ]]; then
             printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/timer-state"
+            if [[ "$1" == stop && -e "$root/delayed-one-shot" ]]; then
+                : >"$root/oneshot-started"
+                printf '0\n' >"$root/oneshot-polls"
+            fi
+            if [[ "$1" == stop && -e "$root/delayed-job-after-stop" ]]; then
+                : >"$root/system-job-pending"
+            fi
             exit 0
         fi
         if [[ "${2:-}" == orm-broker.service ]]; then
@@ -283,6 +347,8 @@ artifact_digest="$(printf '%064d' 0 | tr '0' 'a')"
 job_one="11111111111111111111111111111111"
 job_two="22222222222222222222222222222222"
 job_active="33333333333333333333333333333333"
+job_pending="55555555555555555555555555555555"
+job_crash="66666666666666666666666666666666"
 preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
     my $plan = {
         installedVersion => "1.0.0",
@@ -350,11 +416,14 @@ read_journal_phase() {
         | /usr/bin/perl -MJSON::PP -e 'local $/; my $v=decode_json(<>); print $v->{phase}'
 }
 
+: >"$root/delayed-one-shot"
 write_job "$job_one"
 run_coordinator "$job_one"
 [[ "$(read_journal_phase)" == complete ]]
 [[ ! -e "$state/maintenance.json" ]]
 [[ "$(cat -- "$root/timer-state")" == active ]]
+[[ -e "$root/oneshot-drained" && "$(cat -- "$root/oneshot-polls")" -ge 2 ]]
+rm -- "$root/delayed-one-shot" "$root/oneshot-drained" "$root/oneshot-polls"
 [[ "$(grep -c '^stop orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 [[ "$(grep -c '^start orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 ! grep -Eq '^(stop|start) orm-broker\.service$' "$root/systemctl.calls"
@@ -458,6 +527,90 @@ run_recovery "$job_two"
 [[ "$(grep -c '^broker_starting ' "$root/start-fence.calls")" == 2 ]]
 flock -u "$lifecycle_fd"
 [[ "$(run_verify "$job_two")" == rolled_back ]]
+flock -x "$lifecycle_fd"
+
+# A systemd job that appears after timer shutdown must block apply and recovery
+# until systemd reports that the job has settled.
+rm -f -- "$root/apply-called"
+: >"$root/delayed-job-after-stop"
+write_job "$job_pending"
+if run_coordinator "$job_pending"; then
+    printf 'A pending ORM systemd job must block maintenance apply.\n' >&2
+    exit 1
+fi
+[[ "$(read_journal_phase)" == recovery_required ]]
+[[ -f "$state/maintenance.json" && -e "$root/system-job-pending" ]]
+[[ "$(cat -- "$root/timer-state")" == inactive ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ ! -e "$root/apply-called" ]]
+if run_recovery "$job_pending"; then
+    printf 'Recovery must wait while an ORM systemd job remains pending.\n' >&2
+    exit 1
+fi
+[[ "$(read_journal_phase)" == recovery_required && -f "$state/maintenance.json" ]]
+rm -- "$root/system-job-pending" "$root/delayed-job-after-stop"
+run_recovery "$job_pending"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ -S "$root/run/orm/broker.sock" ]]
+flock -u "$lifecycle_fd"
+[[ "$(run_verify "$job_pending")" == rolled_back ]]
+flock -x "$lifecycle_fd"
+
+# Kill the coordinator at the durable timers_stopped phase. The admission
+# marker and old package remain; recovery must restore the original state
+# without starting an apply transaction.
+rm -f -- "$root/apply-called"
+: >"$root/pause-at-timers-stopped"
+write_job "$job_crash"
+/usr/bin/perl "$repo_root/bin/orm-maintenance-coordinator.pl" "$job_crash" --fixture \
+    >"$root/crash-coordinator.out" 2>"$root/crash-coordinator.err" &
+coordinator_pid=$!
+for _ in $(seq 1 200); do
+    if [[ -e "$root/oneshot-paused" ]]; then break; fi
+    if ! kill -0 "$coordinator_pid" 2>/dev/null; then
+        cat -- "$root/crash-coordinator.err" >&2
+        printf 'Coordinator exited before the interruption point.\n' >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+[[ -e "$root/oneshot-paused" && "$(read_journal_phase)" == timers_stopped ]]
+kill -KILL "$coordinator_pid"
+set +e
+wait "$coordinator_pid"
+coordinator_status=$?
+set -e
+[[ "$coordinator_status" == 137 ]]
+coordinator_pid=''
+for _ in $(seq 1 200); do
+    [[ -e "$root/oneshot-pause-exited" ]] && break
+    sleep 0.05
+done
+[[ -e "$root/oneshot-pause-exited" ]]
+timeout_pid="$(cat -- "$root/timeout-pid")"
+for _ in $(seq 1 200); do
+    kill -0 "$timeout_pid" 2>/dev/null || break
+    sleep 0.05
+done
+! kill -0 "$timeout_pid" 2>/dev/null
+rm -- "$root/pause-at-timers-stopped"
+[[ "$(read_journal_phase)" == timers_stopped ]]
+[[ -f "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == inactive ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ -S "$root/run/orm/broker.sock" ]]
+[[ ! -e "$root/apply-called" ]]
+run_recovery "$job_crash"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ -S "$root/run/orm/broker.sock" ]]
+flock -u "$lifecycle_fd"
+[[ "$(run_verify "$job_crash")" == rolled_back ]]
 
 # A display-only release may skip the maintenance journal, but its apply child
 # still runs under the coordinator's lifecycle lock. Preserve only that
