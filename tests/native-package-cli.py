@@ -45,6 +45,7 @@ def check_update_interlock():
         with patch.object(cli, 'UPDATE_DIR', updates), patch.object(cli, 'STATE_PARENT', root), \
                 patch.object(cli, 'STATE_DIR', state), patch.object(cli, 'LIFECYCLE_LOCK', lock_path), \
                 patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', return_value=False), \
                 patch.object(cli.subprocess, 'run') as launch:
             assert cli._no_retained_update_transaction()
             os.mkdir(updates, 0o700)
