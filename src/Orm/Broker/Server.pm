@@ -32,6 +32,7 @@ sub run {
     my $account_root = $args{account_root} // '/var/cpanel/users';
     my $maintenance_lock_path = $args{maintenance_lock_path} // '/var/cpanel/orm/updates/maintenance.lock';
     my $maintenance_marker_path = $args{maintenance_marker_path} // '/var/cpanel/orm/updates/maintenance.json';
+    my $lifecycle_lock_path = $args{lifecycle_lock_path} // '/run/lock/orm-lifecycle.lock';
     die "ORM broker requires Linux\n" if $^O ne 'linux';
     die "ORM broker must run as root\n" if $> != 0;
     die "ORM broker socket path must be absolute\n" if $socket_path !~ m{\A/};
@@ -88,7 +89,7 @@ sub run {
             die "ORM broker could not configure its listener\n" if !defined($listener_flags)
                 || !fcntl($listener, F_SETFL, $listener_flags | O_NONBLOCK);
             return $listener;
-        }
+        }, 1, $lifecycle_lock_path
     );
     die "ORM broker startup is blocked by maintenance or unsafe admission state\n"
         if !defined($server);
@@ -275,7 +276,7 @@ sub run {
 }
 
 sub _acquire_maintenance_admission {
-    my ($lock_path, $marker_path, $expected_uid, $expected_gid) = @_;
+    my ($lock_path, $marker_path, $expected_uid, $expected_gid, $allow_startup, $lifecycle_lock_path) = @_;
     $expected_uid = 0 if !defined($expected_uid);
     $expected_gid = 0 if !defined($expected_gid);
     return undef if !defined($lock_path) || !defined($marker_path)
@@ -307,7 +308,15 @@ sub _acquire_maintenance_admission {
     }
 
     my @marker = lstat($marker_path);
-    if (@marker || !$!{ENOENT}) {
+    if (@marker) {
+        if (!$allow_startup || !_maintenance_startup_authorized(
+            $lock_path, $marker_path, $lifecycle_lock_path // '/run/lock/orm-lifecycle.lock',
+            $expected_uid, $expected_gid
+        )) {
+            close($lock);
+            return undef;
+        }
+    } elsif (!$!{ENOENT}) {
         close($lock);
         return undef;
     }
@@ -315,10 +324,10 @@ sub _acquire_maintenance_admission {
 }
 
 sub _with_maintenance_admission {
-    my ($lock_path, $marker_path, $expected_uid, $expected_gid, $action) = @_;
+    my ($lock_path, $marker_path, $expected_uid, $expected_gid, $action, $allow_startup, $lifecycle_lock_path) = @_;
     return undef if ref($action) ne 'CODE';
     my $lock = _acquire_maintenance_admission(
-        $lock_path, $marker_path, $expected_uid, $expected_gid
+        $lock_path, $marker_path, $expected_uid, $expected_gid, $allow_startup, $lifecycle_lock_path
     );
     return undef if !defined($lock);
 
@@ -336,6 +345,103 @@ sub _with_maintenance_admission {
     die $error if !$succeeded;
     die "ORM broker could not release its maintenance admission lock\n" if !$closed;
     return $result;
+}
+
+sub _private_json_record {
+    my ($path, $expected_uid, $expected_gid, $mode, $limit, $schema) = @_;
+    sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+    my @opened = stat($file);
+    my @named = lstat($path);
+    if (!@opened || !@named || !S_ISREG($opened[2]) || !S_ISREG($named[2])
+        || $opened[0] != $named[0] || $opened[1] != $named[1]
+        || $opened[4] != $expected_uid || $opened[5] != $expected_gid
+        || $named[4] != $expected_uid || $named[5] != $expected_gid
+        || $opened[3] != 1 || $named[3] != 1
+        || ($opened[2] & 07777) != $mode || ($named[2] & 07777) != $mode
+        || $opened[7] > $limit) {
+        close($file);
+        return;
+    }
+    my $content = '';
+    while (1) {
+        my $n = sysread($file, my $chunk, 2048);
+        if (!defined($n)) { close($file); return }
+        last if $n == 0;
+        $content .= $chunk;
+        if (length($content) > $limit) { close($file); return }
+    }
+    close($file) or return;
+    my $value = eval { JSON::PP::decode_json($content) };
+    return if $@ || ref($value) ne 'HASH' || ($value->{schema} // '') ne $schema;
+    return $value;
+}
+
+sub _proc_start_ticks {
+    my ($pid) = @_;
+    return if !defined($pid) || $pid !~ /\A[1-9][0-9]{0,9}\z/;
+    open my $stat, '<', "/proc/$pid/stat" or return;
+    my $line = <$stat>;
+    close($stat);
+    return if !defined($line) || $line !~ /\A[0-9]+ \(.*\) (.*)\z/s;
+    my @fields = split /\s+/, $1;
+    return if @fields < 20 || $fields[19] !~ /\A[1-9][0-9]{0,20}\z/;
+    return $fields[19];
+}
+
+sub _maintenance_startup_authorized {
+    my ($lock_path, $marker_path, $lifecycle_path, $expected_uid, $expected_gid) = @_;
+    return 0 if !defined($lifecycle_path) || $lifecycle_path !~ m{\A/}
+        || $lifecycle_path =~ m{//|(?:\A|/)\.\.?(/|\z)};
+    my $directory = dirname($marker_path);
+    my $marker = _private_json_record($marker_path, $expected_uid, $expected_gid, 0600, 4096,
+        'orm-maintenance-marker-v1');
+    my $journal = _private_json_record("$directory/maintenance.journal.json", $expected_uid,
+        $expected_gid, 0600, 65536, 'orm-maintenance-journal-v1');
+    my $coordinator_start_ticks = defined($marker) ? _proc_start_ticks($marker->{coordinator_pid}) : undef;
+    return 0 if !defined($marker) || !defined($journal)
+        || ($marker->{phase} // '') ne 'broker_starting'
+        || ($journal->{phase} // '') ne 'broker_starting'
+        || ($marker->{job_id} // '') !~ /\A[a-f0-9]{32}\z/
+        || ($journal->{job_id} // '') ne $marker->{job_id}
+        || ($marker->{candidate_version} // '') ne ($journal->{candidate_version} // '')
+        || ($marker->{artifact_sha256} // '') ne ($journal->{artifact_sha256} // '')
+        || ($marker->{preview_plan_sha256} // '') ne ($journal->{preview_plan_sha256} // '')
+        || ($marker->{coordinator_pid} // '') !~ /\A[1-9][0-9]{0,9}\z/
+        || ($marker->{coordinator_start_ticks} // '') !~ /\A[1-9][0-9]{0,20}\z/
+        || ($marker->{lifecycle_fd} // '') !~ /\A[0-9]{1,4}\z/
+        || ($marker->{admission_fd} // '') !~ /\A[0-9]{1,4}\z/
+        || ($journal->{coordinator_pid} // '') ne $marker->{coordinator_pid}
+        || ($journal->{coordinator_start_ticks} // '') ne $marker->{coordinator_start_ticks}
+        || ($journal->{lifecycle_fd} // '') ne $marker->{lifecycle_fd}
+        || ($journal->{admission_fd} // '') ne $marker->{admission_fd}
+        || !defined($coordinator_start_ticks)
+        || $coordinator_start_ticks ne $marker->{coordinator_start_ticks};
+
+    my @life_path = lstat($lifecycle_path);
+    my @life_fd = stat("/proc/$marker->{coordinator_pid}/fd/$marker->{lifecycle_fd}");
+    return 0 if !@life_path || !@life_fd || !S_ISREG($life_path[2]) || !S_ISREG($life_fd[2])
+        || $life_path[4] != $expected_uid || $life_path[5] != $expected_gid
+        || $life_path[3] != 1 || ($life_path[2] & 07777) != 0600
+        || $life_fd[4] != $expected_uid || $life_fd[5] != $expected_gid
+        || $life_fd[3] != 1 || ($life_fd[2] & 07777) != 0600
+        || $life_path[0] != $life_fd[0] || $life_path[1] != $life_fd[1];
+
+    my @admission_path = lstat($lock_path);
+    my @admission_fd = stat("/proc/$marker->{coordinator_pid}/fd/$marker->{admission_fd}");
+    return 0 if !@admission_path || !@admission_fd || !S_ISREG($admission_path[2])
+        || !S_ISREG($admission_fd[2]) || $admission_path[4] != $expected_uid
+        || $admission_path[5] != $expected_gid || $admission_path[3] != 1
+        || ($admission_path[2] & 07777) != 0600 || $admission_path[7] != 0
+        || $admission_fd[4] != $expected_uid || $admission_fd[5] != $expected_gid
+        || $admission_fd[3] != 1 || ($admission_fd[2] & 07777) != 0600
+        || $admission_path[0] != $admission_fd[0] || $admission_path[1] != $admission_fd[1];
+
+    sysopen(my $probe, $lifecycle_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return 0;
+    my $shared = flock($probe, LOCK_SH | LOCK_NB);
+    my $lock_error = 0 + $!;
+    close($probe);
+    return 0 if $shared || ($lock_error != EWOULDBLOCK && $lock_error != EAGAIN);
+    return 1;
 }
 
 sub _rate_allowed {

@@ -4,11 +4,11 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 source "$ORM_PACKAGE_ROOT/release-lib.sh"
 
 if [[ "${1:-}" == --help ]]; then
-    printf 'Usage: sudo bash packaging/apply-release.sh METADATA SIGNATURE ARCHIVE TRUSTED_KEY_DIR INSTALLED_VERSION [INSTALL_MANIFEST [TEST_TARGET_ROOT [EXPECTED_CANDIDATE_VERSION EXPECTED_ARTIFACT_SHA256]]]\n'
+    printf 'Usage: sudo bash packaging/apply-release.sh METADATA SIGNATURE ARCHIVE TRUSTED_KEY_DIR INSTALLED_VERSION [INSTALL_MANIFEST [TEST_TARGET_ROOT [EXPECTED_CANDIDATE_VERSION EXPECTED_ARTIFACT_SHA256 [EXPECTED_PREVIEW_PLAN_SHA256]]]]\n'
     printf 'Applies a verified release to an exact, conflict-free v3 installation. Test root remaps fixed targets for Linux fixtures.\n'
     exit 0
 fi
-[[ $# -ge 5 && $# -le 9 ]] || orm_die 'expected metadata, signature, archive, trusted key directory, installed version, and optional manifest/test root/release identity.'
+[[ $# -ge 5 && $# -le 10 ]] || orm_die 'expected metadata, signature, archive, trusted key directory, installed version, and optional manifest/test root/release identity/preview fingerprint.'
 [[ "$(id -u)" -eq 0 ]] || orm_die 'run release apply as root.'
 
 metadata="$1"
@@ -20,6 +20,7 @@ install_manifest="${6:-$ORM_INSTALL_MANIFEST}"
 test_target_root="${7:-}"
 expected_candidate_version="${8:-}"
 expected_artifact_sha256="${9:-}"
+expected_preview_plan_sha256="${10:-}"
 [[ ( -z "$expected_candidate_version" && -z "$expected_artifact_sha256" ) \
     || ( -n "$expected_candidate_version" && -n "$expected_artifact_sha256" ) ]] \
     || orm_die 'expected candidate version and artifact digest must be supplied together.'
@@ -28,6 +29,10 @@ if [[ -n "$expected_candidate_version" ]]; then
         || orm_die 'expected candidate version is invalid.'
     [[ "$expected_artifact_sha256" =~ ^[a-f0-9]{64}$ ]] \
         || orm_die 'expected artifact digest is invalid.'
+    if [[ -n "$expected_preview_plan_sha256" ]]; then
+        [[ "$expected_preview_plan_sha256" =~ ^[a-f0-9]{64}$ ]] \
+            || orm_die 'expected preview plan digest is invalid.'
+    fi
 fi
 if [[ -n "$test_target_root" ]]; then
     [[ "$test_target_root" == /* && -d "$test_target_root" && ! -L "$test_target_root" ]] \
@@ -74,8 +79,18 @@ install -d -o root -g root -m 0700 -- "$state_root" \
 [[ -d "$state_root" && ! -L "$state_root" \
     && "$(stat -c '%u:%a' -- "$state_root")" == 0:700 ]] \
     || orm_die 'the persistent updater state directory must be root-owned with mode 0700.'
-orm_prepare_maintenance_admission "$state_root" \
-    || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
+if [[ -n "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
+    [[ -n "$expected_candidate_version" && -n "$expected_artifact_sha256" \
+        && -n "$expected_preview_plan_sha256" && "$test_target_root" == '' ]] \
+        || orm_die 'an owned maintenance window requires a live signed release identity.'
+    "$ORM_PERL" "$ORM_3RDPARTY/bin/orm-maintenance-journal.pl" validate-apply \
+        "$ORM_MAINTENANCE_JOB_ID" "$installed_version" "$expected_candidate_version" \
+        "$expected_artifact_sha256" "$expected_preview_plan_sha256" \
+        || orm_die 'the signed apply is not inside its owned, locked maintenance window.'
+else
+    orm_prepare_maintenance_admission "$state_root" \
+        || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
+fi
 audit_file="$state_root/update-audit.jsonl"
 [[ ! -L "$audit_file" && ( ! -e "$audit_file" || -f "$audit_file" ) ]] \
     || orm_die 'the updater audit path is unsafe.'
@@ -333,6 +348,25 @@ write_journal() {
 
 # Verify and compare while holding the same lock used by install and uninstall.
 write_preview
+if [[ -n "$expected_preview_plan_sha256" ]]; then
+    actual_preview_plan_sha256="$("$ORM_PERL" -MJSON::PP -MDigest::SHA=sha256_hex -e '
+        local $/;
+        my $preview = decode_json(<STDIN>);
+        ref($preview) eq "HASH" && ref($preview->{release}) eq "HASH"
+            && ref($preview->{summary}) eq "HASH" && ref($preview->{fileActions}) eq "ARRAY"
+            or die "invalid preview plan\n";
+        my $plan = {
+            installedVersion => $preview->{installedVersion},
+            candidateVersion => $preview->{candidateVersion},
+            release => $preview->{release},
+            summary => $preview->{summary},
+            fileActions => $preview->{fileActions},
+        };
+        print sha256_hex(JSON::PP->new->canonical->utf8->encode($plan)), "\n";
+    ' <"$preview_file")" || orm_die 'could not fingerprint the verified release plan.'
+    [[ "$actual_preview_plan_sha256" == "$expected_preview_plan_sha256" ]] \
+        || orm_die 'the verified release file plan no longer matches the operator confirmation.'
+fi
 tar --extract --gzip --file "$archive" --directory "$staging" \
     --no-same-owner --no-same-permissions "orm-$candidate_version" \
     || orm_die 'verified release could not be staged.'

@@ -96,8 +96,8 @@ $maintenancePreview['fileActions'][0]['action'] = 'replace';
 $maintenancePreview['fileActions'][0]['requiresReview'] = false;
 $activePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
     static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => "active\n"]);
-$assert($activePreflight['required'] && !$activePreflight['ready'] && $activePreflight['state'] === 'active',
-    'an active broker blocks a maintenance-required preview');
+$assert($activePreflight['required'] && $activePreflight['ready'] && $activePreflight['state'] === 'active',
+    'an active broker can use the installed coordinator for a maintenance-required preview');
 $inactivePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
     static fn (array $argv, array $environment): array => in_array('is-active', $argv, true)
         ? ['exit_code' => 3, 'stdout' => "inactive\n"] : ['exit_code' => 0, 'stdout' => '']);
@@ -205,7 +205,6 @@ $assert(($notConfirmed['ok'] ?? true) === false && !$runnerCalled, 'an unconfirm
 
 if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $assert(function_exists('posix_geteuid') && posix_geteuid() === 0, 'fixed-path queue integration runs as root');
-    $jobFilesBefore = glob('/var/cpanel/orm/updates/jobs/*.json') ?: [];
     $queuePreview = array_replace_recursive(
         $preview,
         ['fileActions' => [['key' => 'broker_handler', 'action' => 'replace']]]
@@ -222,12 +221,11 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         $activeLaunchCalled = true;
         return ['exit_code' => 0, 'stdout' => ''];
     });
-    $jobFilesAfterActiveRefusal = glob('/var/cpanel/orm/updates/jobs/*.json') ?: [];
-    $assert(($activeSubmission['ok'] ?? true) === false
-        && ($activeSubmission['brokerState'] ?? null) === 'active'
-        && !$activeLaunchCalled
-        && count($jobFilesAfterActiveRefusal) === count($jobFilesBefore),
-        'an active broker is rejected before a job record or systemd-run unit is created');
+    $activeJobFile = '/var/cpanel/orm/updates/jobs/' . ($activeSubmission['jobId'] ?? '') . '.json';
+    $assert(($activeSubmission['ok'] ?? false) === true && $activeLaunchCalled
+        && preg_match('/\A\/var\/cpanel\/orm\/updates\/jobs\/[a-f0-9]{32}\.json\z/D', $activeJobFile) === 1
+        && is_file($activeJobFile) && unlink($activeJobFile),
+        'an active broker queues a maintenance-required update through the verified coordinator');
 
     $activeSafeProbeCalled = false;
     $activeSafeLaunchCalled = false;

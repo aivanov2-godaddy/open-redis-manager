@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/src/Orm/Security/SessionRequestGuard.php';
 require dirname(__DIR__) . '/src/Orm/Update/ReleasePreview.php';
+require dirname(__DIR__) . '/src/Orm/Update/ReleaseApplyJob.php';
 
+use Orm\Update\ReleaseApplyJob;
 use Orm\Update\ReleasePreview;
 
 $allowedTargets = [
@@ -62,6 +64,17 @@ $assert($result['candidateVersion'] === '0.2.0', 'candidate version is returned'
 $assert($result['fileActions'][0]['key'] === 'whm_cgi', 'file action is returned in normalized form');
 $assert($result['release']['stateMigrations'] === 'none', 'signed no-migration contract is returned for operator review');
 $assert($result['release']['sourceCommit'] === str_repeat('a', 40), 'signed source commit is returned for operator review');
+$assert(is_string($result['previewPlanSha256'] ?? null)
+    && ReleaseApplyJob::previewPlanDigest($result) === $result['previewPlanSha256'],
+    'the user confirmation digest binds the full signed preview and the sanitized display projection');
+$changedPlan = $result;
+$changedPlan['previewPlan']['summary']['add']++;
+$assert(ReleaseApplyJob::previewPlanDigest($changedPlan) === null,
+    'a signed-preview plan change invalidates its displayed confirmation digest');
+$changedDisplay = $result;
+$changedDisplay['fileActions'][0]['target'] = '/etc/systemd/system/orm-broker.service';
+$assert(ReleaseApplyJob::previewPlanDigest($changedDisplay) === null,
+    'a sanitized displayed action cannot diverge from the signed preview plan');
 $assert(!array_key_exists('mutationsApplied', $result), 'UI result does not expose arbitrary verifier fields');
 $systemdAction = $valid;
 $systemdAction['fileActions'][0]['target'] = '/etc/systemd/system/orm-broker.service';

@@ -1,10 +1,12 @@
 # Recovering an interrupted ORM file update
 
+ORM updates have two recovery layers: the file transaction workspace and, for broker/service-unit maintenance, an outer maintenance journal. Resolve any retained file transaction first; only then use maintenance recovery to verify the installed package and restore the recorded service/timer states.
+
 `packaging/apply-release.sh` writes its transaction workspace under `/var/cpanel/orm/updates/transaction.*` before replacing managed files. Ordinary command failures trigger an automatic rollback. A handled interruption during a file or manifest rename is included in rollback; unknown content or a surviving temporary file retains recovery material for review. Not every interruption window is recoverable: see the limitations below before relying on this mechanism.
 
 ## Current limitations
 
-- Queued or running WHM update jobs are not automatically reconciled solely from systemd status. An unconfirmed launch also leaves the job queued, since the manager may have accepted it. A collected transient unit can disappear, and a unit can report `inactive` while its start job is waiting. These states can block later updates until an administrator investigates; there is no automatic stale-job recovery barrier yet. Check systemd jobs, processes and retained transaction state before attempting recovery or another update.
+- WHM reconciles unfinished jobs against the bounded job record, systemd job/unit state, and retained maintenance/file-transaction journals; it does not automatically retry an apply. A transient unit can disappear, and `inactive` alone does not prove that no start job is pending. Ambiguous states block later updates until an administrator checks systemd jobs, processes, markers and retained transaction state.
 - SIGKILL, a machine reset, and power loss can interrupt workspace preparation, directory creation, temporary-file creation, journal publication, completion, or workspace cleanup. These windows are not all covered by the recovery command, and the journal and file changes are not guaranteed durable across power loss.
 - A signal while creating a new target directory can leave a directory outside the recorded rollback list. A hard interruption can also leave temporary files or incomplete transaction material. Preserve unexpected files and use a host snapshot or administrator review; do not assume recovery has removed every extra file.
 - Path checks do not establish race-proof protection against a writable or replaceable parent directory. Updates require trusted, administrator-controlled parent directories; safe exclusion of hostile parent changes remains a validation gate.
@@ -49,7 +51,7 @@ Use the transaction journal and installed manifest to inspect every action:
 - For each `adopt`, preserve the existing file; adoption only adds its exact signed identity to the new manifest, and rollback restores the old manifest without changing that file.
 - For each `normalize`, require the original digest recorded in the journal and a backup that normalizes to the signed candidate; restore the backup on rollback.
 - Restore `install-manifest.old` to the installed-manifest path using a same-directory temporary file, root ownership, mode `0600`, and atomic rename.
-- If a systemd unit was changed while the broker was inactive, run `systemctl daemon-reload` after restoring all unit files. The updater refuses broker/systemd changes while the broker is active.
+- If a systemd unit was changed, run `systemctl daemon-reload` after restoring all unit files. For releases using the maintenance coordinator, keep the maintenance marker in place until the separate outer recovery procedure verifies the restored package and original service state.
 - Verify the restored manifest against all installed ORM files, verify WHM registration, and confirm the broker's previous enabled/active state before removing the retained transaction directory.
 
 The updater does not modify Redis/Valkey instance data, account records, credentials, backend choice, provider policy, cPanel plugin registration, or WHM AppConfig. Do not restore or remove those paths as part of ORM update recovery. If any file is missing from the recovery workspace, its digest differs unexpectedly, or service state cannot be verified, stop and use the host snapshot with cPanel support rather than guessing.
@@ -57,3 +59,15 @@ The updater does not modify Redis/Valkey instance data, account records, credent
 Linux integration CI exercises a hard process termination after an atomic managed-file replacement but before the next journal checkpoint. It verifies that the prior manifest, root-owned transaction journal, and file backup remain available, that account and Redis fixture data is unchanged, that no success audit entry is written, and that a retry fails closed. This is isolated fixture evidence; it does not replace live cPanel interruption and manual-recovery validation.
 
 The audit log at `/var/cpanel/orm/updates/update-audit.jsonl` contains fixed metadata fields (actor, versions, artifact digest, timestamp and outcome). New apply and recovery records include the root-private transaction ID; the current WHM viewer also accepts older records without it. It exports only normalized outcome, state, and root/global actor fields, so versions, digests, and transaction IDs remain private. The ID provides an association for future reconciliation; it does not itself make apply audit writes idempotent or implement completed-transaction finalization. Process termination can occur before an outcome record is appended; inspect the retained journal and workspace together, subject to the limitations above.
+
+## Outer maintenance recovery
+
+The maintenance journal protects the broker/WHM admission barrier and records the original broker and ORM timer states while a maintenance-required release is applied. If the coordinator reports recovery required, do not remove its marker, start the broker, or queue another update manually. First inspect the file transaction state using the steps above. If a `transaction.*` workspace remains, complete its separately verified recovery with `recover-release.sh`; maintenance recovery refuses to proceed while a file transaction remains.
+
+After the file transaction is resolved, use the installed root-only command with the exact 32-character update job ID shown by the sanitized WHM job status:
+
+```sh
+sudo bash /usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh JOB_ID
+```
+
+The recovery tool checks the durable journal, exact installed manifest and file set, broker identity/readiness, and original timer/broker states before reopening admissions. It accepts only the recorded old or candidate package state, never reapplies a release, and retains the marker when any state is ambiguous. It restores the prior service enablement/activity and timer activity only after verification. If the installed coordinator or recovery tool is missing, use the exact reviewed source revision that created the journal. This path has isolated fixture coverage but has not yet been validated on a live disposable cPanel host.

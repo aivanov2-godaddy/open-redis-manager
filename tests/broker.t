@@ -80,6 +80,77 @@ ok(!defined($blocked_startup) && !$blocked_startup_called,
     'refuse service startup before socket bind while a durable maintenance marker exists');
 unlink $maintenance_marker_path or die "could not remove maintenance marker fixture: $!";
 
+my $lifecycle_lock_path = "$maintenance_dir/lifecycle.lock";
+open my $lifecycle_lock, '>', $lifecycle_lock_path or die "could not create lifecycle lock fixture: $!";
+close $lifecycle_lock or die "could not close lifecycle lock fixture: $!";
+chmod 0600, $lifecycle_lock_path or die "could not secure lifecycle lock fixture: $!";
+open $lifecycle_lock, '+<', $lifecycle_lock_path or die "could not open lifecycle lock fixture: $!";
+flock($lifecycle_lock, LOCK_EX | LOCK_NB) or die "could not hold lifecycle lock fixture: $!";
+open my $coordinator_admission, '+<', $maintenance_lock_path
+    or die "could not open coordinator admission descriptor fixture: $!";
+my $coordinator_pid = $$;
+open my $process_stat, '<', "/proc/$$/stat" or die "could not read coordinator process identity: $!";
+my $process_stat_line = <$process_stat>;
+close $process_stat or die "could not close coordinator process identity: $!";
+$process_stat_line =~ /\A[0-9]+ \(.*\) (.*)\z/s or die "could not parse coordinator process identity";
+my @process_stat_fields = split /\s+/, $1;
+my $coordinator_start_ticks = $process_stat_fields[19];
+$coordinator_start_ticks =~ /\A[1-9][0-9]*\z/ or die "coordinator process start identity is invalid";
+my $job_id = 'a' x 32;
+my $digest = 'b' x 64;
+my $candidate_version = '0.2.0';
+my $coordinator_identity = {
+    coordinator_pid => "$coordinator_pid",
+    coordinator_start_ticks => "$coordinator_start_ticks",
+    lifecycle_fd => "" . fileno($lifecycle_lock),
+    admission_fd => "" . fileno($coordinator_admission),
+};
+my $maintenance_journal = {
+    schema => 'orm-maintenance-journal-v1', phase => 'broker_starting',
+    job_id => $job_id, candidate_version => $candidate_version,
+    artifact_sha256 => $digest, preview_plan_sha256 => $digest,
+    %{$coordinator_identity},
+};
+my $maintenance_startup_marker = {
+    schema => 'orm-maintenance-marker-v1', phase => 'broker_starting',
+    job_id => $job_id, candidate_version => $candidate_version,
+    artifact_sha256 => $digest, preview_plan_sha256 => $digest,
+    %{$coordinator_identity},
+};
+for my $fixture ([$maintenance_marker_path, $maintenance_startup_marker],
+    ["$maintenance_dir/maintenance.journal.json", $maintenance_journal]) {
+    open my $fixture_file, '>', $fixture->[0] or die "could not create startup authorization fixture: $!";
+    print {$fixture_file} JSON::PP->new->canonical->encode($fixture->[1]), "\n";
+    close $fixture_file or die "could not close startup authorization fixture: $!";
+    chmod 0600, $fixture->[0] or die "could not secure startup authorization fixture: $!";
+}
+my $fenced_startup_called = 0;
+my $fenced_startup = Orm::Broker::Server::_with_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid,
+    sub { $fenced_startup_called = 1; return 1; }, 1, $lifecycle_lock_path
+);
+ok($fenced_startup_called && defined($fenced_startup) && $fenced_startup,
+    'allow only the verified broker_starting phase while the live coordinator holds the lifecycle lock');
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'keep ordinary broker requests blocked during the fenced broker startup phase');
+my $saved_startup_marker = "$maintenance_marker_path.saved";
+rename $maintenance_marker_path, $saved_startup_marker or die "could not save startup marker fixture: $!";
+open my $invalid_startup_marker, '>', $maintenance_marker_path or die "could not create invalid startup marker fixture: $!";
+print {$invalid_startup_marker} "{\"schema\":\"orm-maintenance-marker-v1\",\"phase\":\"broker_starting\",\"job_id\":\"", 'c' x 32, "\"}\n";
+close $invalid_startup_marker or die "could not close invalid startup marker fixture: $!";
+chmod 0600, $maintenance_marker_path or die "could not secure invalid startup marker fixture: $!";
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid, 1, $lifecycle_lock_path
+)), 'reject a broker_starting marker without a matching durable journal and live coordinator descriptors');
+unlink $maintenance_marker_path or die "could not remove invalid startup marker fixture: $!";
+rename $saved_startup_marker, $maintenance_marker_path or die "could not restore startup marker fixture: $!";
+unlink $maintenance_marker_path or die "could not remove startup marker fixture: $!";
+unlink "$maintenance_dir/maintenance.journal.json" or die "could not remove startup journal fixture: $!";
+flock($lifecycle_lock, LOCK_UN) or die "could not unlock lifecycle lock fixture: $!";
+close $lifecycle_lock or die "could not close lifecycle lock fixture: $!";
+close $coordinator_admission or die "could not close coordinator admission descriptor fixture: $!";
+
 open my $maintenance_busy_lock, '+<', $maintenance_lock_path
     or die "could not open maintenance lock fixture for contention: $!";
 flock($maintenance_busy_lock, LOCK_EX | LOCK_NB)

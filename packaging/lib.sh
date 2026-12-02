@@ -495,6 +495,11 @@ orm_package_file_map() {
         release_apply "$ORM_PACKAGE_ROOT/apply-release.sh" "$ORM_3RDPARTY/packaging/apply-release.sh" 755 \
         release_recover "$ORM_PACKAGE_ROOT/recover-release.sh" "$ORM_3RDPARTY/packaging/recover-release.sh" 755 \
         release_worker "$ORM_REPO_ROOT/bin/orm-update-worker.pl" "$ORM_3RDPARTY/bin/orm-update-worker.pl" 755 \
+        release_maintenance_shell "$ORM_PACKAGE_ROOT/maintain-release.sh" "$ORM_3RDPARTY/packaging/maintain-release.sh" 755 \
+        release_maintenance_coordinator "$ORM_REPO_ROOT/bin/orm-maintenance-coordinator.pl" "$ORM_3RDPARTY/bin/orm-maintenance-coordinator.pl" 755 \
+        release_maintenance_journal "$ORM_REPO_ROOT/bin/orm-maintenance-journal.pl" "$ORM_3RDPARTY/bin/orm-maintenance-journal.pl" 755 \
+        release_maintenance_recovery "$ORM_REPO_ROOT/bin/orm-maintenance-recovery.pl" "$ORM_3RDPARTY/bin/orm-maintenance-recovery.pl" 755 \
+        release_recover_maintenance "$ORM_PACKAGE_ROOT/recover-maintenance.sh" "$ORM_3RDPARTY/packaging/recover-maintenance.sh" 755 \
         release_package_lib "$ORM_PACKAGE_ROOT/lib.sh" "$ORM_3RDPARTY/packaging/lib.sh" 644 \
         release_verification_lib "$ORM_PACKAGE_ROOT/release-lib.sh" "$ORM_3RDPARTY/packaging/release-lib.sh" 644 \
         release_archive_inspector "$ORM_PACKAGE_ROOT/inspect-release-archive.pl" "$ORM_3RDPARTY/packaging/inspect-release-archive.pl" 644 \
@@ -642,6 +647,11 @@ orm_release_install_map_is_compatible() {
         'cpanel_group_icon|packaging/cpanel/icons/orm-cpanel-group-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-group-v4.svg|644'
         'cpanel_feature_icon_svg|packaging/cpanel/icons/orm-cpanel-feature-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.svg|644'
         'cpanel_feature_icon_png|packaging/cpanel/icons/orm-cpanel-feature-v4.png|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.png|644'
+        'release_maintenance_shell|packaging/maintain-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh|755'
+        'release_maintenance_coordinator|bin/orm-maintenance-coordinator.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl|755'
+        'release_maintenance_journal|bin/orm-maintenance-journal.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl|755'
+        'release_maintenance_recovery|bin/orm-maintenance-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl|755'
+        'release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755'
     )
     [[ -f "$candidate" && ! -L "$candidate" && -f "$installed" && ! -L "$installed" ]] || return 1
     cmp -s -- "$candidate" "$installed" && return 0
