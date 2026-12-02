@@ -41,6 +41,7 @@ def check_read_status():
         except JournalError:
             pass
         assert os.listdir(missing_lock) == [], 'read-only status created a lock file'
+        os.rmdir(missing_lock)
 
         try:
             with NativePackageJournal(root, uid):
