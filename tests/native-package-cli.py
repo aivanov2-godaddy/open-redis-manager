@@ -238,7 +238,7 @@ def main():
             try:
                 cli.submit()
                 raise AssertionError('unknown RPM state must block submission')
-            except cli.WorkerError:
+            except JournalError:
                 pass
             assert not os.path.exists(state), 'unknown package state must not create a durable job'
 
