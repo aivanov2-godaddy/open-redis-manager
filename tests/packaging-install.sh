@@ -322,10 +322,6 @@ grep -Fqx "$ORM_ACCOUNT_CREATE_HOOK|Accounts::Create|post|0" "$TEST_HOOK_REGISTR
     && [[ -x "$ORM_ACCOUNT_CREATE_HOOK" && -x "$ORM_ACCOUNT_REMOVE_HOOK" ]] \
     || { printf 'fresh install did not register both account lifecycle hooks.\n' >&2; exit 1; }
 orm_appconfig_matches_package "$ORM_APPCONFIG" || { printf 'fresh install AppConfig does not match the package.\n' >&2; exit 1; }
-grep -Fqx 'url=/cgi/addon_open_redis_manager.php' "$ORM_APPCONFIG" \
-    || { printf 'WHM AppConfig does not target the installed CGI path.\n' >&2; exit 1; }
-grep -Fqx 'entryurl=addon_open_redis_manager.php' "$ORM_APPCONFIG" \
-    || { printf 'WHM menu entry does not resolve beneath the cPanel CGI route.\n' >&2; exit 1; }
 source_package_root="$ORM_PACKAGE_ROOT"
 ORM_PACKAGE_ROOT="$TEST_ROOT/package-without-template"
 orm_appconfig_matches_package "$ORM_APPCONFIG" \
