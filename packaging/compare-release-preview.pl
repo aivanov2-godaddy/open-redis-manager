@@ -100,7 +100,12 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh
         /usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh
         /usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh
+        /usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh
+        /usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh
         /usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
         /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
         /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
         /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl
