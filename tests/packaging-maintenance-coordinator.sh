@@ -26,6 +26,27 @@ cp -- "$repo_root/bin/orm-maintenance-journal.pl" "$package/bin/orm-maintenance-
 cp -- "$repo_root/bin/orm-maintenance-recovery.pl" "$package/bin/orm-maintenance-recovery.pl"
 chmod 0755 "$package/bin/orm-maintenance-journal.pl" "$package/bin/orm-maintenance-recovery.pl"
 
+# Exercise the installed root-only wrapper with its expected singleton
+# coordinator metadata. This catches guard comparisons that omit a stat field.
+wrapper="$root/wrapper"
+install -d -o root -g root -m 0755 "$wrapper/packaging" "$wrapper/bin"
+cp -- "$repo_root/packaging/maintain-release.sh" "$wrapper/packaging/maintain-release.sh"
+cat >"$wrapper/packaging/lib.sh" <<'SH'
+ORM_3RDPARTY="$ORM_MAINTENANCE_TEST_ROOT/wrapper"
+ORM_PERL=/usr/bin/perl
+ORM_UPDATE_STATE_ROOT="$ORM_MAINTENANCE_TEST_ROOT/updates"
+orm_die() { printf 'ORM installer: %s\n' "$*" >&2; exit 1; }
+orm_acquire_lifecycle_lock() { :; }
+orm_prepare_maintenance_admission() { :; }
+SH
+cat >"$wrapper/bin/orm-maintenance-coordinator.pl" <<'PL'
+print "coordinator reached\n";
+PL
+chmod 0755 "$wrapper/packaging/maintain-release.sh" "$wrapper/bin/orm-maintenance-coordinator.pl"
+wrapper_output="$(ORM_MAINTENANCE_TEST_ROOT="$root" bash "$wrapper/packaging/maintain-release.sh" \
+    44444444444444444444444444444444)"
+[[ "$wrapper_output" == 'coordinator reached' ]]
+
 cat >"$package/packaging/lib.sh" <<'SH'
 orm_validate_install_manifest() { [[ -f "$1" ]]; }
 orm_install_manifest_version() { awk -F'|' 'NR == 2 { print $2 }' "$1"; }
