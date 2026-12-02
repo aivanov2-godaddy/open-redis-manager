@@ -168,6 +168,7 @@ case "$1" in
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
         printf 'orm-metrics-collect@.timer static -\n'
+        printf 'orm-metrics-collect@fixture.timer disabled\n'
         ;;
     list-units)
         if [[ "$args" == *"--type=timer "* ]]; then

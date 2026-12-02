@@ -236,7 +236,7 @@ sub unit_enablement_digest {
     for my $line (split /\n/, $out) {
         next if $line =~ /\A\s*\z/;
         my ($unit, $state) = split /\s+/, $line;
-        defined($state) && valid_timer_unit($unit)
+        defined($state) && valid_timer_unit($unit, 1)
             && $state =~ /\A(?:enabled|enabled-runtime|disabled|static|indirect|generated|transient|linked|masked|masked-runtime|alias)\z/
             or return;
         push @records, "$unit $state";
@@ -246,8 +246,10 @@ sub unit_enablement_digest {
 }
 
 sub valid_timer_unit {
-    my ($unit) = @_;
-    defined($unit) && $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@(?:[A-Za-z0-9_.-]+)?\.timer)\z/;
+    my ($unit, $allow_template) = @_;
+    return 0 if !defined($unit);
+    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
+    return $allow_template && $unit eq 'orm-metrics-collect@.timer';
 }
 
 sub timer_states {
