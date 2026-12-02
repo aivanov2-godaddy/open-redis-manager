@@ -283,7 +283,7 @@ sub _acquire_maintenance_admission {
         || ($directory_stat[2] & 07777) != 0700
         || !defined($directory_real) || $directory_real ne $directory;
 
-    sysopen(my $lock, $lock_path, O_RDONLY | O_NOFOLLOW) or return undef;
+    sysopen(my $lock, $lock_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
     my @opened = stat($lock);
     my @path = lstat($lock_path);
     if (!@opened || !@path || !S_ISREG($opened[2]) || !S_ISREG($path[2])

@@ -707,7 +707,8 @@ orm_prepare_maintenance_admission() {
     fi
     [[ -f "$lock_path" && ! -L "$lock_path" ]] || return 1
     metadata="$(stat -c '%u:%g:%a:%h:%s' -- "$lock_path" 2>/dev/null)" || return 1
-    [[ "$metadata" == '0:0:600:1:0' ]]
+    [[ "$metadata" == '0:0:600:1:0' ]] || return 1
+    [[ ! -e "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" ]]
 }
 
 orm_validate_legacy_managed_v1_instance_roots() {

@@ -6,6 +6,17 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-lifecycle-lock.XXXXXXXX")"
 chmod 0700 "$test_root"
 trap 'rm -rf -- "$test_root"' EXIT
+source "$repo_root/packaging/lib.sh"
+maintenance_state_root="$test_root/var/cpanel/orm/updates"
+orm_prepare_maintenance_admission "$maintenance_state_root" \
+    || { printf 'could not prepare the isolated maintenance admission state.\n' >&2; exit 1; }
+printf '{}\n' >"$maintenance_state_root/maintenance.json"
+chmod 0600 "$maintenance_state_root/maintenance.json"
+if orm_prepare_maintenance_admission "$maintenance_state_root"; then
+    printf 'packaging accepted a stale maintenance marker.\n' >&2
+    exit 1
+fi
+rm -f -- "$maintenance_state_root/maintenance.json"
 runner="$test_root/runner.sh"
 cat >"$runner" <<'RUNNER'
 #!/usr/bin/env bash

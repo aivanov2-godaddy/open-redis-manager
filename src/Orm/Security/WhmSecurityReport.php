@@ -129,6 +129,12 @@ final class WhmSecurityReport
     {
         $lockPath = $directory . '/maintenance.lock';
         $markerPath = $directory . '/maintenance.json';
+        $before = @lstat($lockPath);
+        if (!is_array($before) || (($before['mode'] ?? 0) & 0170000) !== 0100000
+            || ($before['uid'] ?? -1) !== $uid || ($before['gid'] ?? -1) !== $gid
+            || ($before['nlink'] ?? 0) !== 1 || (($before['mode'] ?? 0) & 07777) !== 0600) {
+            return null;
+        }
         $handle = @fopen($lockPath, 'r');
         if (!is_resource($handle)) {
             return null;
@@ -141,6 +147,8 @@ final class WhmSecurityReport
             || (($current['mode'] ?? 0) & 0170000) !== 0100000
             || ($opened['dev'] ?? null) !== ($current['dev'] ?? null)
             || ($opened['ino'] ?? null) !== ($current['ino'] ?? null)
+            || ($before['dev'] ?? null) !== ($opened['dev'] ?? null)
+            || ($before['ino'] ?? null) !== ($opened['ino'] ?? null)
             || ($opened['uid'] ?? -1) !== $uid || ($current['uid'] ?? -1) !== $uid
             || ($opened['gid'] ?? -1) !== $gid || ($current['gid'] ?? -1) !== $gid
             || ($opened['nlink'] ?? 0) !== 1 || ($current['nlink'] ?? 0) !== 1

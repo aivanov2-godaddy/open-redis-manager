@@ -36,6 +36,17 @@ my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
 ok(defined($admission), 'admit requests through a root-private maintenance lock when no journal exists');
 close $admission if defined $admission;
 
+my $saved_maintenance_lock_path = "$maintenance_lock_path.saved";
+rename $maintenance_lock_path, $saved_maintenance_lock_path
+    or die "could not isolate regular maintenance lock fixture: $!";
+ok(mkfifo($maintenance_lock_path, 0600), 'create a FIFO maintenance-lock fixture');
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'reject a FIFO maintenance lock without waiting for a writer');
+unlink $maintenance_lock_path or die "could not remove FIFO maintenance lock fixture: $!";
+rename $saved_maintenance_lock_path, $maintenance_lock_path
+    or die "could not restore regular maintenance lock fixture: $!";
+
 open my $maintenance_marker, '>', $maintenance_marker_path
     or die "could not create maintenance marker fixture: $!";
 print {$maintenance_marker} "{\"schema\":\"orm-maintenance-v1\",\"phase\":\"draining\"}\n";

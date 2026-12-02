@@ -570,6 +570,15 @@ if (function_exists('posix_geteuid')) {
         'prepare the persistent private maintenance-admission lock');
     $requestAdmission = WhmSecurityReport::acquireMaintenanceAdmission($directory);
     $requestAdmissionAcquired = is_resource($requestAdmission);
+    if (function_exists('posix_mkfifo')) {
+        $savedMaintenanceLockPath = $directory . '/maintenance.lock.saved';
+        $assert(rename($maintenanceLockPath, $savedMaintenanceLockPath), 'isolate the regular maintenance lock fixture');
+        $assert(posix_mkfifo($maintenanceLockPath, 0600), 'create a FIFO maintenance-lock fixture');
+        $fifoAdmission = WhmSecurityReport::acquireMaintenanceAdmission($directory);
+        $assert(!is_resource($fifoAdmission), 'reject a FIFO maintenance lock before a blocking open');
+        $assert(unlink($maintenanceLockPath) && rename($savedMaintenanceLockPath, $maintenanceLockPath),
+            'restore the regular maintenance lock fixture after the FIFO check');
+    }
     $maintenanceHandle = fopen($maintenanceLockPath, 'r');
     $writerEnteredDuringRequest = is_resource($maintenanceHandle)
         && flock($maintenanceHandle, LOCK_EX | LOCK_NB);
