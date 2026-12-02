@@ -19,6 +19,18 @@ use Orm::Broker::PeerCredentials;
 use Orm::Broker::Server;
 use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
+open my $server_source_file, '<', 'src/Orm/Broker/Server.pm'
+    or die "could not read broker server source for startup-admission contract: $!";
+my $server_source = do { local $/; <$server_source_file> };
+close $server_source_file or die "could not close broker server source: $!";
+my $startup_lock_offset = index($server_source, 'my $startup_admission_lock = _acquire_maintenance_admission(');
+my $listener_bind_offset = index($server_source, 'my $server = IO::Socket::UNIX->new(');
+my $listener_verify_offset = index($server_source, 'my @socket_stat = lstat($socket_path);');
+my $startup_unlock_offset = index($server_source, 'close($startup_admission_lock)');
+ok($startup_lock_offset >= 0 && $listener_bind_offset > $startup_lock_offset
+    && $listener_verify_offset > $listener_bind_offset && $startup_unlock_offset > $listener_verify_offset,
+    'the broker holds shared maintenance admission from before bind through listener validation');
+
 my $maintenance_dir = tempdir('orm-maintenance-admission-XXXXXX', TMPDIR => 1, CLEANUP => 1);
 chmod 0700, $maintenance_dir or die "could not secure maintenance fixture directory: $!";
 my $maintenance_lock_path = "$maintenance_dir/maintenance.lock";

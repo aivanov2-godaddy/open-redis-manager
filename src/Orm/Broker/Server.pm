@@ -45,6 +45,15 @@ sub run {
         || $directory_stat[4] != 0 || ($directory_stat[2] & 0022) != 0;
     die "ORM broker socket path already exists\n" if lstat($socket_path);
 
+    # Hold a shared admission lock from before bind until the listener is
+    # verified. A maintenance marker/lock therefore fences systemd restarts
+    # as well as requests, including the bind window before the event loop.
+    my $startup_admission_lock = _acquire_maintenance_admission(
+        $maintenance_lock_path, $maintenance_marker_path, 0, 0
+    );
+    die "ORM broker startup is blocked by maintenance or unsafe admission state\n"
+        if !defined($startup_admission_lock);
+
     my $resolver = Orm::Broker::AccountResolver->new(account_root => $account_root);
     my $event_config = Orm::Broker::ProviderEventConfig->new();
     my $event_queue = Orm::Broker::ProviderEventQueue->new();
@@ -83,6 +92,8 @@ sub run {
     my $listener_flags = fcntl($server, F_GETFL, 0);
     die "ORM broker could not configure its listener\n" if !defined($listener_flags)
         || !fcntl($server, F_SETFL, $listener_flags | O_NONBLOCK);
+    close($startup_admission_lock)
+        or die "ORM broker could not release its startup admission lock\n";
 
     my $selector = IO::Select->new($server);
     my %clients;
