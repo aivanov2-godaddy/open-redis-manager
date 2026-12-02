@@ -9,6 +9,11 @@ packaging/preview-release.sh
 packaging/apply-release.sh
 packaging/recover-release.sh
 bin/orm-update-worker.pl
+packaging/maintain-release.sh
+bin/orm-maintenance-coordinator.pl
+bin/orm-maintenance-journal.pl
+bin/orm-maintenance-recovery.pl
+packaging/recover-maintenance.sh
 packaging/adopt-install-manifest.sh
 packaging/release-install-map.txt
 packaging/compare-release-preview.pl

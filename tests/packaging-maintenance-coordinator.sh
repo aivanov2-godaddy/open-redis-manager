@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+[[ "$(id -u)" -eq 0 ]] || { printf 'Run this fixture as root.\n' >&2; exit 1; }
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/orm-maintenance-coordinator.XXXXXXXX")"
+chmod 0700 "$fixture"
+root="$fixture/root"
+mkdir -- "$root"
+chmod 0700 "$root"
+cleanup() { rm -rf -- "$fixture"; }
+trap cleanup EXIT
+
+state="$root/var/cpanel/orm/updates"
+package="$root/usr/local/cpanel/3rdparty/orm"
+install -d -o root -g root -m 0755 \
+    "$root/var" "$root/var/cpanel" "$root/var/cpanel/orm" \
+    "$root/usr" "$root/usr/local" "$root/usr/local/cpanel" \
+    "$root/usr/local/cpanel/3rdparty" "$package" \
+    "$package/bin" "$package/packaging" \
+    "$root/etc" "$root/etc/orm" "$root/run" "$root/run/lock"
+install -d -o root -g root -m 0700 "$state" "$state/jobs" "$state/staged"
+install -d -o root -g root -m 0755 "$root/etc/orm/release-keys" "$root/run/orm"
+
+cp -- "$repo_root/bin/orm-maintenance-journal.pl" "$package/bin/orm-maintenance-journal.pl"
+cp -- "$repo_root/bin/orm-maintenance-recovery.pl" "$package/bin/orm-maintenance-recovery.pl"
+chmod 0755 "$package/bin/orm-maintenance-journal.pl" "$package/bin/orm-maintenance-recovery.pl"
+
+cat >"$package/packaging/lib.sh" <<'SH'
+orm_validate_install_manifest() { [[ -f "$1" ]]; }
+orm_install_manifest_version() { awk -F'|' 'NR == 2 { print $2 }' "$1"; }
+SH
+chmod 0644 "$package/packaging/lib.sh"
+
+cat >"$package/packaging/preview-release.sh" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cat -- "$ORM_MAINTENANCE_TEST_ROOT/preview.json"
+SH
+cat >"$package/packaging/apply-release.sh" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root="$7"
+manifest="$root/usr/local/cpanel/3rdparty/orm/install-manifest"
+if [[ -e "$ORM_MAINTENANCE_TEST_ROOT/apply.fail" ]]; then
+    : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
+    chmod 0600 "$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
+    exit 42
+fi
+printf 'orm-install-manifest-v3\nversion|2.0.0\n' >"$manifest"
+chmod 0600 "$manifest"
+SH
+chmod 0755 "$package/packaging/preview-release.sh" "$package/packaging/apply-release.sh"
+
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+: >"$state/maintenance.lock"
+chmod 0600 "$state/maintenance.lock"
+: >"$root/run/lock/orm-lifecycle.lock"
+chmod 0600 "$root/run/lock/orm-lifecycle.lock"
+printf 'active\n' >"$root/timer-state"
+printf 'inactive\n' >"$root/broker-state"
+
+cat >"$root/check-start-fence.pl" <<'PL'
+use strict;
+use warnings;
+use Fcntl qw(:DEFAULT :flock);
+use Errno qw(EAGAIN EWOULDBLOCK);
+use JSON::PP qw(decode_json);
+
+my $root = $ENV{ORM_MAINTENANCE_TEST_ROOT} // die "fixture root is missing\n";
+my $state = "$root/var/cpanel/orm/updates";
+sub read_record {
+    my ($path, $schema) = @_;
+    my @st = lstat($path);
+    @st && -f _ && $st[4] == 0 && $st[5] == 0 && $st[3] == 1 && ($st[2] & 07777) == 0600
+        or die "unsafe startup-fence record\n";
+    open my $fh, '<:raw', $path or die "cannot read startup-fence record\n";
+    my $value = eval { decode_json(do { local $/; <$fh> }) };
+    close($fh) or die "cannot close startup-fence record\n";
+    ref($value) eq 'HASH' && ($value->{schema} // '') eq $schema
+        or die "invalid startup-fence record\n";
+    return $value;
+}
+sub start_ticks {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or die "coordinator is not live\n";
+    my $line = <$fh>;
+    close($fh) or die "cannot close coordinator stat\n";
+    $line =~ /\A[0-9]+ \(.*\) (.*)\z/s or die "invalid coordinator stat\n";
+    my @fields = split /\s+/, $1;
+    $fields[19] =~ /\A[1-9][0-9]*\z/ or die "invalid coordinator start time\n";
+    return $fields[19];
+}
+my $marker = read_record("$state/maintenance.json", 'orm-maintenance-marker-v1');
+my $journal = read_record("$state/maintenance.journal.json", 'orm-maintenance-journal-v1');
+($marker->{phase} // '') eq 'broker_starting'
+    && ($journal->{phase} // '') eq 'broker_starting'
+    && ($marker->{job_id} // '') =~ /\A[a-f0-9]{32}\z/
+    && $journal->{job_id} eq $marker->{job_id}
+    && $marker->{coordinator_pid} =~ /\A[1-9][0-9]*\z/
+    && start_ticks($marker->{coordinator_pid}) eq $marker->{coordinator_start_ticks}
+    && $journal->{coordinator_start_ticks} eq $marker->{coordinator_start_ticks}
+    && $journal->{lifecycle_fd} eq $marker->{lifecycle_fd}
+    && $journal->{admission_fd} eq $marker->{admission_fd}
+    or die "startup marker and journal do not identify the live coordinator phase\n";
+for my $pair (
+    ["$root/run/lock/orm-lifecycle.lock", $marker->{lifecycle_fd}],
+    ["$state/maintenance.lock", $marker->{admission_fd}],
+) {
+    my ($path, $fd) = @{$pair};
+    my @path = lstat($path);
+    my @open = stat("/proc/$marker->{coordinator_pid}/fd/$fd");
+    @path && @open && $path[4] == 0 && $open[4] == 0 && $path[5] == 0 && $open[5] == 0
+        && $path[3] == 1 && $open[3] == 1 && ($path[2] & 07777) == 0600
+        && ($open[2] & 07777) == 0600 && $path[0] == $open[0] && $path[1] == $open[1]
+        or die "startup fence descriptor does not match its protected path\n";
+}
+sysopen(my $lifecycle, "$root/run/lock/orm-lifecycle.lock", O_RDONLY) or die "cannot inspect lifecycle lock\n";
+my $life_shared = flock($lifecycle, LOCK_SH | LOCK_NB);
+my $life_error = 0 + $!;
+close($lifecycle);
+(!$life_shared && ($life_error == EWOULDBLOCK || $life_error == EAGAIN))
+    or die "startup fence lost the lifecycle lock\n";
+sysopen(my $admission, "$state/maintenance.lock", O_RDONLY) or die "cannot inspect admission lock\n";
+flock($admission, LOCK_SH | LOCK_NB) or die "startup did not receive the released admission lock\n";
+close($admission) or die "cannot close admission lock probe\n";
+open my $event, '>>', "$root/start-fence.calls" or die "cannot record startup fence\n";
+print {$event} "broker_starting $marker->{job_id}\n";
+close($event) or die "cannot close startup fence record\n";
+PL
+
+cat >"$root/start-broker-fixture.pl" <<'PL'
+use strict;
+use warnings;
+use Socket qw(PF_UNIX SOCK_STREAM sockaddr_un);
+use Fcntl qw(:mode);
+use JSON::PP qw(encode_json);
+my $root = shift @ARGV // die "fixture root is missing\n";
+my $socket = "$root/run/orm/broker.sock";
+my $identity_path = "$root/broker-identity.json";
+socket(my $listener, PF_UNIX, SOCK_STREAM, 0) or die "cannot create fixture broker socket\n";
+bind($listener, sockaddr_un($socket)) or die "cannot bind fixture broker socket\n";
+chmod(0666, $socket) or die "cannot set fixture broker socket mode\n";
+my @st = lstat($socket);
+@st && S_ISSOCK($st[2]) && $st[4] == 0 && ($st[2] & 0777) == 0666
+    or die "fixture broker socket metadata is invalid\n";
+my $record = {
+    schema => 'orm-broker-maintenance-fixture-v1', broker_pid => '4242',
+    broker_start_ticks => '7', broker_netns => 'net:[4026531993]',
+    socket_dev => "$st[0]", socket_ino => "$st[1]", socket_mode => '0:666',
+};
+open my $out, '>:raw', $identity_path or die "cannot write fixture broker identity\n";
+print {$out} JSON::PP->new->canonical->encode($record), "\n";
+close($out) or die "cannot close fixture broker identity\n";
+chmod(0600, $identity_path) or die "cannot secure fixture broker identity\n";
+PL
+chmod 0700 "$root/check-start-fence.pl" "$root/start-broker-fixture.pl"
+
+cat >"$root/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root="$ORM_MAINTENANCE_TEST_ROOT"
+args=" $* "
+printf '%s\n' "$*" >>"$root/systemctl.calls"
+case "$1" in
+    list-jobs) exit 0 ;;
+    list-unit-files)
+        printf 'orm-provider-events.timer enabled\n'
+        ;;
+    list-units)
+        if [[ "$args" == *"--type=timer "* ]]; then
+            state="$(cat -- "$root/timer-state")"
+            if [[ "$state" == active ]]; then
+                printf 'orm-provider-events.timer loaded active waiting ORM provider events\n'
+            else
+                printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
+            fi
+        elif [[ "$args" == *"--type=service,timer "* ]]; then
+            broker="$(cat -- "$root/broker-state")"
+            if [[ "$broker" == active ]]; then
+                printf 'orm-broker.service loaded active running ORM broker\n'
+            else
+                printf 'orm-broker.service loaded inactive dead ORM broker\n'
+            fi
+            state="$(cat -- "$root/timer-state")"
+            if [[ "$state" == active ]]; then
+                printf 'orm-provider-events.timer loaded active waiting ORM provider events\n'
+            else
+                printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
+            fi
+        elif [[ "$args" == *"--type=service "* ]]; then
+            printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
+        else
+            exit 2
+        fi
+        ;;
+    is-enabled)
+        [[ "${2:-}" == orm-broker.service ]] || exit 2
+        printf 'enabled\n'
+        ;;
+    is-active)
+        case "${2:-}" in
+            orm-broker.service)
+                broker="$(cat -- "$root/broker-state")"
+                if [[ "$broker" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
+                ;;
+            orm-provider-events.timer)
+                state="$(cat -- "$root/timer-state")"
+                if [[ "$state" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
+                ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    stop|start)
+        if [[ "${2:-}" == orm-provider-events.timer ]]; then
+            printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/timer-state"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-broker.service ]]; then
+            if [[ "$1" == stop ]]; then
+                [[ "$(cat -- "$root/broker-state")" == active ]] || exit 2
+                rm -- "$root/run/orm/broker.sock"
+                printf 'inactive\n' >"$root/broker-state"
+                exit 0
+            fi
+            [[ "$(cat -- "$root/broker-state")" == inactive ]] || exit 2
+            /usr/bin/perl "$root/check-start-fence.pl"
+            /usr/bin/perl "$root/start-broker-fixture.pl" "$root"
+            printf 'active\n' >"$root/broker-state"
+            exit 0
+        fi
+        exit 2
+        ;;
+    *) exit 2 ;;
+esac
+SH
+chmod 0755 "$root/systemctl"
+
+artifact_digest="$(printf '%064d' 0 | tr '0' 'a')"
+job_one="11111111111111111111111111111111"
+job_two="22222222222222222222222222222222"
+job_active="33333333333333333333333333333333"
+preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
+    my $plan = {
+        installedVersion => "1.0.0",
+        candidateVersion => "2.0.0",
+        release => { artifactSha256 => $ARGV[0] },
+        summary => { map { $_ => 0 } qw(add adopt normalize replace unchanged move conflict retire) },
+        fileActions => [{ key => "broker_handler", action => "replace",
+            target => "/usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl" }],
+    };
+    my $preview = {
+        schema => "orm-update-preview-v2", verified => JSON::PP::true,
+        signatureVerified => JSON::PP::true, mutationsApplied => JSON::PP::false,
+        targetComparison => "test-fixture", attestationStatus => "verified",
+        %{$plan},
+    };
+    my $json = JSON::PP->new->canonical->utf8;
+    open my $out, ">:raw", "$ENV{ORM_MAINTENANCE_TEST_ROOT}/preview.json" or die $!;
+    print {$out} $json->encode($preview);
+    close $out or die $!;
+    print sha256_hex($json->encode($plan));
+' "$artifact_digest")"
+chmod 0600 "$root/preview.json"
+
+write_job() {
+    local id="$1"
+    ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -e '
+        my ($path, $id, $artifact, $plan) = @ARGV;
+        my $record = {
+            schema => "orm-update-job-v2", id => $id, state => "running",
+            installedVersion => "1.0.0", candidateVersion => "2.0.0",
+            artifactSha256 => $artifact, previewPlanSha256 => $plan,
+        };
+        open my $out, ">:raw", $path or die $!;
+        print {$out} JSON::PP->new->canonical->utf8->encode($record), "\n";
+        close $out or die $!;
+    ' "$state/jobs/$id.json" "$id" "$artifact_digest" "$preview_digest"
+    chmod 0600 "$state/jobs/$id.json"
+}
+
+exec {lifecycle_fd}<>"$root/run/lock/orm-lifecycle.lock"
+flock -x "$lifecycle_fd"
+export ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
+export ORM_LIFECYCLE_LOCK_HELD=1
+export ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+export ORM_MAINTENANCE_TESTING=1
+export ORM_MAINTENANCE_TEST_ROOT="$root"
+export ORM_MAINTENANCE_TEST_SYSTEMCTL="$root/systemctl"
+
+run_coordinator() {
+    /usr/bin/perl "$repo_root/bin/orm-maintenance-coordinator.pl" "$1" --fixture
+}
+run_recovery() {
+    /usr/bin/perl "$package/bin/orm-maintenance-recovery.pl" "$1" --fixture
+}
+read_journal_phase() {
+    ORM_MAINTENANCE_STATE_ROOT="$state" /usr/bin/perl "$package/bin/orm-maintenance-journal.pl" show \
+        | /usr/bin/perl -MJSON::PP -e 'local $/; my $v=decode_json(<>); print $v->{phase}'
+}
+
+write_job "$job_one"
+run_coordinator "$job_one"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(grep -c '^stop orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^start orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
+! grep -Eq '^(stop|start) orm-broker\.service$' "$root/systemctl.calls"
+
+# Exercise active-broker maintenance and the broker_starting admission fence.
+/usr/bin/perl "$root/start-broker-fixture.pl" "$root"
+printf 'active\n' >"$root/broker-state"
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+write_job "$job_active"
+run_coordinator "$job_active"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ -S "$root/run/orm/broker.sock" ]]
+[[ "$(grep -c '^stop orm-broker.service$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^start orm-broker.service$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^broker_starting ' "$root/start-fence.calls")" == 1 ]]
+
+# Force an ambiguous apply with a retained transaction. Recovery must leave the
+# admission marker in place until the explicit transaction issue is resolved.
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+write_job "$job_two"
+: >"$root/apply.fail"
+if run_coordinator "$job_two"; then
+    printf 'Expected the ambiguous apply to require explicit recovery.\n' >&2
+    exit 1
+fi
+[[ "$(read_journal_phase)" == recovery_required ]]
+[[ -f "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == inactive ]]
+
+if run_recovery "$job_two"; then
+    printf 'Recovery must refuse while a signed-update transaction is retained.\n' >&2
+    exit 1
+fi
+[[ -f "$state/maintenance.json" ]]
+[[ "$(read_journal_phase)" == recovery_required ]]
+
+rm -- "$state/transaction.fixture"
+run_recovery "$job_two"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(cat -- "$package/install-manifest" | sed -n '2s/^version|//p')" == 1.0.0 ]]
+[[ "$(cat -- "$root/broker-state")" == active ]]
+[[ -S "$root/run/orm/broker.sock" ]]
+[[ "$(grep -c '^stop orm-broker.service$' "$root/systemctl.calls")" == 2 ]]
+[[ "$(grep -c '^start orm-broker.service$' "$root/systemctl.calls")" == 2 ]]
+[[ "$(grep -c '^broker_starting ' "$root/start-fence.calls")" == 2 ]]
+flock -u "$lifecycle_fd"
+printf 'ORM maintenance coordinator, active-broker fence, and recovery fixtures passed.\n'

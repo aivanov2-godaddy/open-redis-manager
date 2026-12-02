@@ -143,10 +143,24 @@ final class ReleasePreview
             return ['ok' => false, 'message' => 'The signed-update verifier returned an invalid artifact digest.'];
         }
 
+        $digestPlan = [
+            'installedVersion' => $installedVersion,
+            'candidateVersion' => $preview['candidateVersion'],
+            'release' => $release,
+            'summary' => $preview['summary'],
+            'fileActions' => $preview['fileActions'],
+        ];
+        $previewPlanSha256 = self::previewPlanDigest($digestPlan);
+        if ($previewPlanSha256 === null) {
+            return ['ok' => false, 'message' => 'The signed-update verifier returned a plan that could not be fingerprinted safely.'];
+        }
+
         return [
             'ok' => true,
             'installedVersion' => $installedVersion,
             'candidateVersion' => $preview['candidateVersion'],
+            'previewPlan' => $digestPlan,
+            'previewPlanSha256' => $previewPlanSha256,
             'release' => [
                 'channel' => $release['channel'],
                 'stateMigrations' => $release['stateMigrations'],
@@ -157,6 +171,30 @@ final class ReleasePreview
             'summary' => $preview['summary'],
             'fileActions' => $safeActions,
         ];
+    }
+
+    /** @param array<string,mixed> $plan */
+    private static function previewPlanDigest(array $plan): ?string
+    {
+        $canonicalize = static function (mixed $value) use (&$canonicalize): mixed {
+            if (!is_array($value)) {
+                return $value;
+            }
+            if (array_is_list($value)) {
+                return array_map($canonicalize, $value);
+            }
+            ksort($value, SORT_STRING);
+            foreach ($value as $key => $entry) {
+                $value[$key] = $canonicalize($entry);
+            }
+            return $value;
+        };
+        try {
+            $encoded = json_encode($canonicalize($plan), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            return hash('sha256', $encoded);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** @param list<string> $argv @param array<string, string> $environment @return array{exit_code:int,stdout:string} */

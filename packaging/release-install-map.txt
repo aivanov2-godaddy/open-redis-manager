@@ -64,6 +64,11 @@ release_preview|packaging/preview-release.sh|/usr/local/cpanel/3rdparty/orm/pack
 release_apply|packaging/apply-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh|755
 release_recover|packaging/recover-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh|755
 release_worker|bin/orm-update-worker.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl|755
+release_maintenance_shell|packaging/maintain-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh|755
+release_maintenance_coordinator|bin/orm-maintenance-coordinator.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl|755
+release_maintenance_journal|bin/orm-maintenance-journal.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl|755
+release_maintenance_recovery|bin/orm-maintenance-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl|755
+release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755
 release_package_lib|packaging/lib.sh|/usr/local/cpanel/3rdparty/orm/packaging/lib.sh|644
 release_verification_lib|packaging/release-lib.sh|/usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh|644
 release_archive_inspector|packaging/inspect-release-archive.pl|/usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl|644

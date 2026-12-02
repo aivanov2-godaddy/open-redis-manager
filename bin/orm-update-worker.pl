@@ -72,7 +72,7 @@ sub read_record {
         or die_safe('the update job record is oversized.');
     my $record = eval { decode_json($content) };
     ref($record) eq 'HASH' or die_safe('the update job record is invalid.');
-    my %allowed = map { $_ => 1 } qw(schema id state createdAt startedAt finishedAt installedVersion candidateVersion artifactSha256);
+    my %allowed = map { $_ => 1 } qw(schema id state createdAt startedAt finishedAt installedVersion candidateVersion artifactSha256 previewPlanSha256);
     my $unexpected = grep { !$allowed{$_} } keys %{$record};
     !$unexpected && defined $record->{createdAt}
         && $record->{createdAt} =~ /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/
@@ -80,12 +80,18 @@ sub read_record {
         && (!defined $record->{finishedAt} || $record->{finishedAt} =~ /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/)
         or die_safe('the update job record has unexpected fields.');
     ($record->{id} // '') eq $job_id
-        && ($record->{schema} // '') eq 'orm-update-job-v1'
+        && ($record->{schema} // '') =~ /\A(?:orm-update-job-v1|orm-update-job-v2)\z/
         && ($record->{state} // '') =~ /\A(?:queued|running|succeeded|failed|recovery_required|interrupted)\z/
         && ($record->{installedVersion} // '') =~ /\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z/
         && ($record->{candidateVersion} // '') =~ /\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z/
         && ($record->{artifactSha256} // '') =~ /\A[a-f0-9]{64}\z/
         or die_safe('the update job identity failed validation.');
+    if ($record->{schema} eq 'orm-update-job-v2') {
+        ($record->{previewPlanSha256} // '') =~ /\A[a-f0-9]{64}\z/
+            or die_safe('the update job preview fingerprint is invalid.');
+    } elsif (exists $record->{previewPlanSha256}) {
+        die_safe('a legacy update job unexpectedly contains a preview fingerprint.');
+    }
     return $record;
 }
 
@@ -101,35 +107,65 @@ sub write_record {
     close $file or die_safe('could not close the update job state.');
     chmod 0600, $temporary or die_safe('could not secure the update job state.');
     rename $temporary, $record_path or die_safe('could not publish the update job state.');
+    sysopen(my $directory, $jobs_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        or die_safe('could not open the protected update job directory.');
+    $directory->sync() or die_safe('could not durably publish the update job state.');
+    close $directory or die_safe('could not close the protected update job directory.');
 }
 
 my $lock = open_lock();
 my $record = read_record();
 $record->{state} eq 'queued' or die_safe('the update job is no longer queued.');
+if ($record->{schema} eq 'orm-update-job-v1') {
+    $record->{state} = 'interrupted';
+    $record->{finishedAt} = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime());
+    write_record($record);
+    flock($lock, LOCK_UN);
+    close $lock;
+    exit 1;
+}
+my $maintenance = '/usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh';
+my $manifest = '/usr/local/cpanel/3rdparty/orm/install-manifest';
+-f $maintenance && !-l $maintenance && -f $manifest && !-l $manifest
+    or die_safe('the installed signed update toolchain is incomplete.');
 $record->{state} = 'running';
 $record->{startedAt} = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime());
 write_record($record);
 flock($lock, LOCK_UN);
 close $lock;
 
-my $apply = '/usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh';
-my $manifest = '/usr/local/cpanel/3rdparty/orm/install-manifest';
 my $staged = '/var/cpanel/orm/updates/staged';
-my $keys = '/etc/orm/release-keys';
--f $apply && !-l $apply && -f $manifest && !-l $manifest
-    or die_safe('the installed signed update toolchain is incomplete.');
 %ENV = (
     HOME => '/root', LANG => 'C', LC_ALL => 'C',
     PATH => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
 );
-system('/usr/bin/bash', $apply,
-    "$staged/release.metadata", "$staged/release.sig", "$staged/release.tar.gz",
-    $keys, $record->{installedVersion}, $manifest, '',
-    $record->{candidateVersion}, $record->{artifactSha256});
+system('/usr/bin/bash', $maintenance, $job_id);
 my $status = $?;
 my $success = $status == 0;
 my @transactions = glob "$state_root/transaction.*";
+my $journal_path = "$state_root/maintenance.journal.json";
 my $recovery_required = !$success && @transactions > 0;
+if (!$success && !$recovery_required && (-e $journal_path || -l $journal_path)) {
+    my @journal_info = lstat($journal_path);
+    if (@journal_info && S_ISREG($journal_info[2]) && $journal_info[4] == 0
+        && $journal_info[3] == 1 && ($journal_info[2] & 07777) == 0600
+        && $journal_info[7] <= 65536) {
+        sysopen(my $journal_file, $journal_path, O_RDONLY | O_NOFOLLOW) or die_safe('the maintenance journal is unreadable.');
+        my @opened = stat($journal_file);
+        my $journal_bytes = do { local $/; <$journal_file> };
+        close $journal_file;
+        if (@opened && $opened[0] == $journal_info[0] && $opened[1] == $journal_info[1]
+            && defined($journal_bytes) && length($journal_bytes) <= 65536) {
+            my $journal = eval { decode_json($journal_bytes) };
+            $recovery_required = 1 if ref($journal) eq 'HASH'
+                && ($journal->{schema} // '') eq 'orm-maintenance-journal-v1'
+                && ($journal->{job_id} // '') eq $job_id
+                && ($journal->{phase} // '') ne 'complete';
+        }
+    } else {
+        $recovery_required = 1;
+    }
+}
 
 $lock = open_lock();
 $record = read_record();

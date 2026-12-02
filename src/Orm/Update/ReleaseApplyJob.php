@@ -11,6 +11,14 @@ final class ReleaseApplyJob
 {
     private const STATE_ROOT = '/var/cpanel/orm/updates';
     private const JOB_ROOT = self::STATE_ROOT . '/jobs';
+    private const INSTALL_MANIFEST = '/usr/local/cpanel/3rdparty/orm/install-manifest';
+    private const MAINTENANCE_FILES = [
+        'release_maintenance_shell' => ['/usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh', '755'],
+        'release_maintenance_coordinator' => ['/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl', '755'],
+        'release_maintenance_journal' => ['/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl', '755'],
+        'release_maintenance_recovery' => ['/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl', '755'],
+        'release_recover_maintenance' => ['/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh', '755'],
+    ];
     private const LOCK_PATH = self::JOB_ROOT . '/queue.lock';
     private const WORKER = '/usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl';
     private const MAX_RECORD_BYTES = 8192;
@@ -63,6 +71,15 @@ final class ReleaseApplyJob
             ];
         }
 
+        if ($runner === null && !self::maintenanceCoordinatorReady()) {
+            return [
+                'required' => true,
+                'ready' => false,
+                'state' => 'coordinator_unavailable',
+                'message' => 'This installation does not yet have the verified maintenance coordinator. Apply the reviewed bootstrap release through the documented root-only procedure before queueing broker or systemd changes.',
+            ];
+        }
+
         $state = self::brokerServiceState($runner);
         if ($state === 'inactive') {
             $systemdState = self::maintenanceSystemdState($runner);
@@ -86,9 +103,9 @@ final class ReleaseApplyJob
         if ($state === 'active') {
             return [
                 'required' => true,
-                'ready' => false,
+                'ready' => true,
                 'state' => $state,
-                'message' => 'The ORM broker is active. This change requires a maintenance window. Stop the broker through the documented maintenance procedure, verify it is inactive, then run a fresh preview. ORM has not changed service state and did not queue the update.',
+                'message' => 'The broker is active. The installed coordinator will close new admissions, drain current work, stop only ORM services required by the signed change, and restore the original service state. It will recheck the signed plan before making changes.',
             ];
         }
         return [
@@ -169,13 +186,14 @@ final class ReleaseApplyJob
                 return ['ok' => false, 'message' => 'A secure update job identifier could not be generated.'];
             }
             $record = [
-                'schema' => 'orm-update-job-v1',
+                'schema' => 'orm-update-job-v2',
                 'id' => $jobId,
                 'state' => 'queued',
                 'createdAt' => gmdate('Y-m-d\TH:i:s\Z'),
                 'installedVersion' => $preview['installedVersion'],
                 'candidateVersion' => $preview['candidateVersion'],
                 'artifactSha256' => $preview['release']['artifactSha256'],
+                'previewPlanSha256' => self::previewPlanDigest($preview),
             ];
             if (!self::writeRecord($jobId, $record)) {
                 return ['ok' => false, 'message' => 'The update job could not be persisted safely.'];
@@ -294,13 +312,53 @@ final class ReleaseApplyJob
             || !is_array($preview['release'] ?? null)) {
             return null;
         }
-        $plan = [
+        $plan = $preview['previewPlan'] ?? [
             'installedVersion' => $preview['installedVersion'],
             'candidateVersion' => $preview['candidateVersion'],
             'release' => $preview['release'],
             'summary' => $preview['summary'],
             'fileActions' => $preview['fileActions'],
         ];
+        if (array_key_exists('previewPlan', $preview)) {
+            if (!is_array($plan) || ($plan['installedVersion'] ?? null) !== $preview['installedVersion']
+                || ($plan['candidateVersion'] ?? null) !== $preview['candidateVersion']
+                || !is_array($plan['release'] ?? null) || !is_array($plan['summary'] ?? null)
+                || !is_array($plan['fileActions'] ?? null)
+                || ($plan['summary'] ?? null) !== $preview['summary']) {
+                return null;
+            }
+            $release = $plan['release'];
+            $projectedRelease = [
+                'channel' => $release['channel'] ?? null,
+                'stateMigrations' => $release['stateMigrations'] ?? null,
+                'sourceCommit' => $release['sourceCommit'] ?? null,
+                'keyId' => $release['keyId'] ?? null,
+                'artifactSha256' => $release['artifactSha256'] ?? null,
+            ];
+            if ($projectedRelease !== $preview['release'] || !is_string($release['artifactSha256'] ?? null)
+                || !hash_equals($release['artifactSha256'], $preview['release']['artifactSha256'])) {
+                return null;
+            }
+            $projectedActions = [];
+            foreach ($plan['fileActions'] as $action) {
+                if (!is_array($action) || !is_string($action['key'] ?? null)
+                    || !is_string($action['action'] ?? null) || !is_string($action['target'] ?? null)) {
+                    return null;
+                }
+                $projectedActions[] = [
+                    'key' => $action['key'],
+                    'action' => $action['action'],
+                    'target' => $action['target'],
+                    'requiresReview' => ($action['requiresReview'] ?? false) === true,
+                    'observedSha256' => ($action['action'] ?? null) === 'normalize' ? ($action['observedSha256'] ?? null) : null,
+                ];
+            }
+            if ($projectedActions !== $preview['fileActions']) {
+                return null;
+            }
+        } elseif (isset($preview['previewPlanSha256'])) {
+            return null;
+        }
         $canonicalize = static function (mixed $value) use (&$canonicalize): mixed {
             if (!is_array($value)) {
                 return $value;
@@ -316,7 +374,12 @@ final class ReleaseApplyJob
         };
         try {
             $encoded = json_encode($canonicalize($plan), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-            return hash('sha256', $encoded);
+            $digest = hash('sha256', $encoded);
+            if (isset($preview['previewPlanSha256'])
+                && (!is_string($preview['previewPlanSha256']) || !hash_equals($digest, $preview['previewPlanSha256']))) {
+                return null;
+            }
+            return $digest;
         } catch (\Throwable) {
             return null;
         }
@@ -361,7 +424,7 @@ final class ReleaseApplyJob
     public static function normalizeRecord(mixed $record, string $expectedId): ?array
     {
         if (!is_array($record) || array_is_list($record)
-            || ($record['schema'] ?? null) !== 'orm-update-job-v1'
+            || !in_array($record['schema'] ?? null, ['orm-update-job-v1', 'orm-update-job-v2'], true)
             || ($record['id'] ?? null) !== $expectedId
             || !in_array($record['state'] ?? null, ['queued', 'running', 'succeeded', 'failed', 'recovery_required', 'interrupted'], true)
             || !self::isVersion($record['installedVersion'] ?? null)
@@ -374,10 +437,69 @@ final class ReleaseApplyJob
             return null;
         }
         $allowed = ['schema', 'id', 'state', 'createdAt', 'startedAt', 'finishedAt', 'installedVersion', 'candidateVersion', 'artifactSha256'];
+        if ($record['schema'] === 'orm-update-job-v2') {
+            if (!is_string($record['previewPlanSha256'] ?? null)
+                || !preg_match('/\A[a-f0-9]{64}\z/D', $record['previewPlanSha256'])) {
+                return null;
+            }
+            $allowed[] = 'previewPlanSha256';
+        }
         if (array_diff(array_keys($record), $allowed) !== []) {
             return null;
         }
         return $record;
+    }
+
+    private static function maintenanceCoordinatorReady(): bool
+    {
+        $manifestStat = @lstat(self::INSTALL_MANIFEST);
+        if (!is_array($manifestStat) || (($manifestStat['mode'] & 0170000) !== 0100000)
+            || $manifestStat['uid'] !== 0 || $manifestStat['nlink'] !== 1
+            || ($manifestStat['mode'] & 0777) !== 0600 || $manifestStat['size'] > 1048576) {
+            return false;
+        }
+        $manifest = @fopen(self::INSTALL_MANIFEST, 'rb');
+        if (!is_resource($manifest)) {
+            return false;
+        }
+        $opened = fstat($manifest);
+        $contents = stream_get_contents($manifest, 1048577);
+        fclose($manifest);
+        if (!is_array($opened) || $opened['dev'] !== $manifestStat['dev'] || $opened['ino'] !== $manifestStat['ino']
+            || !is_string($contents) || strlen($contents) > 1048576) {
+            return false;
+        }
+        $lines = explode("\n", rtrim($contents, "\r\n"));
+        if (count($lines) < 3 || $lines[0] !== 'orm-install-manifest-v3'
+            || preg_match('/\Aversion\|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z/D', $lines[1]) !== 1) {
+            return false;
+        }
+        $records = [];
+        $targets = [];
+        foreach (array_slice($lines, 2) as $line) {
+            $fields = explode('|', $line);
+            if (count($fields) !== 4 || !preg_match('/\A[a-z_]+\z/D', $fields[0])
+                || !in_array($fields[1], ['600', '644', '755'], true)
+                || !preg_match('/\A[a-f0-9]{64}\z/D', $fields[2])
+                || !self::isSafeTarget($fields[3]) || isset($records[$fields[0]]) || isset($targets[$fields[3]])) {
+                return false;
+            }
+            $records[$fields[0]] = [$fields[1], $fields[2], $fields[3]];
+            $targets[$fields[3]] = true;
+        }
+        foreach (self::MAINTENANCE_FILES as $key => [$target, $mode]) {
+            $record = $records[$key] ?? null;
+            if (!is_array($record) || $record[0] !== $mode || $record[2] !== $target) {
+                return false;
+            }
+            $stat = @lstat($target);
+            if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0100000)
+                || $stat['uid'] !== 0 || $stat['nlink'] !== 1 || ($stat['mode'] & 0777) !== octdec($mode)
+                || !hash_equals($record[1], (string) @hash_file('sha256', $target))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static function authorized(string $user, array $server): bool
@@ -524,11 +646,26 @@ final class ReleaseApplyJob
                 }
                 --$remaining;
                 if ($remaining < self::MAX_JOB_RECORDS) {
-                    return true;
+                    return self::syncDirectory(self::JOB_ROOT);
                 }
             }
         }
         return $remaining < self::MAX_JOB_RECORDS;
+    }
+
+    private static function syncDirectory(string $path): bool
+    {
+        if ($path !== self::JOB_ROOT || !is_file('/usr/bin/perl') || !is_executable('/usr/bin/perl')
+            || !is_file('/usr/bin/timeout') || !is_executable('/usr/bin/timeout')) {
+            return false;
+        }
+        $argv = ['/usr/bin/timeout', '--signal=TERM', '--kill-after=1s', '5s', '/usr/bin/perl',
+            '-MFcntl=:DEFAULT', '-e',
+            'sysopen(my $d, $ARGV[0], O_RDONLY|O_DIRECTORY|O_NOFOLLOW) or exit 1; $d->sync or exit 1; close $d or exit 1;',
+            $path];
+        $environment = ['HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C', 'PATH' => '/usr/bin:/bin'];
+        $result = self::execute($argv, $environment);
+        return is_array($result) && ($result['exit_code'] ?? null) === 0 && ($result['stdout'] ?? null) === '';
     }
 
     /** @return array<string,mixed>|null */
@@ -579,7 +716,7 @@ final class ReleaseApplyJob
             $content = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
             $written = fwrite($handle, $content);
             $flushed = fflush($handle);
-            $synced = function_exists('fsync') ? @fsync($handle) : true;
+            $synced = function_exists('fsync') && @fsync($handle);
             $opened = fstat($handle);
             fclose($handle);
             if ($written !== strlen($content) || !$flushed || !$synced || !is_array($opened)
@@ -591,7 +728,7 @@ final class ReleaseApplyJob
                 @unlink($temporary);
                 return false;
             }
-            return true;
+            return self::syncDirectory(self::JOB_ROOT);
         } catch (\Throwable) {
             return false;
         }
