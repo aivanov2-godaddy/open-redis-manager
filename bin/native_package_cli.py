@@ -73,15 +73,33 @@ def _ensure_state_dir():
         os.mkdir(STATE_PARENT, 0o700)
     except FileExistsError:
         pass
+    else:
+        _fsync_directory(os.path.dirname(STATE_PARENT))
     _safe_ancestry(STATE_PARENT)
     try:
         os.mkdir(STATE_DIR, 0o700)
     except FileExistsError:
         pass
+    else:
+        _fsync_directory(STATE_PARENT)
     _safe_ancestry(STATE_DIR)
     info = os.lstat(STATE_DIR)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
         raise JournalError('unsafe package job directory')
+
+
+def _fsync_directory(path):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        named = os.lstat(path)
+        if (not stat.S_ISDIR(opened.st_mode) or opened.st_uid != 0
+                or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)):
+            raise JournalError('unsafe package state parent')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _no_retained_update_transaction():

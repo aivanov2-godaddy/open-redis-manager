@@ -20,7 +20,11 @@ $empty = $render(['state' => 'none']);
 if (!str_contains($empty, 'value="native.install"') || !str_contains($empty, 'name="native_confirm" value="1" required')
     || !str_contains($empty, 'ORM does not provide a package transaction preview')
     || !str_contains($empty, 'resolves current dependencies at execution time')
-    || !str_contains($empty, 'configured DNF plugins')) {
+    || !str_contains($empty, 'configured DNF plugins')
+    || !str_contains($empty, '<code>valkey</code> system user and group')
+    || !str_contains($empty, 'valkey-sentinel.service')
+    || !str_contains($empty, 'logrotate.timer')
+    || !str_contains($empty, 'package timers')) {
     throw new RuntimeException('The empty-job state lacks confirmation or transaction disclosure');
 }
 foreach (['already_installed', 'prepared', 'running', 'recovery_required', 'running_or_unknown', 'unavailable', 'succeeded', 'denied'] as $state) {

@@ -1541,7 +1541,8 @@ WHM::header('Open Redis Manager', 0, 0);
       <section aria-labelledby="orm-native-install-title">
         <h3 id="orm-native-install-title">Install the native Valkey package</h3>
         <p>This experimental action is limited to AlmaLinux 10.3 x86-64 and the fixed Valkey package. ORM does not provide a package transaction preview. The package manager resolves current dependencies at execution time. Server settings and repositories can make this action unavailable.</p>
-        <p>Package scripts and dependencies can create system users, apply systemd presets, or affect other software and services. The job uses the host RPM trust database, which can include keys beyond AlmaLinux, and configured DNF plugins. ORM requests that DNF not import repository signing keys. Review your repository and signing-key policies before continuing.</p>
+        <p>In an isolated AlmaLinux 10 package probe, the Valkey scripts created the <code>valkey</code> system user and group and invoked systemd presets for <code>valkey.service</code> and <code>valkey-sentinel.service</code>. DNF also installed the <code>logrotate</code> dependency, whose scriptlet created a <code>logrotate.timer</code> enablement link. Actual dependency and service effects depend on the host's repositories and installed packages.</p>
+        <p>The job uses the host RPM trust database, which can include keys beyond AlmaLinux, and configured DNF plugins. ORM requests that DNF not import repository signing keys. Review your repository and signing-key policies before continuing.</p>
         <?php if (is_array($nativeInstallResult)): ?>
           <?php $nativeState = $nativeInstallResult['state']; ?>
           <p role="status"><?php if ($nativeState === 'none'): ?>No native-install job is recorded, and the fixed Valkey package is not detected. Confirm below to request installation; eligibility is checked again by the worker.
@@ -1557,7 +1558,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php if (($nativeInstallResult['state'] ?? null) === 'none'): ?>
           <form method="post">
             <input type="hidden" name="orm_action" value="native.install">
-            <label><input type="checkbox" name="native_confirm" value="1" required> I understand that dependencies and package scripts may change system users, services, and other software.</label>
+            <label><input type="checkbox" name="native_confirm" value="1" required> I understand this can add dependency packages, create the <code>valkey</code> system user and group, and change systemd enablement for Valkey, Sentinel, or package timers.</label>
             <button type="submit">Install native Valkey</button>
           </form>
         <?php endif; ?>
