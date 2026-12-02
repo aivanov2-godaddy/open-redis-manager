@@ -42,7 +42,10 @@ while (1) {
 $gunzip->close
     or die "ORM release archive: gzip stream checksum is invalid.\n";
 
-$Archive::Tar::MAX_FILE_SIZE = $max_file_bytes;
+{
+    no warnings 'once';
+    $Archive::Tar::MAX_FILE_SIZE = $max_file_bytes;
+}
 my $required_manifest = "$FindBin::Bin/release-required-files.txt";
 open my $required_handle, '<', $required_manifest
     or die "ORM release archive: required-file manifest is unavailable.\n";
@@ -256,7 +259,12 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh
     /usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh
     /usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh
+    /usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh
+    /usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh
     /usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
     /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl
