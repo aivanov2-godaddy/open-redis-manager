@@ -46,6 +46,19 @@ ORM_PODMAN_METRICS_TIMER=/etc/systemd/system/orm-podman-metrics.timer
 ORM_CREATED_INSTANCE_ROOTS=()
 ORM_CREATED_PROVIDER_EVENT_PATHS=()
 
+orm_note_upgrade_created_path() {
+    local kind="$1" path="$2" identity="$3" journal="${ORM_LEGACY_UPGRADE_RUNTIME_PATHS:-}"
+    [[ -z "$journal" ]] && return 0
+    [[ "$kind" =~ ^[a-z_]+$ && "$path" == /* && "$path" != *'|'* \
+        && "$identity" =~ ^[0-9]+:[0-9]+(:0(:0)?:[0-7]{3,4})?$ \
+        && -f "$journal" && ! -L "$journal" ]] || return 1
+    printf '%s|%s|%s\n' "$kind" "$path" "$identity" >>"$journal" || return 1
+    sync -f "$journal" || return 1
+    if [[ -n "${ORM_LEGACY_UPGRADE_PHASE:-}" ]] && declare -F write_upgrade_journal >/dev/null; then
+        write_upgrade_journal "$ORM_LEGACY_UPGRADE_PHASE"
+    fi
+}
+
 orm_die() { printf 'ORM installer: %s\n' "$*" >&2; exit 1; }
 
 # manage_hooks exposes a human-readable registry. Verify the complete fixed
@@ -408,7 +421,7 @@ orm_no_retained_update_transaction() {
         exit 1 if ($parent_mode&07777)!=0700;
         opendir(my $dh,$dir) or exit 1;
         my @entries=readdir($dh); closedir($dh) or exit 1;
-        exit((grep { /\Atransaction\./ } @entries) ? 1 : 0);
+        exit((grep { /\A(?:transaction\.|legacy-upgrade\.)/ } @entries) ? 1 : 0);
     ' "$test_root"
 }
 
@@ -643,8 +656,9 @@ orm_appconfig_replace() {
         [[ -f "$target" && ! -L "$target" && "$(stat -c '%u:%a:%h' -- "$target")" == 0:600:1 ]] || return 1
         current_digest="$(sha256sum -- "$target" | awk '{ print $1 }')" || return 1
         if [[ "$current_digest" == "$desired_digest" ]]; then
-            orm_appconfig_source_matches "$target" "$source" || return 1
-            orm_appconfig_restart || return 1
+            # cPanel only consumes AppConfig changes after a cpsrvd restart.
+            # When the registered bytes already match, restarting would create
+            # an unnecessary service interruption without applying any change.
             orm_appconfig_registration_state || return 1
             orm_appconfig_source_matches "$target" "$source"
             return $?
@@ -862,7 +876,7 @@ orm_validate_legacy_managed_v1_instance_roots() {
 }
 
 orm_record_upgrade_created_managed_directories() {
-    local baseline="$1" recorded="$2" path identity
+    local baseline="$1" recorded="$2" path identity changed=0
     [[ -f "$baseline" && ! -L "$baseline" && -f "$recorded" && ! -L "$recorded" ]] || return 1
     while IFS= read -r path; do
         [[ "$path" == "$ORM_3RDPARTY/"* ]] || return 1
@@ -870,7 +884,13 @@ orm_record_upgrade_created_managed_directories() {
         grep -Fq -- "$path|" "$recorded" && continue
         identity="$(stat -c '%d:%i:%u:%g:%a' -- "$path")" || return 1
         printf '%s|%s\n' "$path" "$identity" >>"$recorded" || return 1
+        sync -f "$recorded" || return 1
+        changed=1
     done < <(find "$ORM_3RDPARTY" -mindepth 1 -type d -print)
+    if [[ "$changed" == 1 && -n "${ORM_LEGACY_UPGRADE_PHASE:-}" ]] \
+        && declare -F write_upgrade_journal >/dev/null; then
+        write_upgrade_journal "$ORM_LEGACY_UPGRADE_PHASE"
+    fi
 }
 
 orm_remove_upgrade_created_managed_directories() {
@@ -901,6 +921,8 @@ orm_prepare_upgrade_instance_directories() {
         mkdir -m 0711 -- "$path" || orm_die 'could not create an ORM runtime directory.'
         identity="$(stat -c '%d:%i:%u:%a' -- "$path")" || orm_die 'could not verify a new ORM runtime directory.'
         ORM_CREATED_INSTANCE_ROOTS+=("$path|$identity")
+        orm_note_upgrade_created_path instance "$path" "$identity" \
+            || orm_die "could not durably record the created runtime directory: $path"
         chown root:root -- "$path" || orm_die 'could not secure an ORM runtime directory.'
         chmod 0711 -- "$path" || orm_die 'could not set private traversal permissions on an ORM runtime directory.'
     done
@@ -971,7 +993,10 @@ orm_write_install_manifest() {
     done < <(orm_package_file_map)
     chmod 0600 -- "$temporary"
     chown root:root -- "$temporary"
+    sync -- "$temporary" || orm_die 'could not durably flush the ORM install manifest.'
     mv -f -- "$temporary" "$destination"
+    sync -f "$(dirname -- "$destination")" \
+        || orm_die 'could not durably flush the ORM install manifest directory.'
 }
 
 orm_adopt_current_install_manifest() {
@@ -998,6 +1023,7 @@ orm_adopt_current_install_manifest() {
         rm -f -- "$temporary"
         return 1
     fi
+    sync -f "$(dirname -- "$manifest")" || return 1
 }
 
 orm_installed_files_match_current_package() {
@@ -1288,6 +1314,8 @@ orm_prepare_instance_directories() {
         mkdir -m 0711 -- "$path" || orm_die "could not create the ORM runtime directory: $path"
         identity="$(stat -c '%d:%i:%u:%a' -- "$path")" || orm_die "could not verify the new ORM runtime directory: $path"
         ORM_CREATED_INSTANCE_ROOTS+=("$path|$identity")
+        orm_note_upgrade_created_path instance "$path" "$identity" \
+            || orm_die "could not durably record the created runtime directory: $path"
         chown root:root -- "$path" || orm_die "could not secure the ORM runtime directory: $path"
         chmod 0711 -- "$path" || orm_die "could not set private traversal permissions on: $path"
     done
@@ -1301,6 +1329,8 @@ orm_prepare_provider_event_storage() {
             mkdir -m 0700 -- "$path" || orm_die "could not create the provider event directory: $path"
             identity="$(stat -c '%d:%i' -- "$path")" || orm_die "could not identify the provider event directory: $path"
             ORM_CREATED_PROVIDER_EVENT_PATHS+=("$path|$identity|directory")
+            orm_note_upgrade_created_path provider_directory "$path" "$identity" \
+                || orm_die "could not durably record the created provider event directory: $path"
             chown root:root -- "$path" || orm_die "could not secure the provider event directory: $path"
             chmod 0700 -- "$path" || orm_die "could not set provider event directory permissions: $path"
         fi
@@ -1315,6 +1345,8 @@ orm_prepare_provider_event_storage() {
             || orm_die 'could not create the default provider event configuration.'
         identity="$(stat -c '%d:%i' -- "$temporary")" || orm_die 'could not identify the temporary provider event configuration.'
         ORM_CREATED_PROVIDER_EVENT_PATHS+=("$temporary|$identity|temporary")
+        orm_note_upgrade_created_path provider_temporary "$temporary" "$identity" \
+            || orm_die 'could not durably record the provider event temporary file.'
         chmod 0600 -- "$temporary" || orm_die 'could not secure the provider event configuration.'
         printf '{"destination":"","enabled":false,"signing_key":"","version":1}\n' >"$temporary" \
             || orm_die 'could not write the default provider event configuration.'
@@ -1322,6 +1354,8 @@ orm_prepare_provider_event_storage() {
         ln -- "$temporary" "$ORM_PROVIDER_EVENTS_CONFIG" || orm_die 'could not install the default provider event configuration.'
         identity="$(stat -c '%d:%i' -- "$ORM_PROVIDER_EVENTS_CONFIG")" || orm_die 'could not identify the default provider event configuration.'
         ORM_CREATED_PROVIDER_EVENT_PATHS+=("$ORM_PROVIDER_EVENTS_CONFIG|$identity|config")
+        orm_note_upgrade_created_path provider_config "$ORM_PROVIDER_EVENTS_CONFIG" "$identity" \
+            || orm_die 'could not durably record the provider event configuration.'
         rm -f -- "$temporary"
     fi
     [[ -f "$ORM_PROVIDER_EVENTS_CONFIG" && ! -L "$ORM_PROVIDER_EVENTS_CONFIG" \
@@ -1480,7 +1514,7 @@ orm_maintenance_systemd_idle() {
                     $line =~ /\A[ \t]*[0-9]+[ \t]+([!-~]+)[ \t]+[A-Za-z0-9_-]+[ \t]+(?:running|waiting)[ \t]*\z/ or exit 2;
                     $busy = 1 if index($1, "orm-") == 0;
                 } else {
-                    $line =~ /\A[ \t]*orm-[!-~]+[ \t]+([A-Za-z0-9_-]+)[ \t]+([A-Za-z0-9_-]+)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/ or exit 2;
+                    $line =~ /\A[ \t]*orm-[!-~]+[ \t]+([A-Za-z0-9_-]+)[ \t]+([A-Za-z0-9_-]+)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\n]*)?\z/ or exit 2;
                     my ($load, $state) = ($1, $2);
                     exit 2 if $load ne "loaded";
                     next if $state =~ /\A(?:active|inactive|failed)\z/;
@@ -1537,6 +1571,81 @@ orm_broker_state_matches_initial() {
     esac
     [[ "$enabled" == "${ORM_BROKER_ENABLED_BEFORE:-}" \
         && "$active" == "${ORM_BROKER_ACTIVE_BEFORE:-}" ]]
+}
+
+orm_stop_unit_if_active() {
+    local unit="$1" active
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    case "$active" in
+        active)
+            "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1
+            active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+            [[ "$active" == inactive || "$active" == failed || "$active" == not-found ]]
+            ;;
+        inactive|failed|not-found) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+orm_restore_systemd_unit_state() {
+    local unit="$1" desired_enabled="$2" desired_active="$3" enabled active
+    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    case "$desired_enabled" in
+        enabled)
+            case "$enabled" in
+                enabled) ;;
+                enabled-runtime) "$ORM_SYSTEMCTL" enable "$unit" >/dev/null 2>&1 || return 1 ;;
+                disabled) "$ORM_SYSTEMCTL" enable "$unit" >/dev/null 2>&1 || return 1 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        enabled-runtime)
+            case "$enabled" in
+                enabled-runtime) ;;
+                enabled|disabled)
+                    [[ "$enabled" != enabled ]] || "$ORM_SYSTEMCTL" disable "$unit" >/dev/null 2>&1 || return 1
+                    "$ORM_SYSTEMCTL" enable --runtime "$unit" >/dev/null 2>&1 || return 1
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        disabled)
+            case "$enabled" in
+                disabled) ;;
+                enabled)
+                    "$ORM_SYSTEMCTL" disable "$unit" >/dev/null 2>&1 || return 1
+                    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+                    [[ "$enabled" != enabled-runtime ]] || "$ORM_SYSTEMCTL" disable --runtime "$unit" >/dev/null 2>&1 || return 1
+                    ;;
+                enabled-runtime) "$ORM_SYSTEMCTL" disable --runtime "$unit" >/dev/null 2>&1 || return 1 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        not-found|static|indirect|masked|masked-runtime|linked|linked-runtime|alias)
+            [[ "$enabled" == "$desired_enabled" ]] || return 1
+            ;;
+        *) return 1 ;;
+    esac
+    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+    [[ "$enabled" == "$desired_enabled" ]] || return 1
+    case "$desired_active" in
+        active)
+            [[ "$enabled" != not-found ]] || return 1
+            if [[ "$active" != active ]]; then "$ORM_SYSTEMCTL" start "$unit" >/dev/null 2>&1 || return 1; fi
+            active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+            [[ "$active" == active ]]
+            ;;
+        inactive|failed)
+            if [[ "$active" == active ]]; then "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1; fi
+            active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+            [[ "$active" == inactive || "$active" == failed || "$active" == not-found ]]
+            ;;
+        not-found)
+            [[ "$active" == not-found ]]
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 orm_wait_for_broker_socket() {

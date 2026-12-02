@@ -3,6 +3,7 @@ README.md
 packaging/lib.sh
 packaging/install.sh
 packaging/upgrade.sh
+packaging/recover-legacy-upgrade.py
 packaging/release-lib.sh
 packaging/inspect-release-archive.pl
 packaging/preview-release.sh

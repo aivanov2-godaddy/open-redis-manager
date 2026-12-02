@@ -21,6 +21,7 @@ fixture_root="$repo_root/tests/fixtures/orm-identity-v1-install"
 managed_v1_root="$repo_root/packaging/legacy/managed-v1"
 REAL_INSTALL="$(command -v install)"
 REAL_CP="$(command -v cp)"
+REAL_CAT="$(command -v cat)"
 test_root=''
 active_socket_pid=''
 managed_fixture_expected="$(orm_legacy_managed_v1_file_map | awk -F'|' '{ print "files/" $1 }' | LC_ALL=C sort)"
@@ -31,6 +32,7 @@ cmp -s -- "$managed_v1_root/install.manifest" <(orm_legacy_managed_v1_expected_m
     || { printf 'managed-v1 install manifest does not match its immutable file map.\n' >&2; exit 1; }
 cleanup_test_root() {
     local cleanup_status=$?
+    restore_appconfig_candidate
     if [[ -n "$test_root" && -f "$test_root/socket.pid" ]]; then kill "$(cat "$test_root/socket.pid")" 2>/dev/null || true; fi
     if [[ -n "$test_root" && -f "$test_root/initial-socket.pid" ]]; then kill "$(cat "$test_root/initial-socket.pid")" 2>/dev/null || true; fi
     if [[ -n "$active_socket_pid" ]]; then kill "$active_socket_pid" 2>/dev/null || true; fi
@@ -55,6 +57,8 @@ prepare_case() {
     export TEST_SYSTEMCTL_STATE="$test_root/systemctl-state"
     export TEST_REAL_INSTALL="$REAL_INSTALL"
     export TEST_REAL_CP="$REAL_CP"
+    export TEST_REAL_CAT="$REAL_CAT"
+    export TEST_PACKAGE_ROOT="$ORM_PACKAGE_ROOT"
     export TEST_CURRENT_FEATURE_SHA="$(sha256sum "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.png" | awk '{print $1}')"
     export TEST_LEGACY_FEATURE_SHA="$(sha256sum "$ORM_PACKAGE_ROOT/legacy/identity-v1/cpanel/icons/orm-feature.svg" | awk '{print $1}')"
     export TEST_MANAGED_FEATURE_SHA="$(sha256sum "$managed_v1_root/cpanel/orm-feature.svg" | awk '{print $1}')"
@@ -64,10 +68,16 @@ prepare_case() {
     export TMPDIR="$test_root/tmp"
     export PATH="$test_root/bin:$BASE_PATH"
     mkdir -p "$test_root/bin" "$test_root/cpanel/php" "$test_root/cpanel/scripts" \
-        "$test_root/cpanel/bin" "$test_root/var/cpanel/apps" "$test_root/run/orm" "$TMPDIR"
+        "$test_root/cpanel/bin" "$test_root/cpanel/base/frontend/jupiter/dynamicui" \
+        "$test_root/var/cpanel/apps" "$test_root/run/orm" "$TMPDIR"
     chmod 0755 "$test_root/run/orm"
     : >"$test_root/cpanel/php/WHM.php"
     : >"$test_root/cpanel/php/cpanel.php"
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" \
+        >"$test_root/cpanel/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},file=>group_orm_cache_control,group=>orm_cache_control,groupdesc=>\$LANG{'Open Redis Manager'},grouporder=>75,height=>32,imgtype=>icon,subtype=>img,type=>image,width=>32" \
+        >"$test_root/cpanel/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
+    chmod 0644 "$test_root/cpanel/base/frontend/jupiter/dynamicui/"*.conf
     cat >"$test_root/bin/install_plugin" <<'MOCK'
 #!/usr/bin/env bash
 [[ "$(umask)" == 0022 ]] || exit 70
@@ -89,6 +99,17 @@ fi
 if [[ "$plugin_state" == current && "${TEST_FAIL_CURRENT_PLUGIN_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/plugin-failure-used" ]]; then
     : >"$TEST_ROOT/plugin-failure-used"
     exit 43
+fi
+dynamicui="$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
+mkdir -p -- "$dynamicui"
+if [[ "${TEST_INSTALL_PLUGIN_CORRUPT_DYNAMICUI:-0}" == 1 ]]; then
+    printf 'unexpected registration\n' >"$dynamicui/dynamicui_open_redis_manager.conf"
+else
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" \
+        >"$dynamicui/dynamicui_open_redis_manager.conf"
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},file=>group_orm_cache_control,group=>orm_cache_control,groupdesc=>\$LANG{'Open Redis Manager'},grouporder=>75,height=>32,imgtype=>icon,subtype=>img,type=>image,width=>32" \
+        >"$dynamicui/dynamicui_group_orm_cache_control.conf"
+    chmod 0644 "$dynamicui/dynamicui_open_redis_manager.conf" "$dynamicui/dynamicui_group_orm_cache_control.conf"
 fi
 printf '%s\n' "$plugin_state" >"$TEST_CPANEL_MARKER"
 MOCK
@@ -114,12 +135,14 @@ cp -- "$1" "$ORM_APPCONFIG"
 printf '\nname=open_redis_manager\n' >>"$ORM_APPCONFIG"
 chmod 0600 "$ORM_APPCONFIG"
 printf '1\n' >"$TEST_APPCONFIG_STATE"
+if [[ "${TEST_RECOVERY_INTERRUPT_AFTER_REGISTER:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 MOCK
     cat >"$test_root/bin/unregister_appconfig" <<'MOCK'
 #!/usr/bin/env bash
 printf 'unregister_appconfig %s\n' "$*" >>"$TEST_LOG"
 printf '0\n' >"$TEST_APPCONFIG_STATE"
 rm -f -- "$ORM_APPCONFIG"
+if [[ "${TEST_RECOVERY_INTERRUPT_AFTER_UNREGISTER:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 if [[ "${TEST_FAIL_UNREGISTER_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/unregister-failure-used" ]]; then
     : >"$TEST_ROOT/unregister-failure-used"
     exit 43
@@ -129,6 +152,15 @@ MOCK
 #!/usr/bin/env bash
 [[ "${TEST_FAIL_REGISTRATION_CHECK:-0}" == 1 ]] && exit 47
 cat "$TEST_APPCONFIG_STATE"
+MOCK
+    cat >"$test_root/bin/restartsrv_cpsrvd" <<'MOCK'
+#!/usr/bin/env bash
+printf 'restartsrv_cpsrvd %s\n' "$*" >>"$TEST_LOG"
+if [[ "${TEST_FAIL_RESTART_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/restart-failure-used" ]]; then
+    : >"$TEST_ROOT/restart-failure-used"
+    exit 53
+fi
+if [[ "${TEST_RECOVERY_INTERRUPT_AFTER_RESTART:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 MOCK
     cat >"$test_root/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
@@ -269,13 +301,17 @@ printf 'u_str LISTEN 0 64 %s users:(("perl",pid=4242,fd=3))\n' "$TEST_SOCKET"
 MOCK
     cat >"$test_root/bin/install" <<'MOCK'
 #!/usr/bin/env bash
-if [[ "${TEST_INTERRUPT_FILE_INSTALL_ONCE:-0}" == 1 && "${1:-}" == -m && "${3:-}" == *Server.pm && ! -e "$TEST_ROOT/file-interruption-used" ]]; then
+if [[ "${TEST_INTERRUPT_FILE_INSTALL_ONCE:-0}" == 1 && "${1:-}" == -m && "${3:-}" == *Server.pm \
+    && "${4:-}" == "$TEST_ROOT"/cpanel/3rdparty/orm/lib/Orm/Broker/.orm-upgrade.* \
+    && ! -e "$TEST_ROOT/file-interruption-used" ]]; then
     : >"$TEST_ROOT/file-interruption-used"
     "$TEST_REAL_INSTALL" "$@" || exit
     kill -TERM "$PPID"
     exit 0
 fi
-if [[ "${TEST_FAIL_FILE_INSTALL_ONCE:-0}" == 1 && "${1:-}" == -m && "${3:-}" == *Server.pm && ! -e "$TEST_ROOT/file-failure-used" ]]; then
+if [[ "${TEST_FAIL_FILE_INSTALL_ONCE:-0}" == 1 && "${1:-}" == -m && "${3:-}" == *Server.pm \
+    && "${4:-}" == "$TEST_ROOT"/cpanel/3rdparty/orm/lib/Orm/Broker/.orm-upgrade.* \
+    && ! -e "$TEST_ROOT/file-failure-used" ]]; then
     : >"$TEST_ROOT/file-failure-used"
     exit 46
 fi
@@ -283,11 +319,26 @@ exec "$TEST_REAL_INSTALL" "$@"
 MOCK
     cat >"$test_root/bin/cp" <<'MOCK'
 #!/usr/bin/env bash
-if [[ "${TEST_FAIL_RESTORE_ONCE:-0}" == 1 && "${3:-}" == "$TEST_ROOT"/tmp/orm-upgrade.*/* && "${4:-}" == *'.orm-rollback.'* && ! -e "$TEST_ROOT/restore-failure-used" ]]; then
+if [[ "${TEST_FAIL_RESTORE_ONCE:-0}" == 1 \
+    && "${3:-}" == "$TEST_ROOT"/var/cpanel/orm/updates/legacy-upgrade.*/backup/* \
+    && "${4:-}" == *'.orm-rollback.'* && ! -e "$TEST_ROOT/restore-failure-used" ]]; then
     : >"$TEST_ROOT/restore-failure-used"
     exit 50
 fi
 exec "$TEST_REAL_CP" "$@"
+MOCK
+    cat >"$test_root/bin/cat" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "${TEST_APP_CONFIG_CANDIDATE_VARIANT:-0}" == 1 && "$#" -eq 2 \
+    && "$1" == -- && "$2" == "$TEST_PACKAGE_ROOT/whm/open_redis_manager.conf" ]]; then
+    if [[ -e "$TEST_ROOT/appconfig-candidate-source-read" ]]; then
+        "$TEST_REAL_CAT" "$@"
+        printf '\n# test-only changed candidate\n'
+        exit 0
+    fi
+    : >"$TEST_ROOT/appconfig-candidate-source-read"
+fi
+exec "$TEST_REAL_CAT" "$@"
 MOCK
     chmod 0755 "$test_root/bin/"*
     printf '%s\n' "$initial_enabled" >"$TEST_SYSTEMCTL_STATE.enabled"
@@ -337,6 +388,13 @@ MOCK
     ORM_PODMAN_METRICS_TIMER="$test_root/etc/systemd/system/orm-podman-metrics.timer"
     ORM_BROKER_SOCKET="$TEST_SOCKET"
     mkdir -p -- "$test_root/etc/systemd/system" "$test_root/var/lib"
+    mkdir -p -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" \
+        >"$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+    printf '%s\n' "description=>\$LANG{'Open Redis Manager'},file=>group_orm_cache_control,group=>orm_cache_control,groupdesc=>\$LANG{'Open Redis Manager'},grouporder=>75,height=>32,imgtype=>icon,subtype=>img,type=>image,width=>32" \
+        >"$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
+    chmod 0644 "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf" \
+        "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
     printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-active"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.events-service-active"
@@ -472,6 +530,27 @@ MOCK
     chmod 0755 "$uninstall_runner"
 }
 
+prepare_candidate_appconfig_state() {
+    local transaction_id="$1" workspace candidate
+    workspace="$ORM_UPDATE_STATE_ROOT/$transaction_id"
+    candidate="$workspace/candidate/whm_appconfig"
+    "$REAL_CP" -- "$candidate" "$ORM_APPCONFIG"
+    chmod 0600 "$ORM_APPCONFIG"
+    printf '1\n' >"$TEST_APPCONFIG_STATE"
+    [[ "$(sha256sum -- "$ORM_APPCONFIG" | awk '{print $1}')" != \
+        "$(sha256sum -- "$workspace/backup/whm_appconfig" | awk '{print $1}')" ]] \
+        || { printf 'candidate AppConfig fixture must differ from the preserved baseline.\n' >&2; exit 1; }
+}
+
+make_appconfig_candidate_distinct() {
+    export TEST_APP_CONFIG_CANDIDATE_VARIANT=1
+}
+
+restore_appconfig_candidate() {
+    unset TEST_APP_CONFIG_CANDIDATE_VARIANT
+    [[ -z "${TEST_ROOT:-}" ]] || rm -f -- "$TEST_ROOT/appconfig-candidate-source-read"
+}
+
 upgrade_state_snapshot() {
     # The lock file and its parent timestamps may change while the retry acquires its lock.
     local lock_dir
@@ -545,7 +624,7 @@ assert_current_install_restored() {
 }
 
 assert_legacy_restored() {
-    local allow_unexpected="${1:-0}" key target mode expected_files actual_files
+    local allow_unexpected="${1:-0}" allow_appconfig_replacement="${2:-0}" key target mode expected_files actual_files
     while IFS='|' read -r key target mode; do
         cmp -s -- "$fixture_root/$key" "$target" || { printf 'rollback did not restore %s.\n' "$key" >&2; exit 1; }
         [[ "$(stat -c '%a' -- "$target")" == "$mode" ]] || { printf 'rollback did not restore mode for %s.\n' "$key" >&2; exit 1; }
@@ -568,8 +647,10 @@ assert_legacy_restored() {
         || { printf 'rollback did not restore cPanel registration state.\n' >&2; exit 1; }
     orm_appconfig_matches_package "$ORM_APPCONFIG" \
         || { printf 'rollback changed the WHM AppConfig file.\n' >&2; exit 1; }
-    [[ "$(stat -c '%i' "$ORM_APPCONFIG")" == "$TEST_APPCONFIG_INODE" ]] \
-        || { printf 'rollback replaced the registered WHM AppConfig file.\n' >&2; exit 1; }
+    if [[ "$allow_appconfig_replacement" != 1 ]]; then
+        [[ "$(stat -c '%i' "$ORM_APPCONFIG")" == "$TEST_APPCONFIG_INODE" ]] \
+            || { printf 'rollback replaced the registered WHM AppConfig file.\n' >&2; exit 1; }
+    fi
     [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
         || { printf 'rollback left a transaction temporary file behind.\n' >&2; exit 1; }
 }
@@ -674,6 +755,8 @@ orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || { printf 'new install m
     || { printf 'successful upgrade did not preserve cPanel and WHM registration.\n' >&2; exit 1; }
 [[ "$(stat -c '%i' "$ORM_APPCONFIG")" == "$TEST_APPCONFIG_INODE" ]] \
     || { printf 'successful upgrade replaced the registered WHM AppConfig file.\n' >&2; exit 1; }
+! grep -Eq '^(register_appconfig|unregister_appconfig|restartsrv_cpsrvd) ' "$TEST_LOG" \
+    || { printf 'unchanged AppConfig triggered registration utilities or a cpsrvd restart.\n' >&2; exit 1; }
 ! grep -q '^uninstall_plugin ' "$TEST_LOG" \
     || { printf 'successful upgrade removed the cPanel plugin registration before reinstalling it.\n' >&2; exit 1; }
 [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
@@ -717,6 +800,98 @@ bash "$test_root/uninstall-test.sh"
     || { printf 'repeated uninstall changed service or registration state.\n' >&2; exit 1; }
 [[ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]] \
     || { printf 'repeated uninstall left temporary files behind.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
+printf 'Testing atomic retirement after completed upgrade.\n'
+prepare_case success-retire-interrupted
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+export ORM_TEST_UPGRADE_RETIRE_INTERRUPT_AFTER_RENAME=1
+export ORM_TEST_UPGRADE_RETIRE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated interruption after upgrade retirement rename.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_RETIRE_INTERRUPT_AFTER_RENAME ORM_TEST_UPGRADE_RETIRE_INTERRUPT_TARGET_ROOT
+tombstone="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d \
+    -name '.cleanup-legacy-upgrade.*' -print -quit)"
+[[ -n "$tombstone" \
+    && -z "$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -print -quit)" \
+    && "$(cat "$TEST_CPANEL_MARKER")" == current \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == active ]] \
+    || { printf 'interrupted completed-upgrade cleanup left a blocking transaction or incomplete package.\n' >&2; exit 1; }
+orm_no_retained_update_transaction "$TEST_ROOT" \
+    || { printf 'a hidden completed-upgrade cleanup tombstone blocked later package operations.\n' >&2; exit 1; }
+orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
+    || { printf 'interrupted completed-upgrade cleanup left an invalid installed package.\n' >&2; exit 1; }
+cleanup_output="$(bash "$test_root/upgrade-test.sh")" \
+    || { printf 'the next upgrade invocation failed while cleaning a retired tombstone.\n' >&2; exit 1; }
+[[ "$cleanup_output" == *'Removed 1 verified retired upgrade cleanup tombstone(s).'* \
+    && "$cleanup_output" == *'already matches this package; no legacy upgrade was needed.'* \
+    && ! -e "$tombstone" ]] \
+    || { printf 'the next upgrade did not safely clean the tombstone before returning its no-op result.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
+printf 'Testing recovery of the durable complete journal phase.\n'
+prepare_case crash-after-complete-journal
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+export ORM_TEST_UPGRADE_INTERRUPT_PHASE=complete
+export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated interruption after the complete journal was flushed.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+restore_appconfig_candidate
+recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+[[ -n "$recovery_id" ]] || { printf 'complete-phase interruption did not retain its transaction.\n' >&2; exit 1; }
+: >"$TEST_LOG"
+candidate_broker="$ORM_UPDATE_STATE_ROOT/$recovery_id/candidate/broker_bin"
+broker_mode="$(awk -F'|' '$1 == "file" && $2 == "broker_bin" { print $7 }' "$ORM_UPDATE_STATE_ROOT/$recovery_id/journal")"
+[[ -f "$candidate_broker" && "$broker_mode" =~ ^[0-7]{3,4}$ ]] \
+    || { printf 'complete-phase recovery fixture lacks the broker candidate.\n' >&2; exit 1; }
+printf 'complete-phase-tamper\n' >>"$ORM_BROKER_BIN"
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root" >/dev/null 2>&1; then
+    printf 'complete-phase preview accepted a modified package file.\n' >&2
+    exit 1
+fi
+install -m "$broker_mode" "$candidate_broker" "$ORM_BROKER_BIN"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
+    || { printf 'complete-phase recovery changed the installed manifest.\n' >&2; exit 1; }
+[[ "$(cat "$TEST_APPCONFIG_STATE")" == 1 && "$(cat "$TEST_CPANEL_MARKER")" == current \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == active \
+    && ! -e "$ORM_UPDATE_STATE_ROOT/$recovery_id" && ! -s "$TEST_LOG" ]] \
+    || { printf 'complete-phase recovery did not validate and retire without package or service mutations.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
+printf 'Testing recovery of the durable rolled-back journal phase.\n'
+prepare_case crash-after-rolled-back-journal
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+export TEST_FAIL_CURRENT_PLUGIN_ONCE=1
+export ORM_TEST_UPGRADE_INTERRUPT_PHASE=rolled_back
+export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated interruption after the rolled-back journal was flushed.\n' >&2
+    exit 1
+fi
+unset TEST_FAIL_CURRENT_PLUGIN_ONCE ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+[[ -n "$recovery_id" ]] || { printf 'rolled-back-phase interruption did not retain its transaction.\n' >&2; exit 1; }
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+assert_legacy_restored
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/$recovery_id" ]] \
+    || { printf 'rolled-back-phase recovery left its retained transaction behind.\n' >&2; exit 1; }
 cleanup_test_root
 trap - EXIT
 
@@ -1028,8 +1203,9 @@ fi
 [[ -e "$TEST_ROOT/restore-failure-used" && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive \
     && "$(cat "$TEST_CPANEL_MARKER")" == legacy && ! -S "$TEST_SOCKET" ]] \
     || { printf 'rollback-restoration failure did not leave the broker stopped.\n' >&2; exit 1; }
-recovery_backup="$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d -name 'orm-upgrade.*' -print -quit)"
-[[ -n "$recovery_backup" && -f "$recovery_backup/broker_server" ]] \
+recovery_backup="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -print -quit)"
+[[ -n "$recovery_backup" && -f "$recovery_backup/journal" \
+    && -f "$recovery_backup/backup/broker_server" ]] \
     || { printf 'incomplete rollback did not retain its recovery files.\n' >&2; exit 1; }
 if grep -Fxq 'start' "$TEST_LOG"; then
     printf 'broker restarted despite an incomplete rollback.\n' >&2
@@ -1038,6 +1214,206 @@ fi
 cleanup_test_root
 trap - EXIT
 unset TEST_FAIL_FILE_INSTALL_ONCE TEST_FAIL_RESTORE_ONCE
+
+printf 'Testing crash recovery after cPanel candidate registration.\n'
+prepare_case crash-after-cpanel-candidate
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+export ORM_TEST_UPGRADE_INTERRUPT_PHASE=cpanel_candidate_installed
+export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated hard interruption after cPanel registration.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+[[ -n "$recovery_id" ]] || { printf 'crash did not retain a recovery transaction.\n' >&2; exit 1; }
+dynamicui_link="$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+dynamicui_good="$test_root/dynamicui-registration-known-good"
+cp -- "$dynamicui_link" "$dynamicui_good"
+printf 'unknown registration\n' >"$dynamicui_link"
+: >"$TEST_LOG"
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"; then
+    printf 'recovery preview accepted an unknown Jupiter registration.\n' >&2
+    exit 1
+fi
+[[ "$(cat "$dynamicui_link")" == 'unknown registration' && ! -s "$TEST_LOG" ]] \
+    || { printf 'unknown Jupiter registration was changed or caused a recovery mutation.\n' >&2; exit 1; }
+cp -- "$dynamicui_good" "$dynamicui_link"
+printf ',url=>orm/unexpected.live.php' >>"$dynamicui_link"
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"; then
+    printf 'recovery preview accepted a duplicate/conflicting Jupiter launcher directive.\n' >&2
+    exit 1
+fi
+cp -- "$dynamicui_good" "$dynamicui_link"
+recovery_before="$(upgrade_state_snapshot)"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"
+recovery_after="$(upgrade_state_snapshot)"
+[[ "$recovery_before" == "$recovery_after" ]] \
+    || { printf 'recovery preview changed files or runtime state.\n' >&2; exit 1; }
+export ORM_TEST_UPGRADE_RETIRE_INTERRUPT_AFTER_RENAME=1
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"; then
+    printf 'expected recovery interruption after atomic transaction retirement.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_RETIRE_INTERRUPT_AFTER_RENAME
+assert_legacy_restored
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/$recovery_id" ]] \
+    || { printf 'confirmed recovery left its retained transaction behind.\n' >&2; exit 1; }
+[[ -n "$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d \
+    -name '.cleanup-legacy-upgrade.*' -print -quit)" ]] \
+    || { printf 'recovery interruption did not leave its non-blocking cleanup tombstone.\n' >&2; exit 1; }
+recovery_tombstone="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d \
+    -name '.cleanup-legacy-upgrade.*' -print -quit)"
+orm_no_retained_update_transaction "$TEST_ROOT" \
+    || { printf 'a hidden recovery cleanup tombstone blocked later package operations.\n' >&2; exit 1; }
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --cleanup-tombstones --test-root "$test_root"
+[[ ! -e "$recovery_tombstone" ]] \
+    || { printf 'the recovery utility did not remove a verified retired cleanup tombstone.\n' >&2; exit 1; }
+! grep -Eq '^(register_appconfig|unregister_appconfig|restartsrv_cpsrvd) ' "$TEST_LOG" \
+    || { printf 'unchanged AppConfig recovery ran registration utilities or restarted cpsrvd.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
+
+for recovery_interrupt in after-unregister after-register after-restart; do
+    printf 'Testing AppConfig recovery interruption: %s.\n' "$recovery_interrupt"
+    prepare_case "crash-appconfig-$recovery_interrupt"
+    make_appconfig_candidate_distinct
+    EXPECTED_ENABLED=enabled
+    EXPECTED_ACTIVE=active
+    export EXPECTED_ENABLED EXPECTED_ACTIVE
+    export ORM_TEST_UPGRADE_INTERRUPT_PHASE=cpanel_candidate_installed
+    export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+    if bash "$test_root/upgrade-test.sh"; then
+        printf 'expected the simulated hard interruption after cPanel registration.\n' >&2
+        exit 1
+    fi
+    restore_appconfig_candidate
+    unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+    recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+    [[ -n "$recovery_id" ]] || { printf 'crash did not retain an AppConfig recovery transaction.\n' >&2; exit 1; }
+    prepare_candidate_appconfig_state "$recovery_id"
+    case "$recovery_interrupt" in
+        after-unregister) export TEST_RECOVERY_INTERRUPT_AFTER_UNREGISTER=1 ;;
+        after-register) export TEST_RECOVERY_INTERRUPT_AFTER_REGISTER=1 ;;
+        after-restart) export TEST_RECOVERY_INTERRUPT_AFTER_RESTART=1 ;;
+    esac
+    if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"; then
+        printf 'expected the injected recovery interruption at %s.\n' "$recovery_interrupt" >&2
+        exit 1
+    fi
+    unset TEST_RECOVERY_INTERRUPT_AFTER_UNREGISTER TEST_RECOVERY_INTERRUPT_AFTER_REGISTER TEST_RECOVERY_INTERRUPT_AFTER_RESTART
+    python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"
+    python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+    assert_legacy_restored 0 1
+    [[ ! -e "$ORM_UPDATE_STATE_ROOT/$recovery_id" ]] \
+        || { printf 'AppConfig recovery left its retained transaction behind.\n' >&2; exit 1; }
+    cleanup_test_root
+    trap - EXIT
+done
+
+for recovery_failure in unregister register restart; do
+    printf 'Testing retry after AppConfig utility failure: %s.\n' "$recovery_failure"
+    prepare_case "crash-appconfig-failure-$recovery_failure"
+    make_appconfig_candidate_distinct
+    EXPECTED_ENABLED=enabled
+    EXPECTED_ACTIVE=active
+    export EXPECTED_ENABLED EXPECTED_ACTIVE
+    export ORM_TEST_UPGRADE_INTERRUPT_PHASE=cpanel_candidate_installed
+    export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+    if bash "$test_root/upgrade-test.sh"; then
+        printf 'expected the simulated hard interruption before AppConfig recovery.\n' >&2
+        exit 1
+    fi
+    restore_appconfig_candidate
+    unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+    recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+    [[ -n "$recovery_id" ]] || { printf 'crash did not retain an AppConfig utility-failure transaction.\n' >&2; exit 1; }
+    prepare_candidate_appconfig_state "$recovery_id"
+    case "$recovery_failure" in
+        unregister) export TEST_FAIL_UNREGISTER_ONCE=1 ;;
+        register) export TEST_FAIL_REGISTER_ONCE=1 ;;
+        restart) export TEST_FAIL_RESTART_ONCE=1 ;;
+    esac
+    : >"$TEST_LOG"
+    if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"; then
+        printf 'expected injected AppConfig utility failure: %s.\n' "$recovery_failure" >&2
+        exit 1
+    fi
+    unset TEST_FAIL_UNREGISTER_ONCE TEST_FAIL_REGISTER_ONCE TEST_FAIL_RESTART_ONCE
+    [[ -f "$ORM_UPDATE_STATE_ROOT/$recovery_id/journal" \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive ]] \
+        || { printf 'failed AppConfig utility did not retain recovery state with the broker stopped.\n' >&2; exit 1; }
+    if grep -Fxq 'start' "$TEST_LOG"; then
+        printf 'broker started despite an AppConfig utility failure.\n' >&2
+        exit 1
+    fi
+    python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root"
+    python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+    assert_legacy_restored 0 1
+    [[ ! -e "$ORM_UPDATE_STATE_ROOT/$recovery_id" ]] \
+        || { printf 'successful AppConfig utility retry left its transaction behind.\n' >&2; exit 1; }
+    cleanup_test_root
+    trap - EXIT
+done
+
+printf 'Testing cPanel registration postcondition failure remains recoverable.\n'
+prepare_case crash-cpanel-postcondition
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+export ORM_TEST_UPGRADE_INTERRUPT_PHASE=cpanel_candidate_installed
+export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated hard interruption before recovery.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+export TEST_INSTALL_PLUGIN_CORRUPT_DYNAMICUI=1
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"; then
+    printf 'recovery accepted a broken Jupiter registration after install_plugin.\n' >&2
+    exit 1
+fi
+unset TEST_INSTALL_PLUGIN_CORRUPT_DYNAMICUI
+[[ -f "$ORM_UPDATE_STATE_ROOT/$recovery_id/journal" && "$(cat "$TEST_SYSTEMCTL_STATE.active")" == inactive ]] \
+    || { printf 'failed Jupiter postcondition did not retain recovery material with the broker stopped.\n' >&2; exit 1; }
+if python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root" >/dev/null 2>&1; then
+    printf 'recovery preview accepted the deliberately corrupted Jupiter registration.\n' >&2
+    exit 1
+fi
+printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" >"$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+chmod 0644 "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --preview "$recovery_id" --test-root "$test_root" >/dev/null
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+assert_legacy_restored
+cleanup_test_root
+trap - EXIT
+
+printf 'Testing exact runtime-enabled timer recovery.\n'
+prepare_case crash-runtime-enabled
+EXPECTED_ENABLED=enabled
+EXPECTED_ACTIVE=active
+export EXPECTED_ENABLED EXPECTED_ACTIVE
+printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
+printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
+export ORM_TEST_UPGRADE_INTERRUPT_PHASE=cpanel_candidate_installed
+export ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT="$test_root"
+if bash "$test_root/upgrade-test.sh"; then
+    printf 'expected the simulated hard interruption before recovery.\n' >&2
+    exit 1
+fi
+unset ORM_TEST_UPGRADE_INTERRUPT_PHASE ORM_TEST_UPGRADE_INTERRUPT_TARGET_ROOT
+recovery_id="$(find "$ORM_UPDATE_STATE_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'legacy-upgrade.*' -printf '%f\n' -quit)"
+printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.events-enabled"
+printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
+python3 "$repo_root/packaging/recover-legacy-upgrade.py" --confirm "$recovery_id" --test-root "$test_root"
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.events-enabled")" == enabled-runtime \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == enabled-runtime ]] \
+    || { printf 'recovery did not restore enabled-runtime timer states exactly.\n' >&2; exit 1; }
+cleanup_test_root
+trap - EXIT
 
 prepare_case tampered
 EXPECTED_ENABLED=enabled
