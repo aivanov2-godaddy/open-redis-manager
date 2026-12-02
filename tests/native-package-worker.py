@@ -15,6 +15,39 @@ from native_package_journal import NativePackageJournal
 if os.geteuid() != 0:
     raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
 
+
+def check_rpm_query():
+    def run_result(returncode, stdout, stderr=b''):
+        def fake_run(argv, **kwargs):
+            assert argv == ['/usr/bin/rpm', '-q', '--qf', '%{NAME}\\n', 'valkey']
+            assert kwargs['env']['LC_ALL'] == 'C'
+            return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+        return fake_run
+
+    with patch.object(worker.subprocess, 'run', side_effect=run_result(0, b'valkey\n')):
+        assert worker._rpm_query('valkey') is True
+    with patch.object(worker.subprocess, 'run', side_effect=run_result(1, b'package valkey is not installed\n')):
+        assert worker._rpm_query('valkey') is False
+
+    failures = (
+        (1, b'', b'rpmdb error'),
+        (1, b'package valkey is not installed\n', b'warning'),
+        (2, b'', b''),
+        (0, b'other-package\n', b''),
+        (0, b'valkey\n', b'warning'),
+        (0, b'valkey\n' + b'x' * 1025, b''),
+    )
+    for returncode, stdout, stderr in failures:
+        with patch.object(worker.subprocess, 'run', side_effect=run_result(returncode, stdout, stderr)):
+            try:
+                worker._rpm_query('valkey')
+                raise AssertionError('ambiguous RPM query result was accepted')
+            except worker.WorkerError:
+                pass
+
+
+check_rpm_query()
+
 for timed_out in (False, True):
     with tempfile.TemporaryDirectory(prefix='orm-native-worker-', dir='/root') as root:
         calls = []

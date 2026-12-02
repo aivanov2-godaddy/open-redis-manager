@@ -171,6 +171,84 @@ def main():
             check_contention(multiprocessing.get_context(method))
     check_update_interlock()
 
+    with tempfile.TemporaryDirectory(prefix='orm-native-missing-lock-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        os.mkdir(state, 0o700)
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', return_value=False), \
+                patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext):
+            assert cli.status() == {'state': 'running_or_unknown'}, 'a journal without its lock is unknown'
+            try:
+                cli.submit()
+                raise AssertionError('submit accepted a journal directory without its lock')
+            except JournalError:
+                pass
+            assert os.listdir(state) == [], 'unknown status or blocked submit created a lock'
+
+    with tempfile.TemporaryDirectory(prefix='orm-native-recovery-installed-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        os.mkdir(state, 0o700)
+        with NativePackageJournal(state) as journal:
+            journal.prepare('a' * 32, 'b' * 64)
+            journal.mark_running('a' * 32)
+            journal.mark_recovery_required('a' * 32)
+        launches = []
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', return_value=True), \
+                patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                patch.object(cli.subprocess, 'run', side_effect=lambda argv, **kwargs: launches.append(argv)):
+            assert cli.status() == {'state': 'recovery_required'}, 'installed RPM must not mask recovery state'
+            try:
+                cli.submit()
+                raise AssertionError('installed RPM masked an unresolved transaction')
+            except JournalError:
+                pass
+            assert cli.status() == {'state': 'recovery_required'}
+            assert launches == [], 'unresolved recovery state must not launch another package job'
+
+    with tempfile.TemporaryDirectory(prefix='orm-native-preflight-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        launches = []
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', return_value=False) as rpm_query, \
+                patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                patch.object(cli.subprocess, 'run', side_effect=lambda argv, **kwargs: launches.append(argv)):
+            assert cli.status() == {'state': 'none'}, 'supported host with an absent package is installable'
+            rpm_query.return_value = True
+            assert cli.status() == {'state': 'already_installed'}, 'status detects an installed Valkey package'
+            assert cli.submit() == {'state': 'already_installed'}, 'stale install confirmation is rejected'
+            assert not os.path.exists(state), 'already-installed preflight must not persist a job'
+            assert launches == [], 'already-installed preflight must not launch a worker'
+
+    with tempfile.TemporaryDirectory(prefix='orm-native-unknown-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', side_effect=cli.WorkerError('unknown package state')), \
+                patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext):
+            assert cli.status() == {'state': 'running_or_unknown'}, 'unknown RPM query fails closed'
+            try:
+                cli.submit()
+                raise AssertionError('unknown RPM state must block submission')
+            except cli.WorkerError:
+                pass
+            assert not os.path.exists(state), 'unknown package state must not create a durable job'
+
+    with tempfile.TemporaryDirectory(prefix='orm-native-unsupported-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=False):
+            assert cli.status() == {'state': 'unavailable'}, 'unsupported hosts cannot be offered this installer'
+            assert cli.submit() == {'state': 'unavailable'}, 'unsupported hosts cannot create a package job'
+            assert not os.path.exists(state), 'unsupported host must not create a durable job'
+
     for fail in (False, True):
         with tempfile.TemporaryDirectory(prefix='orm-native-queue-', dir='/root') as root:
             state = os.path.join(root, 'native-install')
@@ -186,6 +264,7 @@ def main():
 
             with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
                     patch.object(cli, '_fixed_platform', return_value=True), \
+                    patch.object(cli, '_rpm_query', return_value=False), \
                     patch.object(cli, '_no_retained_update_transaction', return_value=True), \
                     patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
                     patch.object(cli.secrets, 'token_hex', return_value='a' * 32), \
