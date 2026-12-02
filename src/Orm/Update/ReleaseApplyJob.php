@@ -265,23 +265,127 @@ final class ReleaseApplyJob
         }
         try {
             $record = self::readRecord($jobId);
-            if ($record === null) {
-                return ['ok' => false, 'message' => 'That update job is unavailable.'];
-            }
-            $result = [
-                'ok' => true,
-                'jobId' => $record['id'],
-                'state' => $record['state'],
-                'candidateVersion' => $record['candidateVersion'],
-                'createdAt' => $record['createdAt'],
-                'startedAt' => $record['startedAt'] ?? null,
-                'finishedAt' => $record['finishedAt'] ?? null,
-            ];
-            return $result;
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+        if ($record === null) {
+            return ['ok' => false, 'message' => 'That update job is unavailable.'];
+        }
+
+        $reconciled = false;
+        $auditWarning = false;
+        $reconciliationWarning = false;
+        if ($record['state'] === 'recovery_required') {
+            $terminalState = self::verifiedRecoveryOutcome($record, $runner);
+            if ($terminalState !== null) {
+                $reconcileLock = self::openQueueLock();
+                if (is_resource($reconcileLock)) {
+                    try {
+                        $current = self::readRecord($jobId);
+                        if ($current === null) {
+                            return ['ok' => false, 'message' => 'That update job is unavailable.'];
+                        }
+                        if ($current['state'] === 'recovery_required' && self::sameRecordSnapshot($record, $current)) {
+                            $current['state'] = $terminalState;
+                            $current['finishedAt'] = gmdate('Y-m-d\TH:i:s\Z');
+                            if (self::writeRecord($jobId, $current)) {
+                                $record = $current;
+                                $reconciled = true;
+                            } else {
+                                $record = self::readRecord($jobId) ?? $current;
+                                $reconciliationWarning = true;
+                            }
+                        } else {
+                            $record = $current;
+                        }
+                    } finally {
+                        flock($reconcileLock, LOCK_UN);
+                        fclose($reconcileLock);
+                    }
+                } else {
+                    $reconciliationWarning = true;
+                }
+
+                if ($reconciled) {
+                    try {
+                        $auditWarning = $auditLogger !== null
+                            ? $auditLogger($terminalState) !== true
+                            : (!class_exists(\Orm\Security\WhmAuditEventWriter::class)
+                                || !\Orm\Security\WhmAuditEventWriter::updateStatusReconciled($terminalState));
+                    } catch (\Throwable) {
+                        $auditWarning = true;
+                    }
+                }
+            }
+        }
+
+        $result = [
+            'ok' => true,
+            'jobId' => $record['id'],
+            'state' => $record['state'],
+            'candidateVersion' => $record['candidateVersion'],
+            'createdAt' => $record['createdAt'],
+            'startedAt' => $record['startedAt'] ?? null,
+            'finishedAt' => $record['finishedAt'] ?? null,
+        ];
+        if ($reconciled) {
+            $result['reconciled'] = true;
+            $result['message'] = $terminalState === 'succeeded'
+                ? 'The candidate release and restored service state were verified; the update history was reconciled without retrying.'
+                : 'The original release and restored service state were verified after rollback; the update history was reconciled as failed.';
+        } elseif ($record['state'] === 'recovery_required') {
+            $result['message'] = 'Maintenance recovery is not fully verified for this job. The recovery-required record remains and new update jobs stay blocked.';
+        }
+        if ($auditWarning) {
+            $result['auditWarning'] = true;
+        }
+        if ($reconciliationWarning) {
+            $result['message'] = 'The verified recovery result could not be saved to the protected job history. The record remains unresolved.';
+        }
+        return $result;
+    }
+
+    /** @param array<string,mixed> $record */
+    private static function verifiedRecoveryOutcome(array $record, ?callable $runner): ?string
+    {
+        if (($record['schema'] ?? null) !== 'orm-update-job-v2'
+            || ($record['state'] ?? null) !== 'recovery_required'
+            || !is_string($record['previewPlanSha256'] ?? null)
+            || !preg_match('/\A[a-f0-9]{64}\z/D', $record['previewPlanSha256'])
+            || ($runner === null && !self::protectedFile(self::MAINTENANCE_FILES['release_maintenance_recovery'][0]))) {
+            return null;
+        }
+        $argv = ['/usr/bin/timeout', '--signal=TERM', '--kill-after=2s', '20s', '/usr/bin/perl',
+            self::MAINTENANCE_FILES['release_maintenance_recovery'][0], '--verify-complete', $record['id'],
+            $record['installedVersion'], $record['candidateVersion'], $record['artifactSha256'], $record['previewPlanSha256']];
+        $environment = ['HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C', 'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'];
+        try {
+            $result = $runner === null ? self::execute($argv, $environment, 256) : $runner($argv, $environment);
+        } catch (\Throwable) {
+            return null;
+        }
+        if (!is_array($result) || ($result['exit_code'] ?? null) !== 0
+            || !is_string($result['stdout'] ?? null) || strlen($result['stdout']) > 256) {
+            return null;
+        }
+        return match ($result['stdout']) {
+            "success\n" => 'succeeded',
+            "rolled_back\n" => 'failed',
+            default => null,
+        };
+    }
+
+    /** @param array<string,mixed> $expected @param array<string,mixed> $actual */
+    private static function sameRecordSnapshot(array $expected, array $actual): bool
+    {
+        foreach (['schema', 'id', 'state', 'createdAt', 'startedAt', 'finishedAt', 'installedVersion',
+            'candidateVersion', 'artifactSha256', 'previewPlanSha256'] as $field) {
+            if (($expected[$field] ?? null) !== ($actual[$field] ?? null)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @param array<string,mixed> $request @param array<string,mixed> $preview */

@@ -62,7 +62,7 @@ final class WhmAuditEventWriter
 
     public static function updateStatusReconciled(string $state, ?callable $testWriter = null): bool
     {
-        if (!in_array($state, ['interrupted', 'recovery_required'], true)) {
+        if (!in_array($state, ['interrupted', 'recovery_required', 'succeeded', 'failed'], true)) {
             return false;
         }
         return self::write('update_operation actor_uid=0 account=global action=update.status.reconcile result=success state='

@@ -1003,8 +1003,11 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if (is_array($updateJobStatus)): ?>
         <?php if (($updateJobStatus['ok'] ?? false) === true): ?>
           <p role="status">Update job <code><?= htmlspecialchars($updateJobStatus['jobId'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code>: <strong><?= htmlspecialchars(str_replace('_', ' ', ucfirst($updateJobStatus['state'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> for version <?= htmlspecialchars($updateJobStatus['candidateVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
+          <?php if (($updateJobStatus['reconciled'] ?? false) === true): ?>
+            <p role="note"><?= htmlspecialchars((string) ($updateJobStatus['message'] ?? 'The verified recovery result was recorded.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+          <?php endif; ?>
           <?php if (($updateJobStatus['state'] ?? null) === 'recovery_required'): ?>
-            <p role="alert">The updater retained recovery material. Review the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-recovery.md">recovery guide</a> before attempting another update.</p>
+            <p role="alert"><?= htmlspecialchars((string) ($updateJobStatus['message'] ?? 'The updater retained recovery material.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> Review the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-recovery.md">recovery guide</a> before attempting another update.</p>
           <?php elseif (($updateJobStatus['state'] ?? null) === 'interrupted'): ?>
             <p role="alert">The worker stopped before recording a result. Inspect updater state and the audit journal before retrying.</p>
           <?php elseif (($updateJobStatus['state'] ?? null) === 'succeeded'): ?>

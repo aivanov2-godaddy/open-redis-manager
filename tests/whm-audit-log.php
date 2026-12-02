@@ -110,6 +110,18 @@ $assert($result['records'][22]['source'] === 'orm-updater' && $result['records']
     && $result['records'][24]['result'] === 'failure' && $result['records'][24]['state'] === 'rejected'
     && $result['records'][25]['state'] === 'recovery_required',
     'Normalize protected updater outcomes without exposing their version, digest, or transaction metadata.');
+$terminalReconciliation = new WhmAuditLog(static fn (string $identifier, int $from, int $to, int $limit): array => [
+    'status' => 'ok',
+    'lines' => $identifier === 'orm-whm' ? [
+        $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.status.reconcile result=success state=succeeded', $now - 20),
+        $journal('orm-whm', 'update_operation actor_uid=0 account=global action=update.status.reconcile result=success state=failed', $now - 10),
+    ] : [],
+]);
+$terminalAudit = $terminalReconciliation->read($now - 3600, $now, ['action' => 'update.status.reconcile']);
+$assert($terminalAudit['record_count'] === 2
+    && $terminalAudit['records'][0]['state'] === 'failed'
+    && $terminalAudit['records'][1]['state'] === 'succeeded',
+    'Read success and verified-rollback terminal outcomes from WHM reconciliation audit events.');
 $assert($result['sources'][2]['status'] === 'partial' && $result['sources'][2]['unrecognized_rows'] === 1,
     'Mark the updater source partial when its protected file contains an unexpected schema.');
 $assert($result['records'][12]['action'] === 'instance.stop' && $result['records'][12]['actor'] === '1000'
@@ -283,12 +295,16 @@ $assert(WhmAuditEventWriter::updatePreview(true, $captureUpdateEvent)
     && WhmAuditEventWriter::updateApplyRequest(true, $captureUpdateEvent)
     && WhmAuditEventWriter::updateApplyRequest(false, $captureUpdateEvent)
     && WhmAuditEventWriter::updateStatusReconciled('interrupted', $captureUpdateEvent)
-    && WhmAuditEventWriter::updateStatusReconciled('recovery_required', $captureUpdateEvent),
+    && WhmAuditEventWriter::updateStatusReconciled('recovery_required', $captureUpdateEvent)
+    && WhmAuditEventWriter::updateStatusReconciled('succeeded', $captureUpdateEvent)
+    && WhmAuditEventWriter::updateStatusReconciled('failed', $captureUpdateEvent),
     'Write the fixed metadata-only updater event schemas.');
 $assert(!WhmAuditEventWriter::updateStatusReconciled('queued', $captureUpdateEvent)
-    && count($capturedUpdateEvents) === 6
+    && count($capturedUpdateEvents) === 8
     && $capturedUpdateEvents[0] === ['orm-whm', 'update_operation actor_uid=0 account=global action=update.preview result=success state=verified']
-    && $capturedUpdateEvents[3][1] === 'update_operation actor_uid=0 account=global action=update.apply result=failure state=rejected',
+    && $capturedUpdateEvents[3][1] === 'update_operation actor_uid=0 account=global action=update.apply result=failure state=rejected'
+    && $capturedUpdateEvents[6][1] === 'update_operation actor_uid=0 account=global action=update.status.reconcile result=success state=succeeded'
+    && $capturedUpdateEvents[7][1] === 'update_operation actor_uid=0 account=global action=update.status.reconcile result=success state=failed',
     'Reject unrecognized updater states and emit only fixed root/global messages.');
 $whmPage = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
 $assert(is_string($whmPage) && str_contains($whmPage, 'WhmAuditEventWriter::updatePreview')

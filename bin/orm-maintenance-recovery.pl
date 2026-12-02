@@ -10,10 +10,29 @@ use File::Basename qw(dirname);
 use POSIX qw(strftime);
 use Time::HiRes qw(sleep time);
 
+my $verify_complete = 0;
+if (($ARGV[0] // '') eq '--verify-complete') {
+    shift @ARGV;
+    $verify_complete = 1;
+}
 my $job_id = shift @ARGV // '';
-my $fixture = @ARGV == 1 && shift @ARGV eq '--fixture' ? 1 : 0;
+my @expected_identity;
+if ($verify_complete) {
+    @ARGV >= 4 or die "ORM maintenance recovery: verification requires the recorded release identity.\n";
+    @expected_identity = splice @ARGV, 0, 4;
+}
+my $fixture = @ARGV == 1 && $ARGV[0] eq '--fixture' ? (shift @ARGV, 1) : 0;
 @ARGV == 0 && $job_id =~ /\A[a-f0-9]{32}\z/
     or die "ORM maintenance recovery: provide one valid update job identifier.\n";
+if ($verify_complete) {
+    my ($installed_version, $candidate_version, $artifact_digest, $plan_digest) = @expected_identity;
+    my $version = qr/(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/;
+    defined($installed_version) && $installed_version =~ /\A$version\z/
+        && defined($candidate_version) && $candidate_version =~ /\A$version\z/
+        && defined($artifact_digest) && $artifact_digest =~ /\A[a-f0-9]{64}\z/
+        && defined($plan_digest) && $plan_digest =~ /\A[a-f0-9]{64}\z/
+        or die "ORM maintenance recovery: the recorded release identity is invalid.\n";
+}
 $> == 0 && $^O eq 'linux' or die "ORM maintenance recovery: Linux root is required.\n";
 $fixture && ($ENV{ORM_MAINTENANCE_TESTING} // '') ne '1'
     and die "ORM maintenance recovery: fixture mode is unavailable.\n";
@@ -294,6 +313,21 @@ sub systemd_idle {
     return 1;
 }
 
+sub no_active_apply_units {
+    my ($out, $status) = capture(10, $systemctl, 'list-units', '--all', '--type=service',
+        '--no-legend', '--no-pager', '--plain', 'orm-release-apply-*');
+    $status == 0 && defined($out) && length($out) <= 65536 or return 0;
+    for my $line (split /\n/, $out) {
+        next if $line =~ /\A\s*\z/;
+        my ($unit, $load, $active, $sub) = split /\s+/, $line;
+        defined($sub) && $unit =~ /\Aorm-release-apply-[a-f0-9]{32}\.service\z/
+            && $load eq 'loaded' && $active =~ /\A(?:active|inactive|failed)\z/
+            && $sub =~ /\A[A-Za-z0-9_-]+\z/ or return 0;
+        return 0 if $active eq 'active';
+    }
+    return 1;
+}
+
 sub broker_state {
     my ($out, $status) = capture(10, $systemctl, 'is-active', 'orm-broker.service');
     return 'active' if defined($out) && $status == 0 && $out =~ /\Aactive\s*\z/;
@@ -420,9 +454,83 @@ sub validate_installed_manifest {
     return 1 if $fixture;
     local %ENV = (HOME => '/root', LANG => 'C', LC_ALL => 'C', PATH => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin');
     my ($out, $status) = capture(30, '/usr/bin/bash', '-c',
-        'set -Eeuo pipefail; source "$1"; orm_validate_install_manifest "$2" strict; orm_install_manifest_version "$2"',
+        'set -Eeuo pipefail; source "$1"; orm_validate_install_manifest "$2" strict; orm_current_install_directory_inventory_matches; orm_install_manifest_version "$2"',
         '_', $package_lib, $manifest_path);
     return $status == 0 && defined($out) && $out =~ /\A\Q$version\E\s*\z/;
+}
+
+sub acquire_verification_lock {
+    my ($path, $kind) = @_;
+    safe_regular($path, 0600, 0) or fail('a protected maintenance lock is unsafe.');
+    sysopen(my $fh, $path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+        or fail('a protected maintenance lock could not be opened.');
+    my @opened = stat($fh);
+    my @named = lstat($path);
+    @opened && @named && $opened[0] == $named[0] && $opened[1] == $named[1]
+        && S_ISREG($opened[2]) && $opened[4] == 0 && $opened[5] == 0 && $opened[3] == 1
+        && ($opened[2] & 07777) == 0600 && $opened[7] == 0
+        or fail('a protected maintenance lock changed while opening it.');
+    my $mode = $kind eq 'shared' ? LOCK_SH : LOCK_EX;
+    flock($fh, $mode | LOCK_NB) or fail('maintenance is still active; the job remains unresolved.');
+    return $fh;
+}
+
+sub verify_completed_recovery {
+    safe_parent_chain($state_root) && safe_dir($state_root, 0700) && safe_dir($jobs_root, 0700)
+        or fail('the protected updater state directories are unsafe.');
+    safe_regular($journal_tool, 0755, 1048576) && safe_regular($package_lib, 0644, 1048576)
+        && safe_parent_chain(dirname($journal_tool)) && safe_parent_chain(dirname($package_lib))
+        or fail('the installed recovery toolchain is incomplete or unsafe.');
+
+    my $lifecycle = acquire_verification_lock($lifecycle_lock, 'exclusive');
+    my $admission = acquire_verification_lock($admission_path, 'shared');
+    (-e $marker_path || -l $marker_path) and fail('the maintenance marker is still present.');
+
+    $journal = read_journal();
+    my ($installed_version, $candidate_version, $artifact_digest, $plan_digest) = @expected_identity;
+    $journal->{phase} eq 'complete'
+        && ($journal->{updater_outcome} // '') =~ /\A(?:success|rolled_back)\z/
+        && $journal->{installed_version} eq $installed_version
+        && $journal->{candidate_version} eq $candidate_version
+        && $journal->{artifact_sha256} eq $artifact_digest
+        && $journal->{preview_plan_sha256} eq $plan_digest
+        or fail('the completed maintenance journal does not match the update job.');
+
+    no_retained_transactions() or fail('a signed-update transaction workspace remains.');
+    my $installed = read_installed_version();
+    my $outcome = $journal->{updater_outcome};
+    (($outcome eq 'success' && $installed eq $candidate_version)
+        || ($outcome eq 'rolled_back' && $installed eq $installed_version))
+        or fail('the installed release does not match the recorded maintenance outcome.');
+    validate_installed_manifest($installed)
+        or fail('the installed manifest or managed file inventory does not validate.');
+
+    systemd_idle() && no_active_apply_units()
+        or fail('ORM systemd jobs or update units are active or could not be verified.');
+    my ($enabled_out, $enabled_status) = capture(10, $systemctl, 'is-enabled', 'orm-broker.service');
+    defined($enabled_out) or fail('broker enablement state could not be verified.');
+    $enabled_out =~ s/\s+\z//;
+    $enabled_out eq $journal->{broker_enabled}
+        && $enabled_status == ($enabled_out eq 'disabled' ? 1 : 0)
+        or fail('broker enablement differs from the completed maintenance journal.');
+    my $current_broker = broker_state();
+    $current_broker eq $journal->{broker_active}
+        or fail('broker activity differs from the completed maintenance journal.');
+    if ($current_broker eq 'active') {
+        broker_active_verified() or fail('the active broker does not match its service and socket identity.');
+    } elsif (-e $broker_socket || -l $broker_socket) {
+        fail('an unexpected broker socket exists while the broker is inactive.');
+    }
+    my $enablement = unit_enablement_digest();
+    defined($enablement) && $enablement eq $journal->{timer_enablement_sha256}
+        or fail('ORM timer enablement differs from the completed maintenance journal.');
+    my $states = timer_states();
+    defined($states) && join("\n", @{active_timers($states)}) eq join("\n", @{$journal->{active_timers}})
+        or fail('ORM timer activity differs from the completed maintenance journal.');
+
+    close($admission) or fail('the admission verification lock could not be closed.');
+    close($lifecycle) or fail('the lifecycle verification lock could not be closed.');
+    print "$outcome\n";
 }
 
 sub no_retained_transactions {
@@ -489,6 +597,11 @@ sub restore_timers {
 
 $SIG{INT} = sub { fail('interrupted by SIGINT; recovery evidence was retained.') };
 $SIG{TERM} = sub { fail('interrupted by SIGTERM; recovery evidence was retained.') };
+
+if ($verify_complete) {
+    verify_completed_recovery();
+    exit 0;
+}
 
 safe_parent_chain($state_root) && safe_dir($state_root, 0700) && safe_dir($jobs_root, 0700)
     or fail('the protected updater state directories are unsafe.');
