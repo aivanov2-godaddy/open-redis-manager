@@ -22,6 +22,7 @@ if [[ "${1:-}" == --help ]]; then usage; exit 0; fi
 operation="$1"
 transaction_id="${2:-}"
 test_target_root="${3:-}"
+unset ORM_TEST_TARGET_ROOT
 if [[ "$operation" == --list ]]; then
     [[ $# -le 2 ]] || orm_die '--list accepts at most one test root.'
     test_target_root="${2:-}"
@@ -35,6 +36,7 @@ if [[ -n "$test_target_root" ]]; then
     [[ "$test_target_root" == /* && -d "$test_target_root" && ! -L "$test_target_root" \
         && "$(stat -c '%u:%a' -- "$test_target_root")" == 0:700 ]] \
         || orm_die 'test target root must be an existing root-owned directory with mode 0700.'
+    export ORM_TEST_TARGET_ROOT="$test_target_root"
 fi
 
 orm_acquire_lifecycle_lock "$0" "$@"
@@ -87,11 +89,20 @@ done
 
 temporary="$(mktemp)"
 candidate_manifest="$(mktemp)"
-cleanup_recovery() { rm -f -- "$temporary" "$candidate_manifest"; }
+appconfig_source_dir=''
+cleanup_recovery() {
+    rm -f -- "$temporary" "$candidate_manifest"
+    if [[ -n "$appconfig_source_dir" && "$appconfig_source_dir" == /run/orm-appconfig-source.* \
+        && -d "$appconfig_source_dir" && ! -L "$appconfig_source_dir" \
+        && "$(stat -c '%u:%a' -- "$appconfig_source_dir" 2>/dev/null || true)" == 0:700 ]]; then
+        rm -f -- "$appconfig_source_dir/open_redis_manager.conf"
+        rmdir -- "$appconfig_source_dir" 2>/dev/null || true
+    fi
+}
 trap cleanup_recovery EXIT
 
 # Parse and bind the journal and action file to this build's fixed package map.
-declare -A map_source=() map_target=() map_mode=() old_digest=() previous_digest=() action=() source=() target=() mode=() candidate_digest=()
+declare -A map_source=() map_target=() map_mode=() old_digest=() previous_digest=() action=() source=() target=() mode=() candidate_digest=() candidate_appconfig_digest=()
 while IFS='|' read -r key src dst perm extra; do
     [[ "$key" =~ ^[a-z_]+$ && -z "${extra:-}" && -z "${map_target[$key]+x}" ]] || orm_die 'compiled package allowlist is invalid.'
     map_source[$key]="$src"; map_target[$key]="$dst"; map_mode[$key]="$perm"
@@ -162,13 +173,43 @@ done < <(tail -n +3 -- "$workspace/install-manifest.old")
 while IFS='|' read -r key op src dst perm digest previous; do
     [[ "$key" != whm_appconfig ]] || {
         [[ ( "$op" == unchanged || "$op" == replace ) && -n "${old_digest[$key]+x}" ]] \
-            || orm_die 'WHM AppConfig changes are outside signed-release recovery.'
+            || orm_die 'WHM AppConfig action is invalid for signed-release recovery.'
         [[ "$(physical_target "$dst")" == "$ORM_APPCONFIG" || -n "$test_target_root" ]] \
             || orm_die 'WHM AppConfig target is not the fixed registration path.'
         appconfig_path="$(physical_target "$dst")"
-        [[ -f "$appconfig_path" && ! -L "$appconfig_path" \
-            && "$(sha256sum "$appconfig_path" | awk '{print $1}')" == "${old_digest[$key]}" ]] \
-            || orm_die 'WHM AppConfig is not unchanged from the old manifest.'
+        orm_safe_target_parent_chain "$appconfig_path" \
+            || orm_die 'WHM AppConfig parent chain is unsafe.'
+        candidate_source="$workspace/stage/orm-$candidate_version/$src"
+        [[ -f "$candidate_source" && ! -L "$candidate_source" \
+            && "$(sha256sum -- "$candidate_source" | awk '{print $1}')" == "$digest" ]] \
+            || orm_die 'signed WHM AppConfig recovery source is missing or differs from the journal.'
+        candidate_appconfig_digest[$key]="$(orm_appconfig_rendered_digest "$candidate_source")" \
+            || orm_die 'could not calculate the candidate registered WHM AppConfig digest.'
+        if [[ "$op" == replace && "${candidate_appconfig_digest[$key]}" != "${old_digest[$key]}" ]]; then
+            backup="$workspace/backup/$key"
+            [[ -f "$backup" && ! -L "$backup" \
+                && "$(stat -c '%u:%g:%a:%h' "$backup")" == "0:0:$perm:1" \
+                && "$(sha256sum -- "$backup" | awk '{print $1}')" == "${old_digest[$key]}" ]] \
+                || orm_die 'WHM AppConfig rollback backup is missing, unsafe, or differs from the old manifest.'
+        else
+            [[ "${candidate_appconfig_digest[$key]}" == "${old_digest[$key]}" ]] \
+                || orm_die 'unchanged WHM AppConfig differs from the old manifest.'
+        fi
+        if orm_appconfig_registration_state; then
+            [[ -f "$appconfig_path" && ! -L "$appconfig_path" \
+                && "$(stat -c '%u:%a:%h' "$appconfig_path")" == "0:$perm:1" ]] \
+                || orm_die 'registered WHM AppConfig target is missing or unsafe.'
+            current="$(sha256sum -- "$appconfig_path" | awk '{print $1}')"
+            [[ "$current" == "${old_digest[$key]}" || "$current" == "${candidate_appconfig_digest[$key]}" ]] \
+                || orm_die 'registered WHM AppConfig has an unexpected digest; preserve it for review.'
+            [[ "$phase" != complete || "$current" == "${candidate_appconfig_digest[$key]}" ]] \
+                || orm_die 'complete-phase WHM AppConfig does not match the candidate.'
+        else
+            registration_state=$?
+            [[ "$registration_state" -eq 1 && "$op" == replace && "$phase" != complete \
+                && ! -e "$appconfig_path" && ! -L "$appconfig_path" ]] \
+                || orm_die 'WHM AppConfig registration state is incomplete or unsafe.'
+        fi
         continue
     }
     case "$op" in
@@ -228,7 +269,10 @@ done <"$workspace/actions.txt"
 
 backup_keys="$(find "$workspace/backup" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
 expected_backup_keys="$(while IFS='|' read -r key op _; do
-    if [[ ( "$op" == replace || "$op" == normalize ) && "$key" != whm_appconfig ]]; then printf '%s\n' "$key"; else :; fi
+    if [[ "$op" == replace || "$op" == normalize ]]; then
+        if [[ "$key" != whm_appconfig ]]; then printf '%s\n' "$key";
+        elif [[ "${candidate_appconfig_digest[$key]:-}" != "${old_digest[$key]:-}" ]]; then printf '%s\n' "$key"; fi
+    fi
 done <"$workspace/actions.txt" | sort)"
 [[ -z "$(find "$workspace/backup" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ]] || orm_die 'backup directory contains a non-regular or symlink entry.'
 [[ "$backup_keys" == "$expected_backup_keys" ]] || orm_die 'backup directory has missing or unexpected entries.'
@@ -238,7 +282,7 @@ done <"$workspace/actions.txt" | sort)"
 {
     printf 'orm-install-manifest-v3\nversion|%s\n' "$candidate_version"
     while IFS='|' read -r key op src dst perm digest previous; do
-        [[ "$key" != whm_appconfig ]] || digest="${old_digest[$key]}"
+        [[ "$key" != whm_appconfig ]] || digest="${candidate_appconfig_digest[$key]}"
         printf '%s|%s|%s|%s\n' "$key" "$perm" "$digest" "$dst"
     done <"$workspace/actions.txt"
 } >"$candidate_manifest"
@@ -255,7 +299,7 @@ if [[ "$phase" == complete ]]; then
     [[ "$current_manifest_hash" == "$candidate_manifest_hash" ]] \
         || orm_die 'complete-phase candidate manifest does not match; state requires administrator review.'
     while IFS='|' read -r key op src dst perm digest previous; do
-        [[ "$key" != whm_appconfig ]] || digest="${old_digest[$key]}"
+        [[ "$key" != whm_appconfig ]] || digest="${candidate_appconfig_digest[$key]}"
         physical="$(physical_target "$dst")"
         [[ -f "$physical" && ! -L "$physical" && "$(stat -c '%u:%a:%h' "$physical")" == "0:$perm:1" \
             && "$(sha256sum -- "$physical" | awk '{print $1}')" == "$digest" ]] \
@@ -308,6 +352,29 @@ if (( broker_files_changed )) && [[ -z "$test_target_root" ]]; then
     "$ORM_SYSTEMCTL" daemon-reload || orm_die 'systemd could not reload restored ORM unit files; recovery material is retained.'
     [[ "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" != active ]] \
         || orm_die 'broker became active during recovery; recovery material is retained for review.'
+fi
+
+# Reload the prior AppConfig only after package rollback is complete, so
+# cpsrvd cannot restart with restored routing pointed at candidate files.
+if [[ "${action[whm_appconfig]}" == replace \
+    && "${candidate_appconfig_digest[whm_appconfig]}" != "${old_digest[whm_appconfig]}" ]]; then
+    appconfig_backup="$workspace/backup/whm_appconfig"
+    orm_safe_root_owned_parent_chain /run/orm-appconfig-source.XXXXXXXX \
+        || orm_die 'temporary AppConfig source parent is unsafe; recovery material is retained.'
+    appconfig_source_dir="$(mktemp -d /run/orm-appconfig-source.XXXXXXXX)"
+    chmod 0700 -- "$appconfig_source_dir"
+    chown root:root -- "$appconfig_source_dir"
+    [[ "$(stat -c '%u:%a' -- "$appconfig_source_dir")" == 0:700 ]] \
+        || orm_die 'temporary AppConfig source directory is unsafe; recovery material is retained.'
+    appconfig_source="$appconfig_source_dir/open_redis_manager.conf"
+    if ! orm_appconfig_source_from_registered "$appconfig_backup" "$appconfig_source" \
+        || ! orm_appconfig_replace "$(physical_target "${target[whm_appconfig]}")" "$appconfig_source" \
+            "${candidate_appconfig_digest[whm_appconfig]}" "${old_digest[whm_appconfig]}" 1; then
+        orm_die 'could not restore the prior WHM AppConfig registration; recovery material is retained.'
+    fi
+    rm -f -- "$appconfig_source" && rmdir -- "$appconfig_source_dir" \
+        || orm_die 'could not remove the temporary AppConfig rollback source.'
+    appconfig_source_dir=''
 fi
 
 if [[ "$current_manifest_hash" != "$old_manifest_hash" ]]; then

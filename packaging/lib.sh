@@ -11,6 +11,7 @@ ORM_UNINSTALL_PLUGIN="$ORM_CPANEL_ROOT/scripts/uninstall_plugin"
 ORM_REGISTER_APPCONFIG="$ORM_CPANEL_ROOT/bin/register_appconfig"
 ORM_UNREGISTER_APPCONFIG="$ORM_CPANEL_ROOT/bin/unregister_appconfig"
 ORM_IS_REGISTERED="$ORM_CPANEL_ROOT/bin/is_registered_with_appconfig"
+ORM_RESTART_CPANELD="$ORM_CPANEL_ROOT/scripts/restartsrv_cpsrvd"
 ORM_MANAGE_HOOKS="$ORM_CPANEL_ROOT/bin/manage_hooks"
 ORM_ACCOUNT_CREATE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-create-hook.php"
 ORM_ACCOUNT_REMOVE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-remove-hook.php"
@@ -545,6 +546,132 @@ orm_appconfig_matches_package() {
     [[ "$expected_digest" =~ ^[a-f0-9]{64}$ ]] || return 1
     actual_digest="$(sha256sum -- "$target" | awk '{print $1}')" || return 1
     [[ "$actual_digest" == "$expected_digest" ]]
+}
+
+orm_appconfig_rendered_digest() {
+    local source="$1"
+    [[ -f "$source" && ! -L "$source" && "$(stat -c '%s' -- "$source")" -le 8192 ]] || return 1
+    { cat -- "$source" && printf '\nname=open_redis_manager\n'; } \
+        | sha256sum | awk '{ print $1 }'
+}
+
+orm_appconfig_source_matches() {
+    local target="$1" source="$2" expected
+    [[ -f "$target" && ! -L "$target" && "$(stat -c '%u:%a:%h' -- "$target")" == 0:600:1 ]] || return 1
+    expected="$(orm_appconfig_rendered_digest "$source")" || return 1
+    [[ "$(sha256sum -- "$target" | awk '{ print $1 }')" == "$expected" ]] \
+        && cmp -s -- "$target" <(cat -- "$source"; printf '\nname=open_redis_manager\n')
+}
+
+orm_appconfig_source_from_registered() {
+    local registered="$1" destination="$2" destination_dir
+    destination_dir="$(dirname -- "$destination")"
+    [[ -f "$registered" && ! -L "$registered" && "$(stat -c '%u:%a:%h' -- "$registered")" == 0:600:1 \
+        && "$(stat -c '%s' -- "$registered")" -le 8192 \
+        && "$(basename -- "$destination")" == open_redis_manager.conf \
+        && -d "$destination_dir" && ! -L "$destination_dir" \
+        && "$(stat -c '%u:%a' -- "$destination_dir")" == 0:700 \
+        && ! -e "$destination" && ! -L "$destination" ]] || return 1
+    "$ORM_PERL" -e '
+        use strict; use warnings;
+        my ($input, $output) = @ARGV;
+        open my $in, "<:raw", $input or exit 1;
+        local $/;
+        my $bytes = <$in>;
+        close $in or exit 1;
+        my $suffix = "\nname=open_redis_manager\n";
+        length($bytes) <= 8192 && substr($bytes, -length($suffix)) eq $suffix or exit 1;
+        substr($bytes, -length($suffix)) = q{};
+        open my $out, ">:raw", $output or exit 1;
+        print {$out} $bytes or exit 1;
+        close $out or exit 1;
+    ' "$registered" "$destination" || return 1
+    chown root:root -- "$destination" && chmod 0600 -- "$destination" \
+        && [[ -f "$destination" && ! -L "$destination" && "$(stat -c '%u:%a:%h' -- "$destination")" == 0:600:1 ]] \
+        && orm_appconfig_source_matches "$registered" "$destination"
+}
+
+orm_appconfig_registration_state() {
+    local result
+    if [[ -n "${ORM_TEST_TARGET_ROOT:-}" ]]; then
+        result="$("$BASH" "$ORM_TEST_TARGET_ROOT/.orm-test/is_registered_appconfig" whostmgr open_redis_manager)" || return 2
+    else
+        result="$("$ORM_IS_REGISTERED" whostmgr open_redis_manager 2>/dev/null)" || return 2
+    fi
+    case "$result" in
+        1) return 0 ;;
+        0) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+orm_appconfig_unregister() {
+    if [[ -n "${ORM_TEST_TARGET_ROOT:-}" ]]; then
+        "$BASH" "$ORM_TEST_TARGET_ROOT/.orm-test/unregister_appconfig" open_redis_manager
+    else
+        "$ORM_UNREGISTER_APPCONFIG" open_redis_manager
+    fi
+}
+
+orm_appconfig_register() {
+    local source="$1"
+    if [[ -n "${ORM_TEST_TARGET_ROOT:-}" ]]; then
+        "$BASH" "$ORM_TEST_TARGET_ROOT/.orm-test/register_appconfig" "$source"
+    else
+        "$ORM_REGISTER_APPCONFIG" "$source"
+    fi
+}
+
+orm_appconfig_restart() {
+    if [[ -n "${ORM_TEST_TARGET_ROOT:-}" ]]; then
+        "$BASH" "$ORM_TEST_TARGET_ROOT/.orm-test/restartsrv_cpsrvd" --restart
+    else
+        "$ORM_RESTART_CPANELD" --restart
+    fi
+}
+
+# Replace an already-registered WHM AppConfig through cPanel's own utilities.
+# Recovery may also register the old configuration after an interrupted
+# unregister/register gap, but it never overwrites an unknown file or state.
+orm_appconfig_replace() {
+    local target="$1" source="$2" expected_current="$3" desired_digest="$4" allow_unregistered="${5:-0}"
+    local current_digest state=0
+    [[ "$expected_current" =~ ^[a-f0-9]{64}$ && "$desired_digest" =~ ^[a-f0-9]{64}$ \
+        && ( "$allow_unregistered" == 0 || "$allow_unregistered" == 1 ) ]] || return 1
+    [[ "$(orm_appconfig_rendered_digest "$source")" == "$desired_digest" ]] || return 1
+    if orm_appconfig_registration_state; then
+        [[ -f "$target" && ! -L "$target" && "$(stat -c '%u:%a:%h' -- "$target")" == 0:600:1 ]] || return 1
+        current_digest="$(sha256sum -- "$target" | awk '{ print $1 }')" || return 1
+        if [[ "$current_digest" == "$desired_digest" ]]; then
+            orm_appconfig_source_matches "$target" "$source" || return 1
+            orm_appconfig_restart || return 1
+            orm_appconfig_registration_state || return 1
+            orm_appconfig_source_matches "$target" "$source"
+            return $?
+        fi
+        [[ "$current_digest" == "$expected_current" ]] || return 1
+    else
+        state=$?
+        [[ "$state" -eq 1 && "$allow_unregistered" == 1 \
+            && ! -e "$target" && ! -L "$target" ]] || return 1
+        orm_appconfig_register "$source" || return 1
+        orm_appconfig_registration_state || return 1
+        orm_appconfig_source_matches "$target" "$source" || return 1
+        orm_appconfig_restart || return 1
+        orm_appconfig_registration_state || return 1
+        orm_appconfig_source_matches "$target" "$source"
+        return $?
+    fi
+
+    orm_appconfig_unregister || return 1
+    if orm_appconfig_registration_state; then return 1; else state=$?; fi
+    [[ "$state" -eq 1 && ! -e "$target" && ! -L "$target" ]] || return 1
+    orm_appconfig_register "$source" || return 1
+    orm_appconfig_registration_state || return 1
+    orm_appconfig_source_matches "$target" "$source" || return 1
+    orm_appconfig_restart || return 1
+    orm_appconfig_registration_state || return 1
+    orm_appconfig_source_matches "$target" "$source"
 }
 
 orm_validate_legacy_identity_v1() {

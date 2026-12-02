@@ -18,6 +18,7 @@ trusted_key_dir="$4"
 installed_version="$5"
 install_manifest="${6:-$ORM_INSTALL_MANIFEST}"
 test_target_root="${7:-}"
+unset ORM_TEST_TARGET_ROOT
 expected_candidate_version="${8:-}"
 expected_artifact_sha256="${9:-}"
 expected_preview_plan_sha256="${10:-}"
@@ -39,6 +40,7 @@ if [[ -n "$test_target_root" ]]; then
         || orm_die 'test target root must be an existing absolute directory.'
     [[ "$(stat -c '%u:%a' -- "$test_target_root")" == "0:700" ]] \
         || orm_die 'test target root must be root-owned with mode 0700.'
+    export ORM_TEST_TARGET_ROOT="$test_target_root"
 else
     [[ "$install_manifest" == "$ORM_INSTALL_MANIFEST" ]] \
         || orm_die 'a custom installed manifest is permitted only with an explicit test target root.'
@@ -161,11 +163,21 @@ physical_target() {
 }
 
 rollback_release() {
-    local rollback_failed=0 index key target action saved current_digest expected_old expected_mode old_manifest_digest candidate_manifest_digest
+    local rollback_failed=0 appconfig_restore_failed=0 restore_appconfig=0 index key target action saved saved_dir='' current_digest expected_old expected_mode old_manifest_digest candidate_manifest_digest
     for ((index = ${#changed_keys[@]} - 1; index >= 0; index -= 1)); do
         key="${changed_keys[$index]}"
         target="$(physical_target "${target_for_key[$key]}")"
         action="${action_for_key[$key]}"
+        if [[ "$key" == whm_appconfig ]]; then
+            if [[ "$action" == replace && -f "$backup_root/$key" && ! -L "$backup_root/$key" \
+                && "$(stat -c '%u:%a:%h' -- "$backup_root/$key")" == 0:600:1 \
+                && "$(sha256sum -- "$backup_root/$key" | awk '{print $1}')" == "${installed_digest[$key]:-}" ]]; then
+                restore_appconfig=1
+            else
+                rollback_failed=1
+            fi
+            continue
+        fi
         if [[ "$action" == add ]]; then
             if [[ -f "$target" && ! -L "$target" ]]; then
                 current_digest="$(sha256sum -- "$target" | awk '{print $1}')" || { rollback_failed=1; continue; }
@@ -198,6 +210,39 @@ rollback_release() {
             rollback_failed=1
         fi
     done
+    # Restore package files before reloading the prior AppConfig. This keeps
+    # cpsrvd from restarting with the old menu/route pointed at candidate code.
+    # Keep the candidate AppConfig in place if any package file failed to
+    # restore; recovery must finish the old file set before cpsrvd reloads it.
+    if (( restore_appconfig && ! rollback_failed )); then
+        key=whm_appconfig
+        target="$(physical_target "${target_for_key[$key]}")"
+        orm_safe_root_owned_parent_chain /run/orm-appconfig-source.XXXXXXXX \
+            || appconfig_restore_failed=1
+        if (( ! appconfig_restore_failed )); then
+            saved_dir="$(mktemp -d /run/orm-appconfig-source.XXXXXXXX)" || appconfig_restore_failed=1
+        fi
+        if (( ! appconfig_restore_failed )); then
+            chmod 0700 -- "$saved_dir" && chown root:root -- "$saved_dir" \
+                && [[ "$(stat -c '%u:%a' -- "$saved_dir")" == 0:700 ]] \
+                || appconfig_restore_failed=1
+        fi
+        if (( ! appconfig_restore_failed )); then
+            saved="$saved_dir/open_redis_manager.conf"
+            if orm_appconfig_source_from_registered "$backup_root/$key" "$saved" \
+                && orm_appconfig_replace "$target" "$saved" "${candidate_appconfig_digest[$key]}" \
+                    "${installed_digest[$key]}" 1; then
+                rm -f -- "$saved" && rmdir -- "$saved_dir" || appconfig_restore_failed=1
+            else
+                rm -f -- "$saved"
+                rmdir -- "$saved_dir" 2>/dev/null || true
+                appconfig_restore_failed=1
+            fi
+        else
+            [[ -z "${saved_dir:-}" ]] || { rmdir -- "$saved_dir" 2>/dev/null || true; }
+        fi
+        (( ! appconfig_restore_failed )) || rollback_failed=1
+    fi
     if [[ "$new_manifest_installed" -eq 1 ]]; then
         if [[ -f "$install_manifest" && ! -L "$install_manifest" && -f "$manifest_backup" && ! -L "$manifest_backup" ]]; then
             current_digest="$(sha256sum -- "$install_manifest" | awk '{print $1}')" || { keep_backup=1; return 1; }
@@ -376,7 +421,8 @@ release_root="$staging/orm-$candidate_version"
 orm_release_install_map_is_compatible "$release_root/packaging/release-install-map.txt" "$ORM_PACKAGE_ROOT/release-install-map.txt" \
     || orm_die 'staged release install map differs from the updater allowlist.'
 
-declare -A candidate_digest=() previous_digest=() installed_digest=() installed_mode=() action_for_key=() target_for_key=() mode_for_key=() source_for_key=()
+declare -A candidate_digest=() candidate_appconfig_digest=() previous_digest=() installed_digest=() installed_mode=() action_for_key=() target_for_key=() mode_for_key=() source_for_key=()
+appconfig_changed=0
 while IFS='|' read -r key action source target mode digest previous extra; do
     [[ "$key" =~ ^[a-z_]+$ && "$target" == /* && "$mode" =~ ^(600|644|755)$ && "$digest" =~ ^[a-f0-9]{64}$ ]] \
         || orm_die 'preview contains an invalid target record.'
@@ -409,8 +455,21 @@ while IFS='|' read -r key action source target mode digest previous; do
         candidate_file="$release_root/$source"
         [[ -f "$candidate_file" && ! -L "$candidate_file" && -f "$physical" && ! -L "$physical" ]] \
             || orm_die 'WHM AppConfig source or registration is missing or unsafe.'
-        cmp -s -- "$physical" <(cat -- "$candidate_file"; printf '\nname=open_redis_manager\n') \
-            || orm_die 'release changes WHM AppConfig; registration changes require a separate cPanel transaction.'
+        orm_safe_target_parent_chain "$physical" || orm_die 'WHM AppConfig parent chain is unsafe.'
+        [[ "$(stat -c '%u:%a:%h' -- "$physical")" == 0:600:1 \
+            && "$(sha256sum -- "$physical" | awk '{print $1}')" == "${installed_digest[$key]:-}" \
+            && "$(sha256sum -- "$candidate_file" | awk '{print $1}')" == "$digest" ]] \
+            || orm_die 'registered WHM AppConfig or signed candidate differs from its manifest or preview.'
+        orm_appconfig_registration_state || orm_die 'WHM AppConfig registration is missing or could not be verified.'
+        candidate_appconfig_digest[$key]="$(orm_appconfig_rendered_digest "$candidate_file")" \
+            || orm_die 'could not calculate the registered WHM AppConfig digest.'
+        if [[ "$(sha256sum -- "$physical" | awk '{print $1}')" != "${candidate_appconfig_digest[$key]}" ]]; then
+            [[ "$action" == replace ]] || orm_die 'unchanged WHM AppConfig differs from the signed candidate.'
+            appconfig_changed=1
+        else
+            orm_appconfig_source_matches "$physical" "$candidate_file" \
+                || orm_die 'registered WHM AppConfig does not match the candidate bytes.'
+        fi
         continue
     fi
     if orm_release_file_requires_maintenance "$key" "$action" "$target"; then broker_related_change=1; fi
@@ -469,6 +528,20 @@ while IFS='|' read -r key action source target mode digest previous; do
     fi
 done <"$actions_file"
 
+if (( appconfig_changed )); then
+    while IFS='|' read -r key action source target mode digest previous; do
+        [[ "$key" == whm_appconfig ]] || continue
+        physical="$(physical_target "$target")"
+        cp -a -- "$physical" "$backup_root/$key" \
+            || orm_die 'could not snapshot the registered WHM AppConfig.'
+        chmod 0600 -- "$backup_root/$key"
+        chown root:root -- "$backup_root/$key"
+        [[ "$(stat -c '%u:%a:%h' -- "$backup_root/$key")" == 0:600:1 \
+            && "$(sha256sum -- "$backup_root/$key" | awk '{print $1}')" == "${installed_digest[$key]}" ]] \
+            || orm_die 'WHM AppConfig rollback snapshot failed verification.'
+    done <"$actions_file"
+fi
+
 if [[ -z "$test_target_root" ]] && (( broker_related_change )); then
     orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
     orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
@@ -476,7 +549,18 @@ fi
 write_journal applying || orm_die 'could not record the durable update recovery journal.'
 mutated=1
 while IFS='|' read -r key action source target mode digest previous; do
-    [[ "$action" == unchanged || "$action" == adopt || "$key" == whm_appconfig ]] && continue
+    if [[ "$key" == whm_appconfig ]]; then
+        (( appconfig_changed )) || continue
+        physical="$(physical_target "$target")"
+        changed_keys+=("$key")
+        orm_appconfig_replace "$physical" "$release_root/$source" \
+            "${installed_digest[$key]}" "${candidate_appconfig_digest[$key]}" \
+            || orm_die 'registered WHM AppConfig transaction failed.'
+        ((copied_count += 1))
+        write_journal "applied_${copied_count}" || orm_die 'could not advance the durable update recovery journal.'
+        continue
+    fi
+    [[ "$action" == unchanged || "$action" == adopt ]] && continue
     physical="$(physical_target "$target")"
     parent="$(dirname -- "$physical")"
     if [[ ! -d "$parent" ]]; then
@@ -523,8 +607,8 @@ fi
         physical="$(physical_target "$target")"
         if [[ "$key" == whm_appconfig ]]; then
             digest="$(sha256sum -- "$physical" | awk '{print $1}')" || orm_die 'could not hash registered WHM AppConfig.'
-            [[ "$digest" == "${installed_digest[$key]:-}" ]] \
-                || orm_die 'registered WHM AppConfig changed after preflight.'
+            [[ "$digest" == "${candidate_appconfig_digest[$key]:-}" ]] \
+                || orm_die 'registered WHM AppConfig differs from the signed candidate.'
         else
             digest="$(sha256sum -- "$physical" | awk '{print $1}')" || orm_die 'could not hash an updated ORM file.'
             [[ "$(stat -c '%u:%a' -- "$physical")" == "0:$mode" ]] || orm_die 'updated ORM file ownership or mode is invalid.'
@@ -548,7 +632,8 @@ write_journal manifest_written || orm_die 'could not record the updated manifest
 
 if [[ -z "$test_target_root" ]]; then
     orm_validate_install_manifest "$install_manifest" || orm_die 'updated manifest verification failed.'
-    orm_appconfig_matches_package "$ORM_APPCONFIG" || orm_die 'WHM AppConfig changed during update.'
+    orm_appconfig_source_matches "$ORM_APPCONFIG" "$release_root/${source_for_key[whm_appconfig]}" \
+        || orm_die 'WHM AppConfig differs from the signed candidate.'
     orm_registration_state || orm_die 'WHM registration could not be verified after update.'
     orm_broker_health_matches_initial \
         || orm_die 'broker service state or active socket readiness changed during update.'
