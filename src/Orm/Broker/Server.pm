@@ -45,15 +45,6 @@ sub run {
         || $directory_stat[4] != 0 || ($directory_stat[2] & 0022) != 0;
     die "ORM broker socket path already exists\n" if lstat($socket_path);
 
-    # Hold a shared admission lock from before bind until the listener is
-    # verified. A maintenance marker/lock therefore fences systemd restarts
-    # as well as requests, including the bind window before the event loop.
-    my $startup_admission_lock = _acquire_maintenance_admission(
-        $maintenance_lock_path, $maintenance_marker_path, 0, 0
-    );
-    die "ORM broker startup is blocked by maintenance or unsafe admission state\n"
-        if !defined($startup_admission_lock);
-
     my $resolver = Orm::Broker::AccountResolver->new(account_root => $account_root);
     my $event_config = Orm::Broker::ProviderEventConfig->new();
     my $event_queue = Orm::Broker::ProviderEventQueue->new();
@@ -72,28 +63,35 @@ sub run {
         instance_manager => $instance_manager,
         provider_policy => $provider_policy,
     );
-    my $old_umask = umask(0111);
-    my $server = IO::Socket::UNIX->new(
-        Type => SOCK_STREAM,
-        Local => $socket_path,
-        Listen => $MAX_CLIENTS,
+    # Hold shared admission from before bind through listener validation. This
+    # fences systemd restarts across the socket creation window.
+    my $server = _with_maintenance_admission(
+        $maintenance_lock_path, $maintenance_marker_path, 0, 0,
+        sub {
+            my $old_umask = umask(0111);
+            my $listener = IO::Socket::UNIX->new(
+                Type => SOCK_STREAM,
+                Local => $socket_path,
+                Listen => $MAX_CLIENTS,
+            );
+            umask($old_umask);
+            die "ORM broker could not create its socket\n" if !$listener;
+            chmod(0666, $socket_path) or die "ORM broker could not set socket permissions\n";
+            chown(0, 0, $socket_path) or die "ORM broker could not set socket ownership\n";
+
+            my @socket_stat = lstat($socket_path);
+            die "ORM broker socket failed ownership validation\n"
+                if !@socket_stat || !S_ISSOCK($socket_stat[2])
+                || $socket_stat[4] != 0 || ($socket_stat[2] & 0777) != 0666;
+
+            my $listener_flags = fcntl($listener, F_GETFL, 0);
+            die "ORM broker could not configure its listener\n" if !defined($listener_flags)
+                || !fcntl($listener, F_SETFL, $listener_flags | O_NONBLOCK);
+            return $listener;
+        }
     );
-    umask($old_umask);
-    die "ORM broker could not create its socket\n" if !$server;
-    chmod(0666, $socket_path) or die "ORM broker could not set socket permissions\n";
-    chown(0, 0, $socket_path) or die "ORM broker could not set socket ownership\n";
-
-    my @socket_stat = lstat($socket_path);
-    die "ORM broker socket failed ownership validation\n"
-        if !@socket_stat || !S_ISSOCK($socket_stat[2])
-        || $socket_stat[4] != 0 || ($socket_stat[2] & 0777) != 0666;
-    my ($socket_device, $socket_inode) = @socket_stat[0, 1];
-
-    my $listener_flags = fcntl($server, F_GETFL, 0);
-    die "ORM broker could not configure its listener\n" if !defined($listener_flags)
-        || !fcntl($server, F_SETFL, $listener_flags | O_NONBLOCK);
-    close($startup_admission_lock)
-        or die "ORM broker could not release its startup admission lock\n";
+    die "ORM broker startup is blocked by maintenance or unsafe admission state\n"
+        if !defined($server);
 
     my $selector = IO::Select->new($server);
     my %clients;
@@ -314,6 +312,30 @@ sub _acquire_maintenance_admission {
         return undef;
     }
     return $lock;
+}
+
+sub _with_maintenance_admission {
+    my ($lock_path, $marker_path, $expected_uid, $expected_gid, $action) = @_;
+    return undef if ref($action) ne 'CODE';
+    my $lock = _acquire_maintenance_admission(
+        $lock_path, $marker_path, $expected_uid, $expected_gid
+    );
+    return undef if !defined($lock);
+
+    my ($result, $succeeded);
+    my $error;
+    {
+        local $@;
+        $succeeded = eval {
+            $result = $action->();
+            1;
+        };
+        $error = $@;
+    }
+    my $closed = close($lock);
+    die $error if !$succeeded;
+    die "ORM broker could not release its maintenance admission lock\n" if !$closed;
+    return $result;
 }
 
 sub _rate_allowed {

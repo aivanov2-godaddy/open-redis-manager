@@ -19,18 +19,6 @@ use Orm::Broker::PeerCredentials;
 use Orm::Broker::Server;
 use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
-open my $server_source_file, '<', 'src/Orm/Broker/Server.pm'
-    or die "could not read broker server source for startup-admission contract: $!";
-my $server_source = do { local $/; <$server_source_file> };
-close $server_source_file or die "could not close broker server source: $!";
-my $startup_lock_offset = index($server_source, 'my $startup_admission_lock = _acquire_maintenance_admission(');
-my $listener_bind_offset = index($server_source, 'my $server = IO::Socket::UNIX->new(');
-my $listener_verify_offset = index($server_source, 'my @socket_stat = lstat($socket_path);');
-my $startup_unlock_offset = index($server_source, 'close($startup_admission_lock)');
-ok($startup_lock_offset >= 0 && $listener_bind_offset > $startup_lock_offset
-    && $listener_verify_offset > $listener_bind_offset && $startup_unlock_offset > $listener_verify_offset,
-    'the broker holds shared maintenance admission from before bind through listener validation');
-
 my $maintenance_dir = tempdir('orm-maintenance-admission-XXXXXX', TMPDIR => 1, CLEANUP => 1);
 chmod 0700, $maintenance_dir or die "could not secure maintenance fixture directory: $!";
 my $maintenance_lock_path = "$maintenance_dir/maintenance.lock";
@@ -47,6 +35,22 @@ my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
 );
 ok(defined($admission), 'admit requests through a root-private maintenance lock when no journal exists');
 close $admission if defined $admission;
+
+my $startup_action_called = 0;
+my $startup_lock_check = Orm::Broker::Server::_with_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid,
+    sub {
+        $startup_action_called = 1;
+        open my $writer, '+<', $maintenance_lock_path
+            or die "could not open maintenance lock from startup fixture: $!";
+        my $exclusive_entered = flock($writer, LOCK_EX | LOCK_NB);
+        flock($writer, LOCK_UN) if $exclusive_entered;
+        close $writer or die "could not close maintenance lock startup fixture: $!";
+        return $exclusive_entered ? 1 : 0;
+    }
+);
+ok($startup_action_called && defined($startup_lock_check) && !$startup_lock_check,
+    'hold shared maintenance admission while the startup callback binds and validates the listener');
 
 my $saved_maintenance_lock_path = "$maintenance_lock_path.saved";
 rename $maintenance_lock_path, $saved_maintenance_lock_path
@@ -67,6 +71,13 @@ chmod 0600, $maintenance_marker_path or die "could not secure maintenance marker
 ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
     $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
 )), 'refuse broker requests while a durable maintenance marker exists');
+my $blocked_startup_called = 0;
+my $blocked_startup = Orm::Broker::Server::_with_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid,
+    sub { $blocked_startup_called = 1; return 1; }
+);
+ok(!defined($blocked_startup) && !$blocked_startup_called,
+    'refuse service startup before socket bind while a durable maintenance marker exists');
 unlink $maintenance_marker_path or die "could not remove maintenance marker fixture: $!";
 
 open my $maintenance_busy_lock, '+<', $maintenance_lock_path
