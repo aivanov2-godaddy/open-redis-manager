@@ -164,9 +164,34 @@ def check_update_interlock():
             os.chmod(root, 0o700)
 
 
+def check_state_directory_durability():
+    with tempfile.TemporaryDirectory(prefix='orm-native-state-fsync-', dir='/root') as root:
+        parent = os.path.join(root, 'var', 'cpanel')
+        os.makedirs(parent, mode=0o700)
+        state_parent = os.path.join(parent, 'orm')
+        state_dir = os.path.join(state_parent, 'native-install')
+        synced = set()
+        real_fsync = os.fsync
+
+        def capture_fsync(fd):
+            info = os.fstat(fd)
+            synced.add((info.st_dev, info.st_ino))
+            return real_fsync(fd)
+
+        with patch.object(cli, 'STATE_PARENT', state_parent), patch.object(cli, 'STATE_DIR', state_dir), \
+                patch.object(cli.os, 'fsync', side_effect=capture_fsync):
+            cli._ensure_state_dir()
+
+        parent_info = os.stat(parent)
+        state_parent_info = os.stat(state_parent)
+        assert (parent_info.st_dev, parent_info.st_ino) in synced, 'persist the new state-parent entry'
+        assert (state_parent_info.st_dev, state_parent_info.st_ino) in synced, 'persist the new journal-directory entry'
+
+
 def main():
     if os.geteuid() != 0:
         raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+    check_state_directory_durability()
     for method in ('spawn', 'forkserver'):
         if method in multiprocessing.get_all_start_methods():
             check_contention(multiprocessing.get_context(method))
