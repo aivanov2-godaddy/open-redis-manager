@@ -43,6 +43,8 @@ def check_read_status():
         assert os.listdir(missing_lock) == [], 'read-only status created a lock file'
         os.rmdir(missing_lock)
 
+        with NativePackageJournal(root, uid) as journal:
+            journal.prepare('a' * 32, 'b' * 64)
         try:
             with NativePackageJournal(root, uid):
                 try:
@@ -52,14 +54,24 @@ def check_read_status():
                     pass
         except JournalError:
             raise
-        assert NativePackageJournal.read_status(root, uid) is None
+        assert NativePackageJournal.read_status(root, uid)['state'] == 'prepared'
 
         with NativePackageJournal(root, uid) as journal:
-            journal.prepare('a' * 32, 'b' * 64)
             journal.mark_running('a' * 32)
             journal.mark_recovery_required('a' * 32)
         record = NativePackageJournal.read_status(root, uid)
         assert record['state'] == 'recovery_required'
+
+        missing_state = os.path.join(root, 'missing-state')
+        os.mkdir(missing_state, 0o700)
+        with NativePackageJournal(missing_state, uid):
+            pass
+        try:
+            NativePackageJournal.read_status(missing_state, uid)
+            raise AssertionError('status accepted an existing journal directory without state.json')
+        except JournalError:
+            pass
+        assert set(os.listdir(missing_state)) == {'lock'}, 'status remains read-only for an incomplete journal'
 
         stray = os.path.join(root, 'unexpected')
         with open(stray, 'x', encoding='utf-8'):

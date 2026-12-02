@@ -213,6 +213,27 @@ def main():
                 pass
             assert os.listdir(state) == [], 'unknown status or blocked submit created a lock'
 
+    with tempfile.TemporaryDirectory(prefix='orm-native-missing-state-', dir='/root') as root:
+        state = os.path.join(root, 'native-install')
+        os.mkdir(state, 0o700)
+        with NativePackageJournal(state):
+            pass
+        launches = []
+        with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
+                patch.object(cli, '_fixed_platform', return_value=True), \
+                patch.object(cli, '_rpm_query', return_value=False), \
+                patch.object(cli, '_no_retained_update_transaction', return_value=True), \
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                patch.object(cli.subprocess, 'run', side_effect=lambda argv, **kwargs: launches.append(argv)):
+            assert cli.status() == {'state': 'running_or_unknown'}, 'an incomplete existing journal must be unknown'
+            try:
+                cli.submit()
+                raise AssertionError('submit accepted a journal directory without state.json')
+            except JournalError:
+                pass
+            assert os.listdir(state) == ['lock'], 'status and submit must not repair or mutate an incomplete journal'
+            assert launches == [], 'an incomplete journal must not launch another package job'
+
     with tempfile.TemporaryDirectory(prefix='orm-native-recovery-installed-', dir='/root') as root:
         state = os.path.join(root, 'native-install')
         os.mkdir(state, 0o700)

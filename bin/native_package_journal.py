@@ -92,7 +92,7 @@ class NativePackageJournal:
                     or (opened_dir.st_dev, opened_dir.st_ino) != (named_dir.st_dev, named_dir.st_ino)):
                 raise JournalError('unsafe journal directory')
             names = set(os.listdir(dirfd))
-            if 'lock' not in names or not names.issubset({'lock', 'state.json'}):
+            if names != {'lock', 'state.json'}:
                 raise JournalError('journal contents are incomplete or unexpected')
             lock_before = os.stat('lock', dir_fd=dirfd, follow_symlinks=False)
             if (not stat.S_ISREG(lock_before.st_mode) or lock_before.st_uid != expected_uid
@@ -113,7 +113,10 @@ class NativePackageJournal:
                 raise JournalError('journal is being updated') from exc
             journal = cls(directory, expected_uid)
             journal.dirfd = dirfd
-            return journal.read()
+            record = journal.read()
+            if record is None:
+                raise JournalError('journal state is missing')
+            return record
         finally:
             if lockfd is not None:
                 os.close(lockfd)
