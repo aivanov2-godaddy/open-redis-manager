@@ -93,6 +93,8 @@ jobs:
         run: sudo bash tests/packaging-install.sh
       - name: Check packaging guards and updater broker health
         run: sudo bash tests/packaging-guards.sh
+      - name: Check lifecycle lock descriptor handoff
+        run: sudo bash tests/packaging-lifecycle-lock.sh
       - name: Check maintenance systemd idle guard
         run: bash tests/packaging-maintenance-idle.sh
       - name: Check versioned package manifest handling

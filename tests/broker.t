@@ -19,6 +19,55 @@ use Orm::Broker::PeerCredentials;
 use Orm::Broker::Server;
 use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
+my $maintenance_dir = tempdir('orm-maintenance-admission-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+chmod 0700, $maintenance_dir or die "could not secure maintenance fixture directory: $!";
+my $maintenance_lock_path = "$maintenance_dir/maintenance.lock";
+my $maintenance_marker_path = "$maintenance_dir/maintenance.json";
+open my $maintenance_lock_file, '>', $maintenance_lock_path
+    or die "could not create maintenance lock fixture: $!";
+close $maintenance_lock_file or die "could not close maintenance lock fixture: $!";
+chmod 0600, $maintenance_lock_path or die "could not secure maintenance lock fixture: $!";
+my @maintenance_directory_stat = stat($maintenance_dir);
+my $maintenance_uid = $<;
+my $maintenance_gid = $maintenance_directory_stat[5];
+my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+);
+ok(defined($admission), 'admit requests through a root-private maintenance lock when no journal exists');
+close $admission if defined $admission;
+
+open my $maintenance_marker, '>', $maintenance_marker_path
+    or die "could not create maintenance marker fixture: $!";
+print {$maintenance_marker} "{\"schema\":\"orm-maintenance-v1\",\"phase\":\"draining\"}\n";
+close $maintenance_marker or die "could not close maintenance marker fixture: $!";
+chmod 0600, $maintenance_marker_path or die "could not secure maintenance marker fixture: $!";
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'refuse broker requests while a durable maintenance marker exists');
+unlink $maintenance_marker_path or die "could not remove maintenance marker fixture: $!";
+
+open my $maintenance_busy_lock, '+<', $maintenance_lock_path
+    or die "could not open maintenance lock fixture for contention: $!";
+flock($maintenance_busy_lock, LOCK_EX | LOCK_NB)
+    or die "could not acquire maintenance lock fixture exclusively: $!";
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'refuse new broker requests while updater holds the admission lock');
+flock($maintenance_busy_lock, LOCK_UN) or die "could not unlock maintenance fixture: $!";
+close $maintenance_busy_lock or die "could not close maintenance fixture: $!";
+
+chmod 0644, $maintenance_lock_path or die "could not weaken maintenance fixture lock: $!";
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'fail closed when the maintenance lock has group or world access');
+chmod 0600, $maintenance_lock_path or die "could not restore maintenance fixture lock: $!";
+link $maintenance_lock_path, "$maintenance_lock_path.link"
+    or die "could not create linked maintenance fixture lock: $!";
+ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+)), 'fail closed when the maintenance lock has multiple hard links');
+unlink "$maintenance_lock_path.link" or die "could not remove linked maintenance fixture lock: $!";
+
 my $request = '{"operation":"identity","version":1}' . "\n";
 is(parse_request($request)->{operation}, 'identity', 'accept the one canonical identity request');
 for my $operation (qw(instance.status instance.auth.status instance.auth.rotate instance.auth.disable instance.provision instance.start instance.stop instance.restart provider.cache.install.allowed provider.exposure provider.branding provider.resellers)) {

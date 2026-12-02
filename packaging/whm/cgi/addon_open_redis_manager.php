@@ -24,6 +24,15 @@ $authenticatedUser = $_ENV['REMOTE_USER'] ?? getenv('REMOTE_USER');
 $authenticatedUser = is_string($authenticatedUser) ? $authenticatedUser : null;
 $authorized = \Orm\Security\WhmAcl::allowsAdministrativeAccess($authenticatedUser);
 $rootAuthorized = $authorized && $authenticatedUser === 'root';
+if ($authorized) {
+    if (!\Orm\Security\WhmSecurityReport::registerMaintenanceAdmissionShutdown()) {
+        http_response_code(503);
+        header('Retry-After: 30');
+        header('Cache-Control: private, no-store, max-age=0');
+        echo 'Open Redis Manager is temporarily unavailable while maintenance is active. Please retry shortly.';
+        exit;
+    }
+}
 $report = $authorized ? (new \Orm\Backend\BackendDiscovery())->discover() : null;
 $selectableBackends = is_array($report)
     ? array_values(array_filter($report['backends'] ?? [], static fn (array $backend): bool => ($backend['status'] ?? null) === 'detected'))

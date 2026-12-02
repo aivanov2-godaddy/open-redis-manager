@@ -7,7 +7,8 @@ repo_root="$(cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 python3 "$repo_root/tests/cpanel-icon-assets.py"
 base_path="$PATH"
-test_case_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-install-test.XXXXXXXX")"
+# Keep this fixture below a root-owned, non-world-writable parent; the production path guard rejects /tmp.
+test_case_root="$(mktemp -d "/run/orm-install-test.XXXXXXXX")"
 test_root=""
 trap '[[ -z "$test_case_root" || ! -d "$test_case_root" ]] || rm -rf -- "$test_case_root"' EXIT
 
@@ -37,6 +38,7 @@ configure_case() {
     ORM_3RDPARTY="$ORM_CPANEL_ROOT/3rdparty/orm"
     ORM_INSTALL_MANIFEST="$ORM_3RDPARTY/install-manifest"
     ORM_APPCONFIG="$test_root/var/cpanel/apps/open_redis_manager.conf"
+    ORM_UPDATE_STATE_ROOT="$test_root/var/cpanel/orm/updates"
     ORM_LIFECYCLE_LOCK="$test_root/run/lock/orm-lifecycle.lock"
     ORM_SYSTEMCTL="$test_root/bin/systemctl"
     ORM_BROKER_BIN="$ORM_3RDPARTY/bin/orm-broker.pl"
@@ -63,7 +65,7 @@ configure_case() {
     export TEST_HOOK_REGISTRY TMPDIR PATH ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK ORM_ACCOUNT_REMOVE_HOOK
     export ORM_CPANEL_ROOT ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG
     export ORM_IS_REGISTERED ORM_CPanel_THEME ORM_CPanel_LIVE ORM_WHM_CGI ORM_WHM_ICONS ORM_3RDPARTY
-    export ORM_INSTALL_MANIFEST ORM_APPCONFIG ORM_LIFECYCLE_LOCK ORM_SYSTEMCTL ORM_BROKER_BIN ORM_BROKER_LIB
+    export ORM_INSTALL_MANIFEST ORM_APPCONFIG ORM_UPDATE_STATE_ROOT ORM_LIFECYCLE_LOCK ORM_SYSTEMCTL ORM_BROKER_BIN ORM_BROKER_LIB
     export ORM_BROKER_UNIT ORM_INSTANCE_ROOT ORM_INSTANCE_DATA ORM_INSTANCE_UNIT ORM_INSTANCE_LAUNCHER
     export ORM_METRICS_COLLECTOR ORM_METRICS_SERVICE ORM_METRICS_TIMER ORM_BROKER_SOCKET
     export ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX
@@ -231,8 +233,8 @@ write_installer_runner() {
             "$ORM_REGISTER_APPCONFIG" "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED"
         printf 'export ORM_CPanel_THEME=%q\nexport ORM_CPanel_LIVE=%q\nexport ORM_WHM_CGI=%q\nexport ORM_WHM_ICONS=%q\nexport ORM_3RDPARTY=%q\n' \
             "$ORM_CPanel_THEME" "$ORM_CPanel_LIVE" "$ORM_WHM_CGI" "$ORM_WHM_ICONS" "$ORM_3RDPARTY"
-        printf 'export ORM_INSTALL_MANIFEST=%q\nexport ORM_APPCONFIG=%q\nexport ORM_LIFECYCLE_LOCK=%q\nexport ORM_SYSTEMCTL=%q\n' \
-            "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL"
+        printf 'export ORM_INSTALL_MANIFEST=%q\nexport ORM_APPCONFIG=%q\nexport ORM_UPDATE_STATE_ROOT=%q\nexport ORM_LIFECYCLE_LOCK=%q\nexport ORM_SYSTEMCTL=%q\n' \
+            "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" "$ORM_UPDATE_STATE_ROOT" "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL"
         printf 'export ORM_BROKER_BIN=%q\nexport ORM_BROKER_LIB=%q\nexport ORM_BROKER_UNIT=%q\n' \
             "$ORM_BROKER_BIN" "$ORM_BROKER_LIB" "$ORM_BROKER_UNIT"
         printf 'export ORM_INSTANCE_ROOT=%q\nexport ORM_INSTANCE_DATA=%q\nexport ORM_INSTANCE_UNIT=%q\n' \
@@ -254,7 +256,7 @@ orm_require_root_and_platform() {
     for path in "$ORM_CPANEL_ROOT" "$ORM_MANAGE_HOOKS" "$ORM_ACCOUNT_CREATE_HOOK" "$ORM_ACCOUNT_REMOVE_HOOK" \
         "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN" "$ORM_REGISTER_APPCONFIG" \
         "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED" "$ORM_APPCONFIG" "$ORM_INSTALL_MANIFEST" \
-        "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL" "$ORM_BROKER_SOCKET" \
+        "$ORM_UPDATE_STATE_ROOT" "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL" "$ORM_BROKER_SOCKET" \
         "$ORM_BROKER_UNIT" "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" "$ORM_INSTANCE_UNIT" \
         "$ORM_METRICS_SERVICE" "$ORM_METRICS_TIMER" "$ORM_PROVIDER_EVENTS_CONFIG" \
         "$ORM_PROVIDER_EVENTS_ROOT" "$ORM_PROVIDER_EVENTS_OUTBOX" "$ORM_PROVIDER_EVENTS_SERVICE" "$ORM_PROVIDER_EVENTS_TIMER" \
@@ -346,6 +348,11 @@ for path in "$ORM_PROVIDER_EVENTS_ROOT" "$ORM_PROVIDER_EVENTS_OUTBOX"; do
     [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%a' "$path")" == 0:700 ]] \
         || { printf 'fresh install did not prepare private provider event storage: %s\n' "$path" >&2; exit 1; }
 done
+[[ -d "$ORM_UPDATE_STATE_ROOT" && ! -L "$ORM_UPDATE_STATE_ROOT" \
+    && "$(stat -c '%u:%a' "$ORM_UPDATE_STATE_ROOT")" == 0:700 \
+    && -f "$ORM_UPDATE_STATE_ROOT/maintenance.lock" && ! -L "$ORM_UPDATE_STATE_ROOT/maintenance.lock" \
+    && "$(stat -c '%u:%g:%a:%h:%s' "$ORM_UPDATE_STATE_ROOT/maintenance.lock")" == '0:0:600:1:0' ]] \
+    || { printf 'fresh install did not prepare a root-private maintenance admission lock.\n' >&2; exit 1; }
 for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do
     [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%a' "$path")" == 0:711 ]] \
         || { printf 'fresh install did not prepare a private root: %s\n' "$path" >&2; exit 1; }

@@ -20,7 +20,8 @@ ORM_WHM_ICONS="$ORM_CPANEL_ROOT/whostmgr/docroot/addon_plugins"
 ORM_3RDPARTY="$ORM_CPANEL_ROOT/3rdparty/orm"
 ORM_INSTALL_MANIFEST="$ORM_3RDPARTY/install-manifest"
 ORM_APPCONFIG=/var/cpanel/apps/open_redis_manager.conf
-ORM_LIFECYCLE_LOCK=/run/lock/orm-lifecycle.lock
+ORM_LIFECYCLE_LOCK="${ORM_LIFECYCLE_LOCK:-/run/lock/orm-lifecycle.lock}"
+ORM_UPDATE_STATE_ROOT="${ORM_UPDATE_STATE_ROOT:-/var/cpanel/orm/updates}"
 ORM_BROKER_SOCKET=/run/orm/broker.sock
 ORM_PERL=/usr/bin/perl
 ORM_SYSTEMCTL=/usr/bin/systemctl
@@ -331,33 +332,53 @@ orm_refresh_cpanel_icon_sprite_cache_key() {
     fi
 }
 
+orm_lifecycle_lock_identity_is_safe() {
+    local identity="${1:-}" descriptor="${2:-}" mode
+    [[ "$identity" =~ ^0:0:600:1:[0-9]+:[0-9]+:[0-9a-fA-F]+$ && "$descriptor" == "$identity" ]] || return 1
+    mode="${identity##*:}"
+    (( (16#$mode & 0170000) == 0100000 ))
+}
+
 orm_acquire_lifecycle_lock() {
-    local script_path="${1:-}" status lock_mode
+    local script_path="${1:-}" status lock_fd lock_identity fd_identity
     shift || true
     command -v flock >/dev/null 2>&1 || orm_die 'flock is required to serialize ORM package operations.'
     [[ ! -L "$ORM_LIFECYCLE_LOCK" && ! -d "$ORM_LIFECYCLE_LOCK" ]] \
         || orm_die 'the ORM lifecycle lock path is unsafe.'
     install -d -o root -g root -m 0755 "$(dirname -- "$ORM_LIFECYCLE_LOCK")"
     if [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]]; then
-        [[ -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] \
+        lock_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
+        [[ "$lock_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] \
             || orm_die 'the ORM lifecycle lock file is unsafe.'
-        [[ "$(stat -c '%u' -- "$ORM_LIFECYCLE_LOCK")" == 0 ]] \
-            || orm_die 'the ORM lifecycle lock file is not root-owned.'
-        lock_mode="$(stat -c '%a' -- "$ORM_LIFECYCLE_LOCK")"
-        (( (8#$lock_mode & 0022) == 0 )) || orm_die 'the ORM lifecycle lock file is writable by another user.'
+        lock_identity="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK")" \
+            || orm_die 'could not inspect the ORM lifecycle lock file.'
+        fd_identity="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$lock_fd" 2>/dev/null)" \
+            || orm_die 'the inherited ORM lifecycle lock descriptor is unavailable.'
+        orm_lifecycle_lock_identity_is_safe "$lock_identity" "$fd_identity" || orm_die 'the inherited ORM lifecycle lock descriptor does not match the protected lock file.'
+        flock -n "$lock_fd" \
+            || orm_die 'the inherited ORM lifecycle lock descriptor is not exclusively held.'
         return 0
     fi
     [[ -n "$script_path" && -f "$script_path" ]] || orm_die 'could not identify the lifecycle script to lock.'
     umask 077
-    ORM_LIFECYCLE_LOCK_HELD=1
-    export ORM_LIFECYCLE_LOCK_HELD
-    if flock -n -E 75 --close "$ORM_LIFECYCLE_LOCK" "$BASH" "$script_path" "$@"; then
+    exec {lock_fd}<>"$ORM_LIFECYCLE_LOCK" || orm_die 'could not open the ORM lifecycle lock file.'
+    lock_identity="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK")" \
+        || orm_die 'could not inspect the ORM lifecycle lock file.'
+    fd_identity="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$lock_fd" 2>/dev/null)" \
+        || orm_die 'could not inspect the opened ORM lifecycle lock descriptor.'
+        orm_lifecycle_lock_identity_is_safe "$lock_identity" "$fd_identity" || orm_die 'the ORM lifecycle lock file has unsafe metadata.'
+    if flock -n -E 75 "$lock_fd"; then
         status=0
     else
         status=$?
     fi
-    [[ "$status" -ne 75 ]] || orm_die 'another ORM install, upgrade, or uninstall is already running.'
-    exit "$status"
+    [[ "$status" -ne 75 ]] || orm_die 'another ORM install, upgrade, update, or uninstall is already running.'
+    [[ "$status" -eq 0 ]] || orm_die 'could not acquire the ORM lifecycle lock.'
+    ORM_LIFECYCLE_LOCK_HELD=1
+    ORM_LIFECYCLE_LOCK_FD="$lock_fd"
+    export ORM_LIFECYCLE_LOCK_HELD
+    export ORM_LIFECYCLE_LOCK_FD
+    exec "$BASH" "$script_path" "$@"
 }
 
 # The signed updater retains transaction.* before it mutates managed files.
@@ -657,6 +678,36 @@ orm_safe_root_owned_parent_chain() {
         if (( (mode_bits & 0022) != 0 && (mode_bits & 01000) == 0 )); then return 1; fi
         parent="$(dirname -- "$parent")"
     done
+}
+
+orm_prepare_maintenance_admission() {
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" parent component rest lock_path metadata
+    local -a components=()
+    [[ "$state_root" == /* && "$state_root" != *//* ]] || return 1
+    rest="${state_root#/}"
+    IFS='/' read -r -a components <<<"$rest"
+    for component in "${components[@]}"; do
+        [[ "$component" != . && "$component" != .. ]] || return 1
+    done
+
+    parent="$(dirname -- "$state_root")"
+    if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+        install -d -o root -g root -m 0711 -- "$parent" || return 1
+    fi
+    orm_safe_root_owned_parent_chain "$state_root" || return 1
+    if [[ ! -e "$state_root" && ! -L "$state_root" ]]; then
+        install -d -o root -g root -m 0700 -- "$state_root" || return 1
+    fi
+    [[ -d "$state_root" && ! -L "$state_root" \
+        && "$(stat -c '%u:%g:%a' -- "$state_root" 2>/dev/null)" == 0:0:700 ]] || return 1
+
+    lock_path="$state_root/maintenance.lock"
+    if [[ ! -e "$lock_path" && ! -L "$lock_path" ]]; then
+        install -o root -g root -m 0600 -- /dev/null "$lock_path" || return 1
+    fi
+    [[ -f "$lock_path" && ! -L "$lock_path" ]] || return 1
+    metadata="$(stat -c '%u:%g:%a:%h:%s' -- "$lock_path" 2>/dev/null)" || return 1
+    [[ "$metadata" == '0:0:600:1:0' ]]
 }
 
 orm_validate_legacy_managed_v1_instance_roots() {
@@ -1122,7 +1173,7 @@ orm_prepare_provider_event_storage() {
     done
     if [[ ! -e "$ORM_PROVIDER_EVENTS_CONFIG" && ! -L "$ORM_PROVIDER_EVENTS_CONFIG" ]]; then
         local temporary
-        temporary="$(mktemp /etc/.orm-provider-events.XXXXXXXX)" \
+        temporary="$(mktemp "$(dirname -- "$ORM_PROVIDER_EVENTS_CONFIG")/.orm-provider-events.XXXXXXXX")" \
             || orm_die 'could not create the default provider event configuration.'
         identity="$(stat -c '%d:%i' -- "$temporary")" || orm_die 'could not identify the temporary provider event configuration.'
         ORM_CREATED_PROVIDER_EVENT_PATHS+=("$temporary|$identity|temporary")

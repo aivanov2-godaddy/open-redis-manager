@@ -11,7 +11,9 @@ $assert = static function (bool $condition, string $message) use (&$checks): voi
 };
 $whm = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
 $cpanel = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
-$assert(is_string($whm) && is_string($cpanel), 'read the installed WHM and cPanel interfaces');
+$securityReport = file_get_contents(dirname(__DIR__) . '/src/Orm/Security/WhmSecurityReport.php');
+$assert(is_string($whm) && is_string($cpanel) && is_string($securityReport),
+    'read the installed WHM and cPanel interfaces and their report admission helper');
 $assert(str_contains($whm, "requestFleetSummary()") && str_contains($whm, "'fleet.summary'"),
     'request fleet aggregates only through the root WHM POST action');
 $assert(str_contains($whm, 'Managed ORM accounts') && str_contains($whm, "\$fleetSummary['backend_counts']")
@@ -57,6 +59,11 @@ $assert(str_contains($whm, "'slowlog' => ['label' => 'SLOWLOG GET'")
     'render the bounded slow-log view and explain its metadata-only privacy boundary');
 $assert(str_contains($whm, "'security.report'") && str_contains($whm, 'WhmSecurityReport::consumeRateLimit'),
     'guard report generation behind the root WHM POST path and persistent throttle');
+$assert(str_contains($whm, 'WhmSecurityReport::registerMaintenanceAdmissionShutdown()')
+    && str_contains($whm, 'http_response_code(503)')
+    && str_contains($securityReport, 'register_shutdown_function')
+    && str_contains($securityReport, 'self::releaseMaintenanceAdmission($handle)'),
+    'hold a shared maintenance admission lock through every authorized WHM request and fail closed');
 $assert(str_contains($whm, "'fleet.migration.preflight'")
     && str_contains($whm, 'requestFleetMigrationPreflight($username)')
     && str_contains($whm, 'Check migration eligibility')
