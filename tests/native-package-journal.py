@@ -28,6 +28,59 @@ def killed_worker(directory, queue):
         signal.pause()
 
 
+def check_read_status():
+    if os.geteuid() != 0:
+        raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+    with tempfile.TemporaryDirectory(prefix='orm-native-status-', dir='/root') as root:
+        uid = os.getuid()
+        missing_lock = os.path.join(root, 'missing-lock')
+        os.mkdir(missing_lock, 0o700)
+        try:
+            NativePackageJournal.read_status(missing_lock, uid)
+            raise AssertionError('status accepted a journal directory without its lock')
+        except JournalError:
+            pass
+        assert os.listdir(missing_lock) == [], 'read-only status created a lock file'
+
+        try:
+            with NativePackageJournal(root, uid):
+                try:
+                    NativePackageJournal.read_status(root, uid)
+                    raise AssertionError('status read a journal during a writer lock')
+                except JournalError:
+                    pass
+        except JournalError:
+            raise
+        assert NativePackageJournal.read_status(root, uid) is None
+
+        with NativePackageJournal(root, uid) as journal:
+            journal.prepare('a' * 32, 'b' * 64)
+            journal.mark_running('a' * 32)
+            journal.mark_recovery_required('a' * 32)
+        record = NativePackageJournal.read_status(root, uid)
+        assert record['state'] == 'recovery_required'
+
+        stray = os.path.join(root, 'unexpected')
+        with open(stray, 'x', encoding='utf-8'):
+            pass
+        os.chmod(stray, 0o600)
+        try:
+            NativePackageJournal.read_status(root, uid)
+            raise AssertionError('status accepted an unexpected journal file')
+        except JournalError:
+            pass
+        os.unlink(stray)
+
+        with open(os.path.join(root, 'state.json'), 'w', encoding='utf-8') as stream:
+            stream.write('{broken')
+        os.chmod(os.path.join(root, 'state.json'), 0o600)
+        try:
+            NativePackageJournal.read_status(root, uid)
+            raise AssertionError('status accepted a corrupt journal')
+        except JournalError:
+            pass
+
+
 def run(context):
     if os.geteuid() != 0:
         raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
@@ -76,6 +129,7 @@ def main():
     for method in ('spawn', 'forkserver'):
         if method in multiprocessing.get_all_start_methods():
             run(multiprocessing.get_context(method))
+    check_read_status()
 
 
 if __name__ == '__main__':

@@ -17,19 +17,22 @@ final class NativeInstall
     public static function request(string $user, bool $whmAcl, array $server, array $request, ?callable $runner = null): array
     {
         $unknown = ['state' => 'running_or_unknown'];
-        if ($user !== 'root' || !$whmAcl || !SessionRequestGuard::allowsMutation($server)) {
-            return ['state' => 'denied'];
-        }
         $action = $request['orm_action'] ?? null;
         $keys = array_keys($request);
         sort($keys);
+        $readOnlyStatus = $action === 'native.status' && $keys === ['orm_action']
+            && SessionRequestGuard::allowsWhmRead($server);
+        if ($user !== 'root' || !$whmAcl || (!$readOnlyStatus && !SessionRequestGuard::allowsMutation($server))) {
+            return ['state' => 'denied'];
+        }
         if (($action === 'native.install' && ($keys !== ['native_confirm', 'orm_action']
                 || ($request['native_confirm'] ?? null) !== '1'))
             || ($action === 'native.status' && $keys !== ['orm_action'])
             || !in_array($action, ['native.install', 'native.status'], true)) {
             return ['state' => 'denied'];
         }
-        $argv = ['/usr/bin/timeout', '--signal=KILL', '25s', '/usr/bin/python3', '-I', '-B', self::HELPER,
+        $timeout = $action === 'native.status' ? '8s' : '25s';
+        $argv = ['/usr/bin/timeout', '--signal=KILL', $timeout, '/usr/bin/python3', '-I', '-B', self::HELPER,
             $action === 'native.install' ? 'submit' : 'status'];
         try {
             $result = $runner === null ? self::execute($argv) : $runner($argv);
@@ -45,8 +48,8 @@ final class NativeInstall
         if (preg_match('/\A\{"state":"([a-z_]+)"\}\n\z/D', $result['stdout'], $matches) !== 1) {
             return $unknown;
         }
-        $allowed = $action === 'native.install' ? ['prepared', 'unavailable', 'running_or_unknown']
-            : ['none', 'prepared', 'running', 'succeeded', 'recovery_required', 'running_or_unknown'];
+        $allowed = $action === 'native.install' ? ['prepared', 'already_installed', 'unavailable', 'running_or_unknown']
+            : ['none', 'already_installed', 'prepared', 'running', 'succeeded', 'recovery_required', 'unavailable', 'running_or_unknown'];
         if (!in_array($matches[1], $allowed, true)) {
             return $unknown;
         }
@@ -139,31 +142,48 @@ final class NativeInstall
     /** @param list<string> $argv @return array{exit_code:int,stdout:string} */
     private static function execute(array $argv): array
     {
-        $lockPath = '/run/lock/orm-lifecycle.lock';
-        $parent = @lstat('/run/lock');
-        if (!is_array($parent) || ($parent['mode'] & 0170000) !== 0040000 || $parent['uid'] !== 0
-            || (($parent['mode'] & 0022) !== 0 && ($parent['mode'] & 01000) === 0)) {
+        $readOnlyStatus = ($argv[count($argv) - 1] ?? null) === 'status';
+        $lock = null;
+        if (!$readOnlyStatus) {
+            $lockPath = '/run/lock/orm-lifecycle.lock';
+            $parent = @lstat('/run/lock');
+            if (!is_array($parent) || ($parent['mode'] & 0170000) !== 0040000 || $parent['uid'] !== 0
+                || (($parent['mode'] & 0022) !== 0 && ($parent['mode'] & 01000) === 0)) {
+                return ['exit_code' => 1, 'stdout' => ''];
+            }
+            $lock = self::openLifecycleLock($lockPath);
+            if (!is_resource($lock) || !flock($lock, LOCK_EX | LOCK_NB)) {
+                if (is_resource($lock)) {
+                    fclose($lock);
+                }
+                return ['exit_code' => 1, 'stdout' => ''];
+            }
+        }
+        if (!self::trustedToolchain()) {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
             return ['exit_code' => 1, 'stdout' => ''];
         }
-        $lock = self::openLifecycleLock($lockPath);
-        if (!is_resource($lock)) {
-            return ['exit_code' => 1, 'stdout' => ''];
+        $descriptors = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'],
+            2 => ['file', '/dev/null', 'a']];
+        if (is_resource($lock)) {
+            $descriptors[3] = $lock;
         }
-        if (!flock($lock, LOCK_EX | LOCK_NB) || !self::trustedToolchain()) {
-            fclose($lock);
-            return ['exit_code' => 1, 'stdout' => ''];
-        }
-        $process = @proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'],
-            2 => ['file', '/dev/null', 'a'], 3 => $lock], $pipes, '/',
+        $process = @proc_open($argv, $descriptors, $pipes, '/',
             ['PATH' => '/usr/sbin:/usr/bin', 'LC_ALL' => 'C', 'LANG' => 'C']);
         if (!is_resource($process)) {
-            fclose($lock);
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
             return ['exit_code' => 1, 'stdout' => ''];
         }
         $stdout = stream_get_contents($pipes[1], 257);
         fclose($pipes[1]);
         $status = proc_close($process);
-        fclose($lock);
+        if (is_resource($lock)) {
+            fclose($lock);
+        }
         return ['exit_code' => is_int($status) ? $status : 1, 'stdout' => is_string($stdout) ? $stdout : ''];
     }
 

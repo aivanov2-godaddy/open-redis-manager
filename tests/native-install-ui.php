@@ -2,6 +2,11 @@
 declare(strict_types=1);
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
+$readOnlyStatus = is_string($page) && str_contains($page, 'SessionRequestGuard::allowsWhmRead($_SERVER)')
+    && str_contains($page, "['orm_action' => 'native.status']");
+if (!$readOnlyStatus) {
+    throw new RuntimeException('The root WHM page must detect native package status on its authenticated GET route');
+}
 $start = is_string($page) ? strpos($page, '<section aria-labelledby="orm-native-install-title">') : false;
 $end = $start === false ? false : strpos($page, '</section>', $start);
 if ($start === false || $end === false) { throw new RuntimeException('Native installer section not found'); }
@@ -18,7 +23,7 @@ if (!str_contains($empty, 'value="native.install"') || !str_contains($empty, 'na
     || !str_contains($empty, 'configured DNF plugins')) {
     throw new RuntimeException('The empty-job state lacks confirmation or transaction disclosure');
 }
-foreach (['prepared', 'running', 'recovery_required', 'running_or_unknown', 'unavailable', 'succeeded', 'denied'] as $state) {
+foreach (['already_installed', 'prepared', 'running', 'recovery_required', 'running_or_unknown', 'unavailable', 'succeeded', 'denied'] as $state) {
     $html = $render(['state' => $state]);
     if (str_contains($html, 'value="native.install"') || !str_contains($html, 'value="native.status"')) {
         throw new RuntimeException('The install form must remain hidden while state is ' . $state);
@@ -27,4 +32,9 @@ foreach (['prepared', 'running', 'recovery_required', 'running_or_unknown', 'una
         throw new RuntimeException('Uncertain states must prohibit automatic retry');
     }
 }
-echo "Native install UI state checks passed: 8\n";
+$installed = $render(['state' => 'already_installed']);
+if (!str_contains($installed, 'The fixed Valkey package is already installed')
+    || str_contains($installed, 'value="native.install"')) {
+    throw new RuntimeException('An installed Valkey package must be reported without an install form');
+}
+echo "Native install UI state checks passed: 9\n";

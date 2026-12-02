@@ -69,6 +69,57 @@ class NativePackageJournal:
     def __exit__(self, *_):
         self.close()
 
+    @classmethod
+    def read_status(cls, directory, expected_uid=0):
+        """Read an existing journal without creating files or taking a writer lock."""
+        if not os.path.isabs(directory) or os.path.normpath(directory) != directory:
+            raise JournalError('invalid journal directory path')
+        current = '/'
+        for component in directory.strip('/').split('/'):
+            current = os.path.join(current, component)
+            info = os.lstat(current)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid
+                    or stat.S_IMODE(info.st_mode) & 0o022):
+                raise JournalError('unsafe journal directory ancestry')
+        dirfd = None
+        lockfd = None
+        try:
+            dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            opened_dir = os.fstat(dirfd)
+            named_dir = os.lstat(directory)
+            if (not stat.S_ISDIR(opened_dir.st_mode) or opened_dir.st_uid != expected_uid
+                    or stat.S_IMODE(opened_dir.st_mode) != 0o700
+                    or (opened_dir.st_dev, opened_dir.st_ino) != (named_dir.st_dev, named_dir.st_ino)):
+                raise JournalError('unsafe journal directory')
+            names = set(os.listdir(dirfd))
+            if 'lock' not in names or not names.issubset({'lock', 'state.json'}):
+                raise JournalError('journal contents are incomplete or unexpected')
+            lock_before = os.stat('lock', dir_fd=dirfd, follow_symlinks=False)
+            if (not stat.S_ISREG(lock_before.st_mode) or lock_before.st_uid != expected_uid
+                    or lock_before.st_nlink != 1 or stat.S_IMODE(lock_before.st_mode) != 0o600):
+                raise JournalError('unsafe journal lock')
+            lockfd = os.open('lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                             dir_fd=dirfd)
+            lock_opened = os.fstat(lockfd)
+            lock_named = os.stat('lock', dir_fd=dirfd, follow_symlinks=False)
+            if ((lock_opened.st_dev, lock_opened.st_ino) != (lock_before.st_dev, lock_before.st_ino)
+                    or (lock_named.st_dev, lock_named.st_ino) != (lock_before.st_dev, lock_before.st_ino)
+                    or not stat.S_ISREG(lock_opened.st_mode) or lock_opened.st_uid != expected_uid
+                    or lock_opened.st_nlink != 1 or stat.S_IMODE(lock_opened.st_mode) != 0o600):
+                raise JournalError('unsafe journal lock')
+            try:
+                fcntl.flock(lockfd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise JournalError('journal is being updated') from exc
+            journal = cls(directory, expected_uid)
+            journal.dirfd = dirfd
+            return journal.read()
+        finally:
+            if lockfd is not None:
+                os.close(lockfd)
+            if dirfd is not None:
+                os.close(dirfd)
+
     def read(self):
         try:
             fd = os.open('state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self.dirfd)

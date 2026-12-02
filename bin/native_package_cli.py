@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_package_journal import JournalError, NativePackageJournal
 from native_package_online_worker import REQUEST_SHA256, run_prepared
 from native_package_verifier import _safe_ancestry
-from native_package_worker import _fixed_platform
+from native_package_worker import WorkerError, _fixed_platform, _rpm_query
 
 STATE_PARENT = '/var/cpanel/orm'
 STATE_DIR = STATE_PARENT + '/native-install'
@@ -242,26 +242,41 @@ def _update_jobs_are_idle(path):
             os.close(directory_fd)
 
 
+def _eligibility_state():
+    """Report whether the fixed native package can be requested safely."""
+    if not _fixed_platform():
+        return {'state': 'unavailable'}
+    try:
+        installed = _rpm_query('valkey')
+    except WorkerError:
+        return {'state': 'running_or_unknown'}
+    return {'state': 'already_installed' if installed else 'none'}
+
+
 def status():
     try:
         _safe_ancestry(os.path.dirname(STATE_PARENT))
         if not os.path.lexists(STATE_PARENT):
-            return {'state': 'none'}
+            return _eligibility_state()
         _safe_ancestry(STATE_PARENT)
         if not os.path.lexists(STATE_DIR):
-            return {'state': 'none'}
-        with NativePackageJournal(STATE_DIR) as journal:
-            record = journal.read()
-            return {'state': 'none' if record is None else record['state']}
+            return _eligibility_state()
+        record = NativePackageJournal.read_status(STATE_DIR)
+        return _eligibility_state() if record is None else {'state': record['state']}
     except (OSError, JournalError):
         # A live worker holds the journal lock; an unsafe lock is also unknown.
         return {'state': 'running_or_unknown'}
 
 
 def submit():
-    if not _fixed_platform():
-        return {'state': 'unavailable'}
     with _lifecycle_lock():
+        # Inspect any existing journal before package detection so an installed
+        # RPM never hides an unresolved earlier transaction.
+        current = status()['state']
+        if current == 'already_installed' or current == 'unavailable':
+            return {'state': current}
+        if current != 'none':
+            raise JournalError('existing native package job requires review')
         if not _no_retained_update_transaction():
             raise JournalError('retained or unverifiable signed update transaction')
         _ensure_state_dir()

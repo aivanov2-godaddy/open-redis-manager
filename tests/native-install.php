@@ -20,16 +20,28 @@ $runner = static function (array $argv) use (&$calls, &$response): array {
 };
 $status = ['orm_action' => 'native.status'];
 $assert(NativeInstall::request('root', true, $server, $status, $runner) === ['state' => 'none']
-    && $calls === [['/usr/bin/timeout', '--signal=KILL', '25s', '/usr/bin/python3', '-I', '-B',
+    && $calls === [['/usr/bin/timeout', '--signal=KILL', '8s', '/usr/bin/python3', '-I', '-B',
         '/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py', 'status']],
     'use only the fixed queue status command');
+$getServer = ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+$assert(NativeInstall::request('root', true, $getServer, $status, $runner) === ['state' => 'none'],
+    'allow only the fixed read-only status action through the exact tokenized WHM GET route');
+$assert(NativeInstall::request('root', true, $getServer, ['orm_action' => 'native.install', 'native_confirm' => '1'], $runner) === ['state' => 'denied'],
+    'never allow package installation through GET');
+$response = "{\"state\":\"already_installed\"}\n";
+$assert(NativeInstall::request('root', true, $server, $status, $runner) === ['state' => 'already_installed'],
+    'preserve an existing fixed package state from the status helper');
 $calls = []; $response = "{\"state\":\"prepared\"}\n";
 $submit = ['orm_action' => 'native.install', 'native_confirm' => '1'];
 $assert(NativeInstall::request('root', true, $server, $submit, $runner) === ['state' => 'prepared']
     && count($calls) === 1 && end($calls[0]) === 'submit', 'confirmed root request invokes fixed submit');
+$response = "{\"state\":\"already_installed\"}\n";
+$assert(NativeInstall::request('root', true, $server, $submit, $runner) === ['state' => 'already_installed'],
+    'surface a package installed after the confirmation page was loaded');
 foreach ([
     ['reseller', true, $server, $submit], ['root', false, $server, $submit],
     ['root', true, ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $server['REQUEST_URI']], $submit],
+    ['root', true, ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/cpsess1234567890/cgi/other_addon.php'], $status],
     ['root', true, ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cgi/addon_open_redis_manager.php'], $submit],
     ['root', true, $server, ['orm_action' => 'native.install']],
     ['root', true, $server, $submit + ['package' => 'other']],

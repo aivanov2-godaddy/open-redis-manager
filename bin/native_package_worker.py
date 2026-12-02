@@ -48,14 +48,24 @@ def _fixed_platform():
 
 def _rpm_query(package):
     try:
-        result = subprocess.run(['/usr/bin/rpm', '-q', package], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        result = subprocess.run(['/usr/bin/rpm', '-q', '--qf', '%{NAME}\\n', package],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=ENV, cwd='/', timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise WorkerError('could not inspect installed packages') from exc
-    if result.returncode not in (0, 1):
+    if (not isinstance(result.stdout, bytes) or not isinstance(result.stderr, bytes)
+            or len(result.stdout) > 1024 or len(result.stderr) > 1024):
         raise WorkerError('installed package state is unknown')
-    return result.returncode == 0
+    try:
+        stdout = result.stdout.decode('utf-8', 'strict')
+        stderr = result.stderr.decode('utf-8', 'strict')
+    except UnicodeDecodeError as exc:
+        raise WorkerError('installed package state is unknown') from exc
+    if result.returncode == 0 and stdout == package + chr(10) and stderr == '':
+        return True
+    if result.returncode == 1 and stdout == f'package {package} is not installed' + chr(10) and stderr == '':
+        return False
+    raise WorkerError('installed package state is unknown')
 
 
 def run_offline(directory, transaction_id, artifact_sha256):

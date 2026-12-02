@@ -85,6 +85,14 @@ $providerEventMessage = null;
 $fleetSummary = null;
 $fleetSummaryMessage = null;
 $nativeInstallResult = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsWhmRead($_SERVER)) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $nativeInstallResult = class_exists(\Orm\Backend\NativeInstall::class, false)
+        ? \Orm\Backend\NativeInstall::request($authenticatedUser ?? '', $authorized, $_SERVER, ['orm_action' => 'native.status'])
+        : ['state' => 'unavailable'];
+}
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
     $nativeAction = $_POST['orm_action'] ?? null;
     if (in_array($nativeAction, ['native.install', 'native.status'], true)) {
@@ -1536,7 +1544,8 @@ WHM::header('Open Redis Manager', 0, 0);
         <p>Package scripts and dependencies can create system users, apply systemd presets, or affect other software and services. The job uses the host RPM trust database, which can include keys beyond AlmaLinux, and configured DNF plugins. ORM requests that DNF not import repository signing keys. Review your repository and signing-key policies before continuing.</p>
         <?php if (is_array($nativeInstallResult)): ?>
           <?php $nativeState = $nativeInstallResult['state']; ?>
-          <p role="status"><?php if ($nativeState === 'none'): ?>No native-install job is recorded. Confirm below to request installation; eligibility is checked again by the worker.
+          <p role="status"><?php if ($nativeState === 'none'): ?>No native-install job is recorded, and the fixed Valkey package is not detected. Confirm below to request installation; eligibility is checked again by the worker.
+          <?php elseif ($nativeState === 'already_installed'): ?>The fixed Valkey package is already installed. No package job was created. Check backend discovery and select a backend separately.
           <?php elseif ($nativeState === 'succeeded'): ?>The package job reported a verified result at completion. Refresh backend discovery before separately selecting a backend.
           <?php elseif ($nativeState === 'unavailable'): ?>The native installer or supported host prerequisites could not be verified. No installation was confirmed.
           <?php elseif ($nativeState === 'denied'): ?>The request was not accepted.

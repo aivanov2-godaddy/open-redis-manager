@@ -29,6 +29,18 @@ $assert(!SessionRequestGuard::allowsMutation([
     'REQUEST_METHOD' => 'GET',
     'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php',
 ]), 'Reject mutations on GET.');
+$assert(SessionRequestGuard::allowsWhmRead([
+    'REQUEST_METHOD' => 'GET',
+    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php?view=backends',
+]), 'Allow a read-only WHM status lookup on its exact authenticated cpsess route.');
+$assert(!SessionRequestGuard::allowsWhmRead([
+    'REQUEST_METHOD' => 'GET',
+    'REQUEST_URI' => '/cpsess1234567890/cgi/other_addon.php',
+]), 'Do not authorize GET status reads on another WHM endpoint.');
+$assert(!SessionRequestGuard::allowsWhmRead([
+    'REQUEST_METHOD' => 'POST',
+    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php',
+]), 'Keep status-only GET authorization separate from POST mutation checks.');
 $assert(!SessionRequestGuard::allowsMutation([
     'REQUEST_METHOD' => 'POST',
     'REQUEST_URI' => '/cgi/addon_open_redis_manager.php',
