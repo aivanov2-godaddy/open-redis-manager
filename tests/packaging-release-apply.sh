@@ -88,6 +88,89 @@ prepare_installation() {
     printf 'account-state-fixture\n' >"$root/etc/orm-instances/send.json"
     printf 'redis-rdb-fixture\n' >"$root/var/lib/orm-instances/send/dump.rdb"
     printf 'podman\n' >"$root/var/cpanel/orm/provider-backend-policy"
+    setup_appconfig_mocks "$root"
+}
+
+setup_appconfig_mocks() {
+    local root="$1" mock_dir="$1/.orm-test"
+    mkdir -p -m 0700 "$mock_dir"
+    : >"$mock_dir/registered"
+    chmod 0600 "$mock_dir/registered"
+    cat >"$mock_dir/is_registered_appconfig" <<'SH'
+#!/usr/bin/env bash
+mock_dir="${ORM_TEST_TARGET_ROOT:?}/.orm-test"
+if [[ -e "$mock_dir/registration-indeterminate-once" ]]; then
+    rm -f -- "$mock_dir/registration-indeterminate-once"
+    printf 'unknown\n'
+elif [[ ! -f "$mock_dir/registered" && -e "$mock_dir/registration-indeterminate-after-unregister-once" ]]; then
+    rm -f -- "$mock_dir/registration-indeterminate-after-unregister-once"
+    printf 'unknown\n'
+elif [[ -f "$mock_dir/registered" ]]; then printf '1\n'; else printf '0\n'; fi
+SH
+    cat >"$mock_dir/unregister_appconfig" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+mock_dir="${ORM_TEST_TARGET_ROOT:?}/.orm-test"
+target="$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf"
+if [[ -e "$mock_dir/fail-unregister-once" ]]; then rm -f "$mock_dir/fail-unregister-once"; exit 71; fi
+[[ -f "$mock_dir/registered" && -f "$target" && ! -L "$target" ]]
+rm -f -- "$target" "$mock_dir/registered"
+if [[ -e "$mock_dir/fail-unregister-after-once" ]]; then rm -f "$mock_dir/fail-unregister-after-once"; exit 71; fi
+if [[ -e "$mock_dir/kill-after-unregister-once" ]]; then
+    rm -f -- "$mock_dir/kill-after-unregister-once"
+    kill -KILL "$PPID"
+    exit 99
+fi
+SH
+    cat >"$mock_dir/register_appconfig" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+mock_dir="${ORM_TEST_TARGET_ROOT:?}/.orm-test"
+target="$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf"
+source="${1:?}"
+if [[ -e "$mock_dir/fail-register-once" ]]; then rm -f "$mock_dir/fail-register-once"; exit 72; fi
+[[ "$(basename -- "$source")" == open_redis_manager.conf \
+    && -f "$source" && ! -L "$source" && ! -e "$target" && ! -L "$target" ]]
+cat -- "$source" >"$target"
+printf '\nname=open_redis_manager\n' >>"$target"
+chown root:root "$target"
+chmod 0600 "$target"
+: >"$mock_dir/registered"
+chmod 0600 "$mock_dir/registered"
+if [[ -e "$mock_dir/fail-register-after-once" ]]; then rm -f "$mock_dir/fail-register-after-once"; exit 72; fi
+if [[ -e "$mock_dir/kill-after-register-once" ]]; then
+    rm -f -- "$mock_dir/kill-after-register-once"
+    kill -KILL "$PPID"
+    exit 99
+fi
+SH
+    cat >"$mock_dir/restartsrv_cpsrvd" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+mock_dir="${ORM_TEST_TARGET_ROOT:?}/.orm-test"
+if [[ -e "$mock_dir/fail-restart-once" ]]; then rm -f "$mock_dir/fail-restart-once"; exit 73; fi
+[[ "${1:-}" == --restart && -f "$mock_dir/registered" \
+    && -f "$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf" ]]
+if [[ -n "${ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET:-}" ]]; then
+    restart_count=0
+    [[ ! -f "$mock_dir/restart-count" ]] || restart_count="$(cat "$mock_dir/restart-count")"
+    ((restart_count += 1))
+    printf '%s\n' "$restart_count" >"$mock_dir/restart-count"
+    if [[ "$restart_count" == 2 ]]; then
+        [[ -f "$ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET" \
+            && "$(cat "$ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET")" == \
+                "${ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT:-}" ]]
+    fi
+fi
+if [[ -n "${ORM_TEST_REQUIRE_RESTORED_TARGET:-}" ]]; then
+    [[ -f "$ORM_TEST_REQUIRE_RESTORED_TARGET" \
+        && "$(cat "$ORM_TEST_REQUIRE_RESTORED_TARGET")" == \
+            "${ORM_TEST_REQUIRE_RESTORED_CONTENT:-}" ]]
+fi
+if [[ -e "$mock_dir/fail-restart-after-once" ]]; then rm -f "$mock_dir/fail-restart-after-once"; exit 73; fi
+SH
+    chmod 0755 "$mock_dir/is_registered_appconfig" "$mock_dir/unregister_appconfig" \
+        "$mock_dir/register_appconfig" "$mock_dir/restartsrv_cpsrvd"
 }
 
 tree_snapshot() {
@@ -719,6 +802,275 @@ fi
     && "$(cat "$target_root/var/lib/orm-instances/send/dump.rdb")" == redis-rdb-fixture \
     && "$(cat "$target_root/var/cpanel/orm/provider-backend-policy")" == podman ]] || {
     printf 'recovery changed account state, Redis data, or backend selection.\n' >&2
+    exit 1
+}
+
+# AppConfig changes use cPanel's registration utilities and survive both
+# ordinary failures and a process death in the unregister/register gap.
+appconfig_version='0.3.0'
+appconfig_root="$test_root/orm-$appconfig_version"
+appconfig_artifact="$test_root/orm-$appconfig_version.tar.gz"
+appconfig_metadata="$test_root/orm-$appconfig_version.metadata"
+appconfig_signature="$test_root/orm-$appconfig_version.sig"
+mkdir -m 0700 "$appconfig_root"
+cp -a "$release_root/." "$appconfig_root/"
+sed -i 's#^entryurl=/cgi/addon_open_redis_manager.php$#entryurl=addon_open_redis_manager.php#' \
+    "$appconfig_root/packaging/whm/open_redis_manager.conf"
+printf '%s\n' "$appconfig_version" >"$appconfig_root/VERSION"
+tar -czf "$appconfig_artifact" -C "$test_root" "orm-$appconfig_version"
+appconfig_artifact_size="$(stat -c '%s' "$appconfig_artifact")"
+appconfig_artifact_digest="$(sha256sum "$appconfig_artifact" | awk '{print $1}')"
+{
+    printf 'orm-release-metadata-v2\n'
+    printf 'product|orm\nkey_id|test-release\nversion|%s\nchannel|stable\nsource_commit|0000000000000000000000000000000000000002\nstate_migrations|none\n' \
+        "$appconfig_version"
+    printf 'artifact|orm-%s.tar.gz\nartifact_size|%s\nartifact_sha256|%s\n' \
+        "$appconfig_version" "$appconfig_artifact_size" "$appconfig_artifact_digest"
+    printf 'min_from_version|%s\nmax_from_version|%s\n' "$installed_version" "$installed_version"
+    printf 'created_at|%s\nexpires_at|%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+        "$(date -u -d '+30 days' '+%Y-%m-%dT%H:%M:%SZ')"
+} >"$appconfig_metadata"
+chmod 0600 "$appconfig_metadata"
+openssl dgst -sha256 -sign "$private_key" -out "$appconfig_signature" "$appconfig_metadata"
+chmod 0600 "$appconfig_signature"
+appconfig_target="$target_root/var/cpanel/apps/open_redis_manager.conf"
+registered_marker="$target_root/.orm-test/registered"
+
+checkpoint='applying a changed WHM AppConfig'
+prepare_installation "$target_root" "$manifest"
+if ! bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/appconfig-success.out" 2>&1; then
+    cat "$test_root/appconfig-success.out" >&2
+    exit 1
+fi
+cmp -s "$appconfig_target" <(cat "$appconfig_root/packaging/whm/open_redis_manager.conf"; printf '\nname=open_redis_manager\n') \
+    && [[ -f "$registered_marker" && "$(orm_install_manifest_version "$manifest")" == "$appconfig_version" \
+        && "$(awk -F'|' '$1 == "whm_appconfig" { print $3 }' "$manifest")" == "$(sha256sum "$appconfig_target" | awk '{print $1}')" ]] || {
+    printf 'signed update did not install and manifest the registered WHM AppConfig candidate.\n' >&2
+    cat "$test_root/appconfig-success.out" >&2
+    exit 1
+}
+orm_appconfig_source_matches "$appconfig_target" "$appconfig_root/packaging/whm/open_redis_manager.conf" || {
+    printf 'registered AppConfig does not match the signed candidate source.\n' >&2
+    exit 1
+}
+if orm_appconfig_matches_package "$appconfig_target"; then
+    printf 'current-package AppConfig check accepted a configuration that differs from the bundled template.\n' >&2
+    exit 1
+fi
+
+for failure in fail-unregister-once fail-unregister-after-once fail-register-once \
+    fail-register-after-once fail-restart-once fail-restart-after-once \
+    registration-indeterminate-after-unregister-once; do
+    checkpoint="rolling back AppConfig $failure"
+    prepare_installation "$target_root" "$manifest"
+    before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
+    before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
+    : >"$target_root/.orm-test/$failure"
+    if [[ "$failure" == fail-restart-after-once ]]; then
+        export ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET="$target_root$first_target"
+        export ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT='old cpanel_entry revision'
+    else
+        unset ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT
+    fi
+    if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+        "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+        >"$test_root/$failure.out" 2>&1; then
+        printf 'AppConfig update ignored injected cPanel failure: %s\n' "$failure" >&2
+        exit 1
+    fi
+    unset ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT
+    [[ -f "$registered_marker" && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$before_appconfig" \
+        && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+        && -z "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" ]] || {
+        printf 'AppConfig failure did not restore the registration and manifest: %s\n' "$failure" >&2
+        cat "$test_root/$failure.out" >&2
+        exit 1
+    }
+done
+
+checkpoint='retaining candidate AppConfig when ordinary rollback fails'
+prepare_installation "$target_root" "$manifest"
+before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
+before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
+original_appconfig_install_tree="$(tree_snapshot "$target_root")"
+expected_candidate_appconfig="$(orm_appconfig_rendered_digest "$appconfig_root/packaging/whm/open_redis_manager.conf")"
+: >"$target_root/.orm-test/fail-restart-after-once"
+real_mv="$(command -v mv)"
+mv() {
+    local source_path target_path
+    source_path="${@: -2:1}"
+    target_path="${@: -1}"
+    if [[ "$target_path" == "$TEST_FAIL_ROLLBACK_MV_TARGET" \
+        && "$source_path" == */.orm-update-rollback.* \
+        && ! -e "$TEST_FAIL_ROLLBACK_MV_USED" ]]; then
+        : >"$TEST_FAIL_ROLLBACK_MV_USED"
+        return 73
+    fi
+    "$TEST_REAL_MV" "$@"
+}
+export -f mv
+export TEST_REAL_MV="$real_mv"
+export TEST_FAIL_ROLLBACK_MV_TARGET="$target_root$version_target"
+export TEST_FAIL_ROLLBACK_MV_USED="$test_root/fail-rollback-mv-used"
+export ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET="$target_root$version_target"
+export ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT="$installed_version"
+if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/ordinary-rollback-failure.out" 2>&1; then
+    printf 'AppConfig transaction unexpectedly completed despite the injected rollback failure.\n' >&2
+    exit 1
+fi
+unset TEST_REAL_MV TEST_FAIL_ROLLBACK_MV_TARGET TEST_FAIL_ROLLBACK_MV_USED \
+    ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_TARGET ORM_TEST_REQUIRE_SECOND_RESTART_RESTORED_CONTENT
+unset -f mv
+interrupted_appconfig_workspace="$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 \
+    -type d -name 'transaction.*' -print -quit)"
+[[ -f "$test_root/fail-rollback-mv-used" && -n "$interrupted_appconfig_workspace" \
+    && -f "$registered_marker" \
+    && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$expected_candidate_appconfig" \
+    && "$(cat "$target_root$version_target")" == "$appconfig_version" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+    && "$(cat "$target_root/.orm-test/restart-count")" == 1 ]] || {
+    printf 'incomplete ordinary rollback switched AppConfig or failed to retain recovery material.\n' >&2
+    cat "$test_root/ordinary-rollback-failure.out" >&2
+    exit 1
+}
+transaction_name="$(basename "$interrupted_appconfig_workspace")"
+bash "$repo_root/packaging/recover-release.sh" --preview "$transaction_name" "$target_root" \
+    >"$test_root/ordinary-rollback-recovery-preview.out" 2>&1 || {
+    cat "$test_root/ordinary-rollback-recovery-preview.out" >&2
+    exit 1
+}
+export ORM_TEST_REQUIRE_RESTORED_TARGET="$target_root$version_target"
+export ORM_TEST_REQUIRE_RESTORED_CONTENT="$installed_version"
+bash "$repo_root/packaging/recover-release.sh" --confirm "$transaction_name" "$target_root" \
+    >"$test_root/ordinary-rollback-recovery-confirm.out" 2>&1 || {
+    cat "$test_root/ordinary-rollback-recovery-confirm.out" >&2
+    exit 1
+}
+unset ORM_TEST_REQUIRE_RESTORED_TARGET ORM_TEST_REQUIRE_RESTORED_CONTENT
+rm -f -- "$target_root/.orm-test/restart-count"
+[[ -f "$registered_marker" && -f "$appconfig_target" \
+    && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$before_appconfig" \
+    && "$(cat "$target_root$version_target")" == "$installed_version" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+    && -z "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" \
+    && "$(tree_snapshot "$target_root")" == "$original_appconfig_install_tree" ]] || {
+    printf 'recovery after ordinary rollback failure did not restore the exact original package.\n' >&2
+    cat "$test_root/ordinary-rollback-recovery-confirm.out" >&2
+    exit 1
+}
+
+checkpoint='rejecting indeterminate AppConfig registration'
+prepare_installation "$target_root" "$manifest"
+before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
+before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
+: >"$target_root/.orm-test/registration-indeterminate-once"
+if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/registration-indeterminate.out" 2>&1; then
+    printf 'AppConfig update accepted an indeterminate registration result.\n' >&2
+    exit 1
+fi
+[[ -f "$registered_marker" && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$before_appconfig" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+    && -z "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" ]] || {
+    printf 'indeterminate registration check changed AppConfig or its manifest.\n' >&2
+    cat "$test_root/registration-indeterminate.out" >&2
+    exit 1
+}
+
+checkpoint='recovering an interrupted AppConfig registration'
+prepare_installation "$target_root" "$manifest"
+: >"$target_root/.orm-test/kill-after-unregister-once"
+if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/appconfig-interrupted.out" 2>&1; then
+    printf 'AppConfig transaction unexpectedly survived the injected process death.\n' >&2
+    exit 1
+fi
+interrupted_appconfig_workspace="$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 \
+    -type d -name 'transaction.*' -print -quit)"
+[[ -n "$interrupted_appconfig_workspace" && ! -e "$appconfig_target" && ! -L "$appconfig_target" \
+    && ! -e "$registered_marker" && -f "$interrupted_appconfig_workspace/backup/whm_appconfig" ]] || {
+    printf 'process death did not retain the AppConfig rollback material and unregister gap.\n' >&2
+    exit 1
+}
+transaction_name="$(basename "$interrupted_appconfig_workspace")"
+bash "$repo_root/packaging/recover-release.sh" --preview "$transaction_name" "$target_root" \
+    >"$test_root/appconfig-recovery-preview.out" 2>&1 || {
+    cat "$test_root/appconfig-recovery-preview.out" >&2
+    exit 1
+}
+export ORM_TEST_REQUIRE_RESTORED_TARGET="$target_root$first_target"
+export ORM_TEST_REQUIRE_RESTORED_CONTENT='old cpanel_entry revision'
+bash "$repo_root/packaging/recover-release.sh" --confirm "$transaction_name" "$target_root" \
+    >"$test_root/appconfig-recovery-confirm.out" 2>&1 || {
+    cat "$test_root/appconfig-recovery-confirm.out" >&2
+    exit 1
+}
+unset ORM_TEST_REQUIRE_RESTORED_TARGET ORM_TEST_REQUIRE_RESTORED_CONTENT
+[[ -f "$registered_marker" && -f "$appconfig_target" \
+    && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$(awk -F'|' '$1 == "whm_appconfig" { print $3 }' "$manifest")" \
+    && "$(orm_install_manifest_version "$manifest")" == "$installed_version" ]] || {
+    printf 'AppConfig recovery did not restore the prior registered configuration.\n' >&2
+    cat "$test_root/appconfig-recovery-confirm.out" >&2
+    exit 1
+}
+
+checkpoint='recovering an interrupted AppConfig registration after register'
+prepare_installation "$target_root" "$manifest"
+before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
+before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
+original_appconfig_install_tree="$(tree_snapshot "$target_root")"
+expected_candidate_appconfig="$(orm_appconfig_rendered_digest "$appconfig_root/packaging/whm/open_redis_manager.conf")"
+: >"$target_root/.orm-test/kill-after-register-once"
+if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/appconfig-registered-interrupted.out" 2>&1; then
+    printf 'AppConfig transaction unexpectedly survived the injected post-register process death.\n' >&2
+    exit 1
+fi
+interrupted_appconfig_workspace="$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 \
+    -type d -name 'transaction.*' -print -quit)"
+[[ -n "$interrupted_appconfig_workspace" && -f "$registered_marker" \
+    && -f "$appconfig_target" && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$expected_candidate_appconfig" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+    && -f "$interrupted_appconfig_workspace/backup/whm_appconfig" ]] || {
+    printf 'post-register process death did not retain the candidate registration and rollback material.\n' >&2
+    exit 1
+}
+transaction_name="$(basename "$interrupted_appconfig_workspace")"
+bash "$repo_root/packaging/recover-release.sh" --preview "$transaction_name" "$target_root" \
+    >"$test_root/appconfig-registered-recovery-preview.out" 2>&1 || {
+    cat "$test_root/appconfig-registered-recovery-preview.out" >&2
+    exit 1
+}
+export ORM_TEST_REQUIRE_RESTORED_TARGET="$target_root$first_target"
+export ORM_TEST_REQUIRE_RESTORED_CONTENT='old cpanel_entry revision'
+bash "$repo_root/packaging/recover-release.sh" --confirm "$transaction_name" "$target_root" \
+    >"$test_root/appconfig-registered-recovery-confirm.out" 2>&1 || {
+    cat "$test_root/appconfig-registered-recovery-confirm.out" >&2
+    exit 1
+}
+unset ORM_TEST_REQUIRE_RESTORED_TARGET ORM_TEST_REQUIRE_RESTORED_CONTENT
+[[ -f "$registered_marker" && -f "$appconfig_target" \
+    && "$(sha256sum "$appconfig_target" | awk '{print $1}')" == "$before_appconfig" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_manifest" \
+    && "$(orm_install_manifest_version "$manifest")" == "$installed_version" \
+    && -z "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" \
+    && "$(tree_snapshot "$target_root")" == "$original_appconfig_install_tree" ]] || {
+    printf 'post-register process recovery did not restore the exact original package and AppConfig.\n' >&2
+    printf 'registration-marker=%s appconfig-digest=%s expected-appconfig-digest=%s manifest-digest=%s expected-manifest-digest=%s version=%s transaction=%s\n' \
+        "$([[ -f "$registered_marker" ]] && printf present || printf missing)" \
+        "$(sha256sum "$appconfig_target" | awk '{print $1}')" "$before_appconfig" \
+        "$(sha256sum "$manifest" | awk '{print $1}')" "$before_manifest" \
+        "$(orm_install_manifest_version "$manifest")" \
+        "$(find "$target_root/var/cpanel/orm/updates" -mindepth 1 -maxdepth 1 -name 'transaction.*' -print -quit)" >&2
+    diff -u <(printf '%s\n' "$original_appconfig_install_tree") <(tree_snapshot "$target_root") || true
+    cat "$test_root/appconfig-registered-recovery-confirm.out" >&2
     exit 1
 }
 
