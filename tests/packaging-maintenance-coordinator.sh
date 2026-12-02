@@ -63,6 +63,8 @@ cat >"$package/packaging/apply-release.sh" <<'SH'
 set -Eeuo pipefail
 root="$7"
 manifest="$root/usr/local/cpanel/3rdparty/orm/install-manifest"
+"$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
 if [[ -e "$ORM_MAINTENANCE_TEST_ROOT/apply.fail" ]]; then
     : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
     chmod 0600 "$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"

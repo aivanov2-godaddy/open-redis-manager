@@ -247,6 +247,31 @@ sub proc_start_ticks {
     return $fields[19];
 }
 
+sub proc_parent_pid {
+    my ($pid) = @_;
+    return if !defined($pid) || $pid !~ /\A[1-9][0-9]{0,9}\z/;
+    open my $stat, '<', "/proc/$pid/stat" or return;
+    my $line = <$stat>;
+    close($stat);
+    return if !defined($line) || $line !~ /\A[0-9]+ \(.*\) (.*)\z/s;
+    my @fields = split /\s+/, $1;
+    return if @fields < 2 || $fields[1] !~ /\A[0-9]{1,10}\z/;
+    return $fields[1];
+}
+
+sub has_process_ancestor {
+    my ($ancestor_pid, $process_pid) = @_;
+    return 0 if !defined($ancestor_pid) || $ancestor_pid !~ /\A[1-9][0-9]{0,9}\z/
+        || !defined($process_pid) || $process_pid !~ /\A[1-9][0-9]{0,9}\z/;
+    for (1 .. 8) {
+        my $parent_pid = proc_parent_pid($process_pid);
+        return 0 if !defined($parent_pid) || $parent_pid eq '0' || $parent_pid eq $process_pid;
+        return 1 if $parent_pid eq $ancestor_pid;
+        $process_pid = $parent_pid;
+    }
+    return 0;
+}
+
 sub protected_lock_identity {
     my ($path) = @_;
     my @st = lstat($path);
@@ -305,20 +330,20 @@ sub validate_apply_window {
         || !defined($coordinator_start) || $coordinator_start !~ /\A[1-9][0-9]{0,20}\z/
         || !defined(proc_start_ticks($coordinator_pid))
         || proc_start_ticks($coordinator_pid) ne $coordinator_start
+        || !has_process_ancestor($coordinator_pid, $$)
         || ($ENV{ORM_MAINTENANCE_COORDINATOR_PID} // '') ne $coordinator_pid
         || ($ENV{ORM_MAINTENANCE_COORDINATOR_START_TICKS} // '') ne $coordinator_start;
 
     my $lifecycle_path = $ENV{ORM_LIFECYCLE_LOCK} // '/run/lock/orm-lifecycle.lock';
-    my $inherited_lifecycle_fd = $ENV{ORM_LIFECYCLE_LOCK_FD} // '';
-    my $inherited_admission_fd = $ENV{ORM_MAINTENANCE_ADMISSION_FD} // '';
+    my $worker_lifecycle_fd = $ENV{ORM_LIFECYCLE_LOCK_FD} // '';
+    my $worker_admission_fd = $ENV{ORM_MAINTENANCE_ADMISSION_FD} // '';
     return 0 if ($ENV{ORM_LIFECYCLE_LOCK_HELD} // '') ne '1'
-        || $lifecycle_fd ne $inherited_lifecycle_fd || $admission_fd ne $inherited_admission_fd
+        || $lifecycle_fd ne $worker_lifecycle_fd || $admission_fd ne $worker_admission_fd
         || !descriptor_matches($lifecycle_path, $coordinator_pid, $lifecycle_fd)
-        || !descriptor_matches("$state_root/maintenance.lock", $coordinator_pid, $admission_fd)
-        || !descriptor_matches($lifecycle_path, $$, $inherited_lifecycle_fd)
-        || !descriptor_matches("$state_root/maintenance.lock", $$, $inherited_admission_fd);
+        || !descriptor_matches("$state_root/maintenance.lock", $coordinator_pid, $admission_fd);
 
-    # A separate shared-lock probe must conflict with the coordinator's exclusive lock.
+    # Apply runs below timeout; verify the coordinator's descriptors and live lock state.
+    # A separate shared-lock probe must conflict with its exclusive admission lock.
     my ($lock_dev, $lock_ino) = protected_lock_identity("$state_root/maintenance.lock");
     return 0 if !defined($lock_dev);
     sysopen(my $probe, "$state_root/maintenance.lock", O_RDWR | O_NOFOLLOW) or return 0;
