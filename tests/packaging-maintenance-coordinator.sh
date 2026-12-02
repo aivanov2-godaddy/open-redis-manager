@@ -63,6 +63,15 @@ cat >"$package/packaging/apply-release.sh" <<'SH'
 set -Eeuo pipefail
 root="$7"
 manifest="$root/usr/local/cpanel/3rdparty/orm/install-manifest"
+if [[ -z "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
+    [[ "${ORM_LIFECYCLE_LOCK_HELD:-}" == 1 ]] || exit 70
+    [[ "${ORM_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]{1,4}$ ]] || exit 71
+    [[ "${ORM_LIFECYCLE_LOCK:-}" == "$root/run/lock/orm-lifecycle.lock" ]] || exit 72
+    /usr/bin/flock -n "$ORM_LIFECYCLE_LOCK_FD" || exit 73
+    printf '%s|%s|%s\n' "$ORM_LIFECYCLE_LOCK_HELD" "$ORM_LIFECYCLE_LOCK_FD" "$ORM_LIFECYCLE_LOCK" >"$root/nonmaintenance-lock-handoff"
+    chmod 0600 "$root/nonmaintenance-lock-handoff"
+    exit 0
+fi
 "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
     "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
 if [[ -e "$ORM_MAINTENANCE_TEST_ROOT/apply.fail" ]]; then
@@ -214,6 +223,14 @@ case "$1" in
             else
                 printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
             fi
+        elif [[ "$args" == *"orm-release-apply-"* ]]; then
+            if [[ -f "$root/active-apply-unit" ]]; then
+                unit="$(cat -- "$root/active-apply-unit")"
+                printf '%s loaded active running ORM update fixture\n' "$unit"
+            elif [[ -f "$root/inactive-apply-unit" ]]; then
+                unit="$(cat -- "$root/inactive-apply-unit")"
+                printf '%s loaded inactive dead ORM update fixture\n' "$unit"
+            fi
         elif [[ "$args" == *"--type=service "* ]]; then
             printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
         else
@@ -320,6 +337,14 @@ run_coordinator() {
 run_recovery() {
     /usr/bin/perl "$package/bin/orm-maintenance-recovery.pl" "$1" --fixture
 }
+run_verify() {
+    local expected_artifact="$artifact_digest"
+    if [[ "$#" -ge 2 ]]; then
+        expected_artifact="$2"
+    fi
+    /usr/bin/perl "$package/bin/orm-maintenance-recovery.pl" --verify-complete \
+        "$1" 1.0.0 2.0.0 "$expected_artifact" "$preview_digest" --fixture
+}
 read_journal_phase() {
     ORM_MAINTENANCE_STATE_ROOT="$state" /usr/bin/perl "$package/bin/orm-maintenance-journal.pl" show \
         | /usr/bin/perl -MJSON::PP -e 'local $/; my $v=decode_json(<>); print $v->{phase}'
@@ -333,6 +358,56 @@ run_coordinator "$job_one"
 [[ "$(grep -c '^stop orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 [[ "$(grep -c '^start orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 ! grep -Eq '^(stop|start) orm-broker\.service$' "$root/systemctl.calls"
+
+# Status verification must accept only a matching, complete maintenance result.
+flock -u "$lifecycle_fd"
+[[ "$(run_verify "$job_one")" == success ]]
+if run_verify "$job_one" "$(printf '%064d' 0 | tr '0' 'c')" 1>/dev/null 2>&1; then
+    printf 'A mismatched release digest must not verify.\n' >&2
+    exit 1
+fi
+cp -- "$state/maintenance.journal.json" "$root/maintenance.journal.saved"
+/usr/bin/perl -MJSON::PP -e '
+    my $path = shift;
+    open my $in, "<:raw", $path or die $!;
+    my $journal = decode_json(do { local $/; <$in> });
+    close $in or die $!;
+    $journal->{updater_outcome} = "none";
+    open my $out, ">:raw", $path or die $!;
+    print {$out} JSON::PP->new->canonical->utf8->encode($journal), "\n";
+    close $out or die $!;
+' "$state/maintenance.journal.json"
+chmod 0600 "$state/maintenance.journal.json"
+if run_verify "$job_one" 1>/dev/null 2>&1; then
+    printf 'A completed journal without a terminal updater outcome must not verify.\n' >&2
+    exit 1
+fi
+mv -- "$root/maintenance.journal.saved" "$state/maintenance.journal.json"
+chmod 0600 "$state/maintenance.journal.json"
+printf 'orm-release-apply-%s.service\n' "$job_one" >"$root/active-apply-unit"
+if run_verify "$job_one" 1>/dev/null 2>&1; then
+    printf 'An active apply unit must not verify.\n' >&2
+    exit 1
+fi
+rm -- "$root/active-apply-unit"
+printf 'orm-release-apply-%s.service\n' "$job_one" >"$root/inactive-apply-unit"
+[[ "$(run_verify "$job_one")" == success ]]
+rm -- "$root/inactive-apply-unit"
+: >"$state/transaction.fixture"
+chmod 0600 "$state/transaction.fixture"
+if run_verify "$job_one" 1>/dev/null 2>&1; then
+    printf 'A retained transaction workspace must not verify.\n' >&2
+    exit 1
+fi
+rm -- "$state/transaction.fixture"
+: >"$state/maintenance.json"
+chmod 0600 "$state/maintenance.json"
+if run_verify "$job_one" 1>/dev/null 2>&1; then
+    printf 'A retained maintenance marker must not verify.\n' >&2
+    exit 1
+fi
+rm -- "$state/maintenance.json"
+flock -x "$lifecycle_fd"
 
 # Exercise active-broker maintenance and the broker_starting admission fence.
 /usr/bin/perl "$root/start-broker-fixture.pl" "$root"
@@ -381,5 +456,42 @@ run_recovery "$job_two"
 [[ "$(grep -c '^stop orm-broker.service$' "$root/systemctl.calls")" == 2 ]]
 [[ "$(grep -c '^start orm-broker.service$' "$root/systemctl.calls")" == 2 ]]
 [[ "$(grep -c '^broker_starting ' "$root/start-fence.calls")" == 2 ]]
+flock -u "$lifecycle_fd"
+[[ "$(run_verify "$job_two")" == rolled_back ]]
+
+# A display-only release may skip the maintenance journal, but its apply child
+# still runs under the coordinator's lifecycle lock. Preserve only that
+# validated lock handoff across the sanitized subprocess boundary.
+job_nonmaintenance="44444444444444444444444444444444"
+preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
+    my $plan = {
+        installedVersion => "1.0.0",
+        candidateVersion => "2.0.0",
+        release => { artifactSha256 => $ARGV[0] },
+        summary => { map { $_ => 0 } qw(add adopt normalize replace unchanged move conflict retire) },
+        fileActions => [{ key => "whm_cgi", action => "unchanged",
+            target => "/usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php" }],
+    };
+    $plan->{summary}->{unchanged} = 1;
+    my $preview = {
+        schema => "orm-update-preview-v2", verified => JSON::PP::true,
+        signatureVerified => JSON::PP::true, mutationsApplied => JSON::PP::false,
+        targetComparison => "test-fixture", attestationStatus => "verified",
+        %{$plan},
+    };
+    my $json = JSON::PP->new->canonical->utf8;
+    open my $out, ">:raw", "$ENV{ORM_MAINTENANCE_TEST_ROOT}/preview.json" or die $!;
+    print {$out} $json->encode($preview);
+    close $out or die $!;
+    print sha256_hex($json->encode($plan));
+' "$artifact_digest")"
+chmod 0600 "$root/preview.json"
+write_job "$job_nonmaintenance"
+flock -x "$lifecycle_fd"
+run_coordinator "$job_nonmaintenance"
+[[ -f "$root/nonmaintenance-lock-handoff" ]]
+[[ "$(cat -- "$root/nonmaintenance-lock-handoff")" == "1|$lifecycle_fd|$ORM_LIFECYCLE_LOCK" ]]
+[[ ! -e "$state/maintenance.json" ]]
+[[ "$(read_journal_phase)" == complete ]]
 flock -u "$lifecycle_fd"
 printf 'ORM maintenance coordinator, active-broker fence, and recovery fixtures passed.\n'

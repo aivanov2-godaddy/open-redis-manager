@@ -163,6 +163,10 @@ $assert(is_string($whmPage)
     && str_contains($whmPage, '($updateMaintenancePreflight[\'ready\'] ?? false) === true'),
     'the WHM queue control is conditional on a passing maintenance preflight');
 $assert(is_string($whmPage)
+    && str_contains($whmPage, '($updateJobStatus[\'reconciled\'] ?? false) === true')
+    && str_contains($whmPage, 'htmlspecialchars((string) ($updateJobStatus[\'message\'] ??'),
+    'the WHM page explains verified recovery and escapes unresolved status messages');
+$assert(is_string($whmPage)
     && preg_match('/systemctl[^\n]*(?:stop|restart)[^\n]*orm-broker/i', $whmPage) !== 1,
     'the WHM page never stops or restarts the broker');
 
@@ -375,6 +379,120 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
             "ambiguous $case launch prevents an immediate replacement");
         @unlink($ambiguousPath);
     }
+
+    $writeRecoveryFixture = static function (): array {
+        $recoveryId = bin2hex(random_bytes(16));
+        $path = '/var/cpanel/orm/updates/jobs/' . $recoveryId . '.json';
+        $fixture = [
+            'schema' => 'orm-update-job-v2',
+            'id' => $recoveryId,
+            'state' => 'recovery_required',
+            'createdAt' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            'startedAt' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            'installedVersion' => '1.0.0',
+            'candidateVersion' => '2.0.0',
+            'artifactSha256' => str_repeat('a', 64),
+            'previewPlanSha256' => str_repeat('b', 64),
+        ];
+        if (file_put_contents($path, json_encode($fixture, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") === false
+            || !chmod($path, 0600)) {
+            throw new RuntimeException('Could not write an isolated recovery-required queue fixture.');
+        }
+        return [$recoveryId, $path];
+    };
+
+    [$successRecoveryId, $successRecoveryPath] = $writeRecoveryFixture();
+    $verifierArgv = null;
+    $verificationSawUnlockedQueue = false;
+    $submitDuringVerification = null;
+    $nestedSubmitLaunched = false;
+    $successAudits = [];
+    $verifiedSuccess = ReleaseApplyJob::status('root', $session, ['job_id' => $successRecoveryId],
+        static function (array $argv, array $environment) use (
+            &$verifierArgv,
+            &$verificationSawUnlockedQueue,
+            &$submitDuringVerification,
+            &$nestedSubmitLaunched,
+            $session,
+            $request,
+            $preview
+        ): array {
+            $verifierArgv = $argv;
+            $queue = @fopen('/var/cpanel/orm/updates/jobs/queue.lock', 'c+b');
+            if (is_resource($queue)) {
+                $verificationSawUnlockedQueue = flock($queue, LOCK_EX | LOCK_NB);
+                if ($verificationSawUnlockedQueue) {
+                    flock($queue, LOCK_UN);
+                }
+                fclose($queue);
+            }
+            if ($verificationSawUnlockedQueue) {
+                $submitDuringVerification = ReleaseApplyJob::submit('root', $session, $request, $preview,
+                    static function (array $submitArgv, array $submitEnvironment) use (&$nestedSubmitLaunched): array {
+                        $nestedSubmitLaunched = true;
+                        return ['exit_code' => 0, 'stdout' => ''];
+                    });
+            }
+            return ['exit_code' => 0, 'stdout' => "success\n"];
+        },
+        static function (string $state) use (&$successAudits): bool {
+            $successAudits[] = $state;
+            return true;
+        });
+    $successRecord = json_decode((string) file_get_contents($successRecoveryPath), true);
+    $assert(($verifiedSuccess['state'] ?? null) === 'succeeded' && ($verifiedSuccess['reconciled'] ?? false) === true
+        && ($successRecord['state'] ?? null) === 'succeeded' && $verificationSawUnlockedQueue
+        && ($submitDuringVerification['ok'] ?? true) === false
+        && ($submitDuringVerification['jobId'] ?? null) === $successRecoveryId && !$nestedSubmitLaunched
+        && str_contains((string) ($verifiedSuccess['message'] ?? ''), 'candidate release')
+        && is_array($verifierArgv) && array_slice($verifierArgv, -6) === [
+            '--verify-complete', $successRecoveryId, '1.0.0', '2.0.0', str_repeat('a', 64), str_repeat('b', 64),
+        ] && $successAudits === ['succeeded'],
+        'verified success reconciles atomically after releasing the queue lock and records one sanitized audit event');
+    $repeatVerifierCalled = false;
+    $repeatSuccess = ReleaseApplyJob::status('root', $session, ['job_id' => $successRecoveryId],
+        static function (array $argv, array $environment) use (&$repeatVerifierCalled): array {
+            $repeatVerifierCalled = true;
+            return ['exit_code' => 1, 'stdout' => ''];
+        });
+    $assert(($repeatSuccess['state'] ?? null) === 'succeeded' && !$repeatVerifierCalled && $successAudits === ['succeeded'],
+        'terminal reconciliation is stable and repeated status reads do not verify or duplicate audit records');
+    @unlink($successRecoveryPath);
+
+    [$rollbackRecoveryId, $rollbackRecoveryPath] = $writeRecoveryFixture();
+    $rollbackAudits = [];
+    $verifiedRollback = ReleaseApplyJob::status('root', $session, ['job_id' => $rollbackRecoveryId],
+        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => "rolled_back\n"],
+        static function (string $state) use (&$rollbackAudits): bool {
+            $rollbackAudits[] = $state;
+            return true;
+        });
+    $rollbackRecord = json_decode((string) file_get_contents($rollbackRecoveryPath), true);
+    $assert(($verifiedRollback['state'] ?? null) === 'failed' && ($verifiedRollback['reconciled'] ?? false) === true
+        && ($rollbackRecord['state'] ?? null) === 'failed'
+        && str_contains((string) ($verifiedRollback['message'] ?? ''), 'after rollback')
+        && $rollbackAudits === ['failed'],
+        'verified rollback reconciles the job to failed while retaining its history');
+    @unlink($rollbackRecoveryPath);
+
+    [$ambiguousRecoveryId, $ambiguousRecoveryPath] = $writeRecoveryFixture();
+    $ambiguousRecoveryAudits = [];
+    $ambiguousRecovery = ReleaseApplyJob::status('root', $session, ['job_id' => $ambiguousRecoveryId],
+        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => "success"],
+        static function (string $state) use (&$ambiguousRecoveryAudits): bool {
+            $ambiguousRecoveryAudits[] = $state;
+            return true;
+        });
+    $blockedRecoverySubmit = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => '']);
+    $ambiguousRecoveryRecord = json_decode((string) file_get_contents($ambiguousRecoveryPath), true);
+    $assert(($ambiguousRecovery['state'] ?? null) === 'recovery_required'
+        && ($ambiguousRecoveryRecord['state'] ?? null) === 'recovery_required'
+        && ($blockedRecoverySubmit['ok'] ?? true) === false
+        && ($blockedRecoverySubmit['jobId'] ?? null) === $ambiguousRecoveryId
+        && $ambiguousRecoveryAudits === [],
+        'malformed verification output preserves recovery-required history and blocks a replacement update');
+    @unlink($ambiguousRecoveryPath);
 }
 
 fwrite(STDOUT, "Release apply job contract checks passed: {$assertions}\n");

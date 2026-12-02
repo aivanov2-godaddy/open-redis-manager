@@ -183,9 +183,22 @@ sub sanitized_env {
 
 sub capture {
     my ($seconds, @command) = @_;
+    my $child_environment = ref($command[0]) eq 'HASH' ? shift @command : undef;
     my $output = '';
     local %ENV = %ENV;
     sanitized_env();
+    if (defined $child_environment) {
+        my %allowed = map { $_ => 1 } qw(
+            ORM_LIFECYCLE_LOCK_HELD ORM_LIFECYCLE_LOCK_FD ORM_LIFECYCLE_LOCK
+        );
+        my @keys = keys %{$child_environment};
+        return (undef, 127) if @keys != 3 || grep { !$allowed{$_} } @keys;
+        return (undef, 127)
+            if ($child_environment->{ORM_LIFECYCLE_LOCK_HELD} // '') ne '1'
+            || ($child_environment->{ORM_LIFECYCLE_LOCK_FD} // '') !~ /\A[0-9]{1,4}\z/
+            || ($child_environment->{ORM_LIFECYCLE_LOCK} // '') ne $lifecycle_lock;
+        @ENV{@keys} = @{$child_environment}{@keys};
+    }
     open my $pipe, '-|', '/usr/bin/timeout', '--signal=TERM', '--kill-after=5s', "${seconds}s", @command or return (undef, 127);
     binmode($pipe);
     while (1) {
@@ -750,7 +763,12 @@ $job = read_job();
 $preview = run_preview($job);
 
 if (!requires_maintenance($preview)) {
-    my ($out, $status) = capture(900, '/usr/bin/bash', $apply_script,
+    my $lifecycle_environment = {
+        ORM_LIFECYCLE_LOCK_HELD => $ENV{ORM_LIFECYCLE_LOCK_HELD} // '',
+        ORM_LIFECYCLE_LOCK_FD => $ENV{ORM_LIFECYCLE_LOCK_FD} // '',
+        ORM_LIFECYCLE_LOCK => $lifecycle_lock,
+    };
+    my ($out, $status) = capture(900, $lifecycle_environment, '/usr/bin/bash', $apply_script,
         "$staged_root/release.metadata", "$staged_root/release.sig", "$staged_root/release.tar.gz",
         $keys_root, $job->{installedVersion}, $manifest_path, ($fixture ? $root : ''), $job->{candidateVersion},
         $job->{artifactSha256}, $job->{previewPlanSha256});

@@ -540,7 +540,7 @@ final class WhmAuditLog
                 '/\Aprovider_events actor_uid=0 account=global action=(?<action>provider\.events\.configure) result=(?<result>success|failure) state=(?<state>(?:enabled|disabled)(?:,key_rotated)?|rejected)\z/',
                 '/\Asecurity_report actor_uid=0 account=global action=(?<action>security\.report) result=(?<result>success) state=(?<state>generated)\z/',
                 '/\Asecurity_report_policy actor_uid=0 account=global action=(?<action>security\.thresholds\.update) result=(?<result>success|failure) state=(?<state>updated|rejected)\z/',
-                '/\Aupdate_operation actor_uid=0 account=global action=(?<action>update\.(?:preview|apply|status\.reconcile)) result=(?<result>success|failure) state=(?<state>verified|queued|rejected|interrupted|recovery_required)\z/',
+                '/\Aupdate_operation actor_uid=0 account=global action=(?<action>update\.(?:preview|apply|status\.reconcile)) result=(?<result>success|failure) state=(?<state>verified|queued|rejected|interrupted|recovery_required|succeeded|failed)\z/',
             ];
         }
         foreach ($patterns as $pattern) {
@@ -563,7 +563,7 @@ final class WhmAuditLog
                 || ($event['action'] === 'update.preview' && !in_array([$event['result'], $event['state']], [['success', 'verified'], ['failure', 'rejected']], true))
                 || ($event['action'] === 'update.apply' && !in_array([$event['result'], $event['state']], [['success', 'queued'], ['failure', 'rejected']], true))
                 || ($event['action'] === 'update.status.reconcile' && ($event['result'] !== 'success'
-                    || !in_array($event['state'], ['interrupted', 'recovery_required'], true)))) {
+                    || !in_array($event['state'], ['interrupted', 'recovery_required', 'succeeded', 'failed'], true)))) {
                 return null;
             }
             return $event;
