@@ -6,6 +6,8 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-release-apply-test.XXXXXXXX")"
 chmod 0700 "$test_root"
+ORM_LIFECYCLE_LOCK="$test_root/run/lock/orm-lifecycle.lock"
+export ORM_LIFECYCLE_LOCK
 helper_root="$(mktemp -d "${HOME:-/root}/.orm-release-apply-helpers.XXXXXXXX")"
 chmod 0700 "$helper_root"
 checkpoint='test initialization'
@@ -411,7 +413,7 @@ exec "$TEST_REAL_TAR" "$@"
 SH
 chmod 0755 "$signal_bin/tar"
 early_marker="$test_root/early-staging-failure"
-if env -i PATH="$signal_bin:$PATH" TEST_REAL_TAR="$real_tar" TEST_EARLY_MARKER="$early_marker" \
+if env -i PATH="$signal_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REAL_TAR="$real_tar" TEST_EARLY_MARKER="$early_marker" \
     TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND=none TEST_SIGNAL_MARKER="$test_root/early-signal" \
     temporary="$sentinel_one" temporary_manifest="$sentinel_two" bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
@@ -437,7 +439,7 @@ for signal_kind in before_file file manifest; do
     fi
     before_signal="$(tree_snapshot "$target_root")"
     signal_marker="$test_root/signal-$signal_kind"
-    if env -i PATH="$signal_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$signal_kind" \
+    if env -i PATH="$signal_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$signal_kind" \
         TEST_SIGNAL_MARKER="$signal_marker" temporary="$sentinel_one" temporary_manifest="$sentinel_two" bash "$repo_root/packaging/apply-release.sh" \
         "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
         >"$test_root/signal-$signal_kind.out" 2>&1; then
@@ -471,7 +473,7 @@ done
 for conflict_kind in conflict_file conflict_manifest; do
     prepare_installation "$target_root" "$manifest"
     conflict_marker="$test_root/$conflict_kind"
-    if env -i PATH="$signal_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$conflict_kind" \
+    if env -i PATH="$signal_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REAL_MV="$real_mv" TEST_SIGNAL_KIND="$conflict_kind" \
         TEST_SIGNAL_MARKER="$conflict_marker" bash "$repo_root/packaging/apply-release.sh" \
         "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
         >"$test_root/$conflict_kind.out" 2>&1; then
@@ -522,7 +524,7 @@ adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }'
 adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
 checkpoint='waiting for interrupted updater'
-env -i PATH="$crash_bin:$PATH" TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" \
+env -i PATH="$crash_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" \
     TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &

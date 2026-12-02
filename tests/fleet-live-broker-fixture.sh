@@ -18,8 +18,10 @@ if [[ "${1:-}" != --inner ]]; then
     test_root="$(mktemp -d /tmp/orm-fleet-fixture.XXXXXXXX)"
     trap 'rm -rf -- "$test_root"' EXIT
     chmod 0700 "$test_root"
-    mkdir "$test_root/accounts" "$test_root/instances" "$test_root/data" "$test_root/runtime"
+    mkdir "$test_root/accounts" "$test_root/instances" "$test_root/data" "$test_root/runtime" "$test_root/maintenance"
     chmod 0755 "$test_root/runtime"
+    chmod 0700 "$test_root/maintenance"
+    install -o root -g root -m 0600 /dev/null "$test_root/maintenance/maintenance.lock"
     printf 'root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/:/usr/sbin/nologin\n' >"$test_root/passwd"
     printf 'root:x:0:\nnobody:x:65534:\n' >"$test_root/group"
     for i in {1..5}; do
@@ -47,7 +49,7 @@ require_directory() {
 }
 require_file() {
     local path="$1"
-    [[ -f "$path" && ! -L "$path" && "$(stat -c '%F|%u|%g|%a|%h' -- "$path")" == 'regular file|0|0|600|1' ]] \
+    [[ -f "$path" && ! -L "$path" && "$(stat -c '%u|%g|%a|%h' -- "$path")" == 'regular file|0|0|600|1' ]] \
         || { printf 'Fixture file metadata is unsafe.\n' >&2; exit 2; }
 }
 require_count() {
@@ -58,11 +60,14 @@ require_count() {
 }
 shopt -s dotglob nullglob
 require_directory "$test_root" 700
-require_count "$test_root" 6
+require_count "$test_root" 7
 require_file "$test_root/passwd"
 require_file "$test_root/group"
 for path in accounts instances data; do require_directory "$test_root/$path" 700; done
 require_directory "$test_root/runtime" 755
+require_directory "$test_root/maintenance" 700
+require_count "$test_root/maintenance" 1
+require_file "$test_root/maintenance/maintenance.lock"
 require_count "$test_root/accounts" 5
 require_count "$test_root/instances" 6
 require_count "$test_root/data" 0
@@ -103,9 +108,18 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ "${ORM_FIXTURE_MIXED:-0}" == 1 ]]; then
-    PERL5LIB="$repo_root/src" perl "$repo_root/tests/fleet-live-mixed-broker.pl" >&"$broker_log" 2>&1 &
+    ORM_FIXTURE_MAINTENANCE_LOCK="$test_root/maintenance/maintenance.lock" \
+        ORM_FIXTURE_MAINTENANCE_MARKER="$test_root/maintenance/maintenance.json" \
+        PERL5LIB="$repo_root/src" perl "$repo_root/tests/fleet-live-mixed-broker.pl" >&"$broker_log" 2>&1 &
 else
-    PERL5LIB="$repo_root/src" perl -MOrm::Broker::Server -e 'Orm::Broker::Server->run()' >&"$broker_log" 2>&1 &
+    ORM_FIXTURE_MAINTENANCE_LOCK="$test_root/maintenance/maintenance.lock" \
+        ORM_FIXTURE_MAINTENANCE_MARKER="$test_root/maintenance/maintenance.json" \
+        PERL5LIB="$repo_root/src" perl -MOrm::Broker::Server -e '
+            Orm::Broker::Server->run(
+                maintenance_lock_path => $ENV{ORM_FIXTURE_MAINTENANCE_LOCK},
+                maintenance_marker_path => $ENV{ORM_FIXTURE_MAINTENANCE_MARKER},
+            )
+        ' >&"$broker_log" 2>&1 &
 fi
 broker_pid=$!
 exec {broker_log}>&-
@@ -115,6 +129,23 @@ for _ in {1..100}; do
     sleep 0.1
 done
 [[ -S /run/orm/broker.sock ]] || { printf 'The isolated broker did not open its socket.\n' >&2; exit 1; }
+printf '{"schema":"orm-maintenance-v1","phase":"draining"}\n' \
+    >"$test_root/maintenance/maintenance.json"
+chmod 0600 "$test_root/maintenance/maintenance.json"
+timeout 10s /usr/local/cpanel/3rdparty/bin/php -r '
+$socket = stream_socket_client("unix:///run/orm/broker.sock", $errno, $error, 3);
+if (!$socket) { fwrite(STDERR, "Maintenance-gate fixture could not connect to the isolated broker.\n"); exit(1); }
+stream_set_timeout($socket, 3);
+fwrite($socket, "{\"operation\":\"identity\",\"version\":1}\n");
+stream_socket_shutdown($socket, STREAM_SHUT_WR);
+$response = stream_get_contents($socket);
+fclose($socket);
+if (!is_string($response) || $response !== "") {
+    fwrite(STDERR, "The isolated broker served a request while the durable maintenance marker existed.\n"); exit(1);
+}
+echo "Durable maintenance marker denied broker admission.\n";
+' || { printf 'The isolated broker did not enforce the durable maintenance marker.\n' >&2; exit 1; }
+rm -f -- "$test_root/maintenance/maintenance.json"
 if [[ "${ORM_FIXTURE_MIXED:-0}" == 1 ]]; then
     timeout 90s /usr/local/cpanel/3rdparty/bin/php "$repo_root/tests/fleet-live-mixed-report.php"
 else

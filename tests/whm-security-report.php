@@ -565,12 +565,100 @@ if (function_exists('posix_geteuid')) {
         exit(1);
     }
     $ratePath = $directory . '/report-rate';
+    $maintenanceLockPath = $directory . '/maintenance.lock';
+    $assert(touch($maintenanceLockPath) && chmod($maintenanceLockPath, 0600),
+        'prepare the persistent private maintenance-admission lock');
+    $requestAdmission = WhmSecurityReport::acquireMaintenanceAdmission($directory);
+    $requestAdmissionAcquired = is_resource($requestAdmission);
+    if (function_exists('posix_mkfifo')) {
+        $savedMaintenanceLockPath = $directory . '/maintenance.lock.saved';
+        $assert(rename($maintenanceLockPath, $savedMaintenanceLockPath), 'isolate the regular maintenance lock fixture');
+        $assert(posix_mkfifo($maintenanceLockPath, 0600), 'create a FIFO maintenance-lock fixture');
+        $fifoAdmission = WhmSecurityReport::acquireMaintenanceAdmission($directory);
+        $assert(!is_resource($fifoAdmission), 'reject a FIFO maintenance lock before a blocking open');
+        $assert(unlink($maintenanceLockPath) && rename($savedMaintenanceLockPath, $maintenanceLockPath),
+            'restore the regular maintenance lock fixture after the FIFO check');
+    }
+    $maintenanceHandle = fopen($maintenanceLockPath, 'r');
+    $writerEnteredDuringRequest = is_resource($maintenanceHandle)
+        && flock($maintenanceHandle, LOCK_EX | LOCK_NB);
+    if ($writerEnteredDuringRequest) {
+        flock($maintenanceHandle, LOCK_UN);
+    }
+    WhmSecurityReport::releaseMaintenanceAdmission($requestAdmission);
+    $writerEnteredAfterRequest = is_resource($maintenanceHandle)
+        && flock($maintenanceHandle, LOCK_EX | LOCK_NB);
+    if ($writerEnteredAfterRequest) {
+        flock($maintenanceHandle, LOCK_UN);
+    }
+    if (is_resource($maintenanceHandle)) {
+        fclose($maintenanceHandle);
+    }
+    $assert($requestAdmissionAcquired && !$writerEnteredDuringRequest && $writerEnteredAfterRequest,
+        'hold the shared admission lock for a complete WHM request and release it at request shutdown');
+
+    $reportSource = dirname(__DIR__) . '/src/Orm/Security/WhmSecurityReport.php';
+    $shutdownCode = 'require ' . var_export($reportSource, true) . ';'
+        . 'if (!\\Orm\\Security\\WhmSecurityReport::registerMaintenanceAdmissionShutdown('
+        . var_export($directory, true) . ')) { exit(2); } echo "shutdown-lock-held\\n";';
+    $shutdownProcess = proc_open([PHP_BINARY, '-r', $shutdownCode], [
+        0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
+    ], $shutdownPipes);
+    $shutdownOutput = '';
+    $shutdownExit = 127;
+    if (is_resource($shutdownProcess)) {
+        fclose($shutdownPipes[0]);
+        $shutdownOutput = stream_get_contents($shutdownPipes[1]);
+        fclose($shutdownPipes[1]);
+        fclose($shutdownPipes[2]);
+        $shutdownExit = proc_close($shutdownProcess);
+    }
+    $maintenanceHandle = fopen($maintenanceLockPath, 'r');
+    $shutdownReleasedLock = is_resource($maintenanceHandle)
+        && flock($maintenanceHandle, LOCK_EX | LOCK_NB);
+    if ($shutdownReleasedLock) {
+        flock($maintenanceHandle, LOCK_UN);
+    }
+    if (is_resource($maintenanceHandle)) {
+        fclose($maintenanceHandle);
+    }
+    $assert($shutdownExit === 0 && trim($shutdownOutput) === 'shutdown-lock-held' && $shutdownReleasedLock,
+        'release the request admission lock from PHP process shutdown before another updater acquires it');
+
     $first = WhmSecurityReport::consumeRateLimit($now, $ratePath);
     $second = WhmSecurityReport::consumeRateLimit($now + 10, $ratePath);
     $third = WhmSecurityReport::consumeRateLimit($now + 60, $ratePath);
     $assert($first === ['allowed' => true, 'retry_after' => 0], 'allow the first report in the interval');
     $assert($second === ['allowed' => false, 'retry_after' => 50], 'throttle repeated report requests and return a bounded retry delay');
     $assert($third === ['allowed' => true, 'retry_after' => 0], 'allow the next report at the end of the interval');
+
+    $rateContents = file_get_contents($ratePath);
+    $maintenanceHandle = fopen($maintenanceLockPath, 'r');
+    $exclusiveHeld = is_resource($maintenanceHandle) && flock($maintenanceHandle, LOCK_EX | LOCK_NB);
+    $blockedByLock = WhmSecurityReport::consumeRateLimit($now + 120, $ratePath);
+    if ($exclusiveHeld) {
+        flock($maintenanceHandle, LOCK_UN);
+    }
+    if (is_resource($maintenanceHandle)) {
+        fclose($maintenanceHandle);
+    }
+    $assert($exclusiveHeld && !$blockedByLock['allowed'] && file_get_contents($ratePath) === $rateContents,
+        'deny WHM report work while an exclusive maintenance lock is held without consuming the report interval');
+
+    $markerPath = $directory . '/maintenance.json';
+    $assert(file_put_contents($markerPath, "{}\n") === 3 && chmod($markerPath, 0600),
+        'prepare a maintenance marker fixture');
+    $blockedByMarker = WhmSecurityReport::consumeRateLimit($now + 120, $ratePath);
+    $assert(!$blockedByMarker['allowed'] && file_get_contents($ratePath) === $rateContents,
+        'deny WHM report work while a maintenance marker exists without consuming the report interval');
+    unlink($markerPath);
+
+    $missingLockPath = $directory . '/maintenance.lock.saved';
+    $assert(rename($maintenanceLockPath, $missingLockPath), 'temporarily remove the admission lock fixture');
+    $blockedByMissingLock = WhmSecurityReport::consumeRateLimit($now + 120, $ratePath);
+    $assert(!$blockedByMissingLock['allowed'] && file_get_contents($ratePath) === $rateContents
+        && rename($missingLockPath, $maintenanceLockPath),
+        'fail closed when the persistent maintenance lock is missing');
 
     if (function_exists('pcntl_fork') && function_exists('pcntl_waitpid')) {
         $burstPath = $directory . '/burst-rate';
@@ -635,6 +723,7 @@ if (function_exists('posix_geteuid')) {
         'reject a hard-linked rate-limit path without changing its target');
 
     @unlink($ratePath);
+    @unlink($maintenanceLockPath);
     @unlink($symlinkPath);
     @unlink($hardlinkPath);
     @unlink($canaryPath);

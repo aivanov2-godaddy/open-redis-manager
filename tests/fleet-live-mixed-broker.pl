@@ -28,5 +28,8 @@ my $now = time;
             total_commands_processed_delta => 60, evicted_keys_delta => 1, auth_failures_delta => 1 };
     };
     *Orm::Broker::InstanceManager::_fleet_systemctl_states = sub { return { map { $_ => 'active' } @{$_[1]} }; };
-    Orm::Broker::Server->run();
+    Orm::Broker::Server->run(
+        maintenance_lock_path => $ENV{ORM_FIXTURE_MAINTENANCE_LOCK},
+        maintenance_marker_path => $ENV{ORM_FIXTURE_MAINTENANCE_MARKER},
+    );
 }

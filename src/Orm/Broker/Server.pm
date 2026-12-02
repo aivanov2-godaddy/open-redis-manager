@@ -1,8 +1,10 @@
 package Orm::Broker::Server;
 use strict;
 use warnings;
-use Errno qw(EAGAIN EWOULDBLOCK EINTR);
-use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK :mode);
+use Errno qw(EAGAIN EWOULDBLOCK EINTR ENOENT);
+use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK O_RDONLY O_NOFOLLOW :flock :mode);
+use Cwd qw(realpath);
+use File::Basename qw(dirname);
 use IO::Select;
 use IO::Socket::UNIX;
 use JSON::PP ();
@@ -28,6 +30,8 @@ sub run {
     my ($class, %args) = @_;
     my $socket_path = $args{socket_path} // '/run/orm/broker.sock';
     my $account_root = $args{account_root} // '/var/cpanel/users';
+    my $maintenance_lock_path = $args{maintenance_lock_path} // '/var/cpanel/orm/updates/maintenance.lock';
+    my $maintenance_marker_path = $args{maintenance_marker_path} // '/var/cpanel/orm/updates/maintenance.json';
     die "ORM broker requires Linux\n" if $^O ne 'linux';
     die "ORM broker must run as root\n" if $> != 0;
     die "ORM broker socket path must be absolute\n" if $socket_path !~ m{\A/};
@@ -59,26 +63,35 @@ sub run {
         instance_manager => $instance_manager,
         provider_policy => $provider_policy,
     );
-    my $old_umask = umask(0111);
-    my $server = IO::Socket::UNIX->new(
-        Type => SOCK_STREAM,
-        Local => $socket_path,
-        Listen => $MAX_CLIENTS,
+    # Hold shared admission from before bind through listener validation. This
+    # fences systemd restarts across the socket creation window.
+    my $server = _with_maintenance_admission(
+        $maintenance_lock_path, $maintenance_marker_path, 0, 0,
+        sub {
+            my $old_umask = umask(0111);
+            my $listener = IO::Socket::UNIX->new(
+                Type => SOCK_STREAM,
+                Local => $socket_path,
+                Listen => $MAX_CLIENTS,
+            );
+            umask($old_umask);
+            die "ORM broker could not create its socket\n" if !$listener;
+            chmod(0666, $socket_path) or die "ORM broker could not set socket permissions\n";
+            chown(0, 0, $socket_path) or die "ORM broker could not set socket ownership\n";
+
+            my @socket_stat = lstat($socket_path);
+            die "ORM broker socket failed ownership validation\n"
+                if !@socket_stat || !S_ISSOCK($socket_stat[2])
+                || $socket_stat[4] != 0 || ($socket_stat[2] & 0777) != 0666;
+
+            my $listener_flags = fcntl($listener, F_GETFL, 0);
+            die "ORM broker could not configure its listener\n" if !defined($listener_flags)
+                || !fcntl($listener, F_SETFL, $listener_flags | O_NONBLOCK);
+            return $listener;
+        }
     );
-    umask($old_umask);
-    die "ORM broker could not create its socket\n" if !$server;
-    chmod(0666, $socket_path) or die "ORM broker could not set socket permissions\n";
-    chown(0, 0, $socket_path) or die "ORM broker could not set socket ownership\n";
-
-    my @socket_stat = lstat($socket_path);
-    die "ORM broker socket failed ownership validation\n"
-        if !@socket_stat || !S_ISSOCK($socket_stat[2])
-        || $socket_stat[4] != 0 || ($socket_stat[2] & 0777) != 0666;
-    my ($socket_device, $socket_inode) = @socket_stat[0, 1];
-
-    my $listener_flags = fcntl($server, F_GETFL, 0);
-    die "ORM broker could not configure its listener\n" if !defined($listener_flags)
-        || !fcntl($server, F_SETFL, $listener_flags | O_NONBLOCK);
+    die "ORM broker startup is blocked by maintenance or unsafe admission state\n"
+        if !defined($server);
 
     my $selector = IO::Select->new($server);
     my %clients;
@@ -141,6 +154,13 @@ sub run {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'invalid_request', success => JSON::PP::false, version => 1,
                     });
+                    next;
+                }
+                my $admission_lock = _acquire_maintenance_admission(
+                    $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                );
+                if (!defined($admission_lock)) {
+                    _close_client($selector, \%clients, $fd);
                     next;
                 }
                 my $peer_uid = $clients{$fd}->{uid};
@@ -206,6 +226,7 @@ sub run {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'rate_limited', success => JSON::PP::false, version => 1,
                     });
+                    close($admission_lock);
                     next;
                 }
                 if ($request->{operation} =~ /\Afleet\.backup\.batch\./) {
@@ -221,6 +242,7 @@ sub run {
                     $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
                     $event_config, $event_queue, $event_emitter
                 );
+                close($admission_lock);
                 _write_and_close_encoded($selector, \%clients, $fd, $response);
                 next;
             }
@@ -250,6 +272,70 @@ sub run {
             $last_rate_prune = $now;
         }
     }
+}
+
+sub _acquire_maintenance_admission {
+    my ($lock_path, $marker_path, $expected_uid, $expected_gid) = @_;
+    $expected_uid = 0 if !defined($expected_uid);
+    $expected_gid = 0 if !defined($expected_gid);
+    return undef if !defined($lock_path) || !defined($marker_path)
+        || $lock_path !~ m{\A/} || $marker_path !~ m{\A/}
+        || $lock_path =~ m{//|(?:\A|/)\.\.?(/|\z)}
+        || $marker_path =~ m{//|(?:\A|/)\.\.?(/|\z)}
+        || dirname($lock_path) ne dirname($marker_path);
+
+    my $directory = dirname($lock_path);
+    my @directory_stat = lstat($directory);
+    my $directory_real = realpath($directory);
+    return undef if !@directory_stat || !S_ISDIR($directory_stat[2])
+        || $directory_stat[4] != $expected_uid || $directory_stat[5] != $expected_gid
+        || ($directory_stat[2] & 07777) != 0700
+        || !defined($directory_real) || $directory_real ne $directory;
+
+    sysopen(my $lock, $lock_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+    my @opened = stat($lock);
+    my @path = lstat($lock_path);
+    if (!@opened || !@path || !S_ISREG($opened[2]) || !S_ISREG($path[2])
+        || $opened[0] != $path[0] || $opened[1] != $path[1]
+        || $opened[4] != $expected_uid || $opened[5] != $expected_gid
+        || $path[4] != $expected_uid || $path[5] != $expected_gid
+        || $opened[3] != 1 || $path[3] != 1
+        || ($opened[2] & 07777) != 0600 || ($path[2] & 07777) != 0600
+        || !flock($lock, LOCK_SH | LOCK_NB)) {
+        close($lock);
+        return undef;
+    }
+
+    my @marker = lstat($marker_path);
+    if (@marker || !$!{ENOENT}) {
+        close($lock);
+        return undef;
+    }
+    return $lock;
+}
+
+sub _with_maintenance_admission {
+    my ($lock_path, $marker_path, $expected_uid, $expected_gid, $action) = @_;
+    return undef if ref($action) ne 'CODE';
+    my $lock = _acquire_maintenance_admission(
+        $lock_path, $marker_path, $expected_uid, $expected_gid
+    );
+    return undef if !defined($lock);
+
+    my ($result, $succeeded);
+    my $error;
+    {
+        local $@;
+        $succeeded = eval {
+            $result = $action->();
+            1;
+        };
+        $error = $@;
+    }
+    my $closed = close($lock);
+    die $error if !$succeeded;
+    die "ORM broker could not release its maintenance admission lock\n" if !$closed;
+    return $result;
 }
 
 sub _rate_allowed {

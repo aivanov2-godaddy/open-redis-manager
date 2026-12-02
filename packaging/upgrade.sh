@@ -87,6 +87,7 @@ else
     orm_die 'the expected cPanel ORM directory is missing or unsafe.'
 fi
 
+orm_prepare_maintenance_admission || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
 orm_capture_broker_state || orm_die 'could not determine the broker enabled and active state.'
 if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
     command -v ss >/dev/null 2>&1 || orm_die 'ss is required to drain broker requests without interrupting active operations.'

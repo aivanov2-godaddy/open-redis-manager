@@ -245,6 +245,10 @@ case "${1:-}" in
             exit 45
         fi
         printf 'active\n' >"$active_file"
+        # systemd starts service processes through its manager; the mock must not leak the caller's lifecycle lock.
+        if [[ "${ORM_LIFECYCLE_LOCK_FD:-}" =~ ^[0-9]+$ ]]; then
+            exec {ORM_LIFECYCLE_LOCK_FD}>&-
+        fi
         perl -MIO::Socket::UNIX -MSocket=SOCK_STREAM -e 'sleep 0.25; $s=IO::Socket::UNIX->new(Type=>SOCK_STREAM,Local=>$ARGV[0],Listen=>64) or die $!; chmod 0666,$ARGV[0] or die $!; $SIG{TERM}=sub { close $s; exit }; sleep 3600' "$TEST_SOCKET" >/dev/null 2>&1 </dev/null &
         printf '%s\n' "$!" >"$TEST_ROOT/socket.pid"
         ;;
@@ -310,6 +314,7 @@ MOCK
     ORM_3RDPARTY="$ORM_CPANEL_ROOT/3rdparty/orm"
     ORM_INSTALL_MANIFEST="$ORM_3RDPARTY/install-manifest"
     ORM_APPCONFIG="$test_root/var/cpanel/apps/open_redis_manager.conf"
+    ORM_UPDATE_STATE_ROOT="$test_root/var/cpanel/orm/updates"
     ORM_LIFECYCLE_LOCK="$test_root/run/lock/orm-lifecycle.lock"
     ORM_SYSTEMCTL="$test_root/bin/systemctl"
     ORM_BROKER_BIN="$ORM_3RDPARTY/bin/orm-broker.pl"
@@ -437,7 +442,8 @@ MOCK
         printf 'ORM_INSTALL_PLUGIN=%q\nORM_UNINSTALL_PLUGIN=%q\n' "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN"
         printf 'ORM_REGISTER_APPCONFIG=%q\nORM_UNREGISTER_APPCONFIG=%q\nORM_IS_REGISTERED=%q\n' "$ORM_REGISTER_APPCONFIG" "$ORM_UNREGISTER_APPCONFIG" "$ORM_IS_REGISTERED"
         printf 'ORM_CPanel_LIVE=%q\nORM_WHM_CGI=%q\nORM_WHM_ICONS=%q\n' "$ORM_CPanel_LIVE" "$ORM_WHM_CGI" "$ORM_WHM_ICONS"
-        printf 'ORM_3RDPARTY=%q\nORM_INSTALL_MANIFEST=%q\nORM_APPCONFIG=%q\n' "$ORM_3RDPARTY" "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG"
+        printf 'ORM_3RDPARTY=%q\nORM_INSTALL_MANIFEST=%q\nORM_APPCONFIG=%q\nORM_UPDATE_STATE_ROOT=%q\n' \
+            "$ORM_3RDPARTY" "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" "$ORM_UPDATE_STATE_ROOT"
         printf 'ORM_LIFECYCLE_LOCK=%q\nORM_SYSTEMCTL=%q\nORM_BROKER_BIN=%q\nORM_BROKER_LIB=%q\n' "$ORM_LIFECYCLE_LOCK" "$ORM_SYSTEMCTL" "$ORM_BROKER_BIN" "$ORM_BROKER_LIB"
         printf 'ORM_BROKER_UNIT=%q\nORM_INSTANCE_ROOT=%q\nORM_INSTANCE_DATA=%q\nORM_INSTANCE_UNIT=%q\n' "$ORM_BROKER_UNIT" "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" "$ORM_INSTANCE_UNIT"
         printf 'ORM_INSTANCE_LAUNCHER=%q\nORM_METRICS_COLLECTOR=%q\nORM_METRICS_SERVICE=%q\nORM_METRICS_TIMER=%q\n' "$ORM_INSTANCE_LAUNCHER" "$ORM_METRICS_COLLECTOR" "$ORM_METRICS_SERVICE" "$ORM_METRICS_TIMER"

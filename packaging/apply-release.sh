@@ -74,6 +74,8 @@ install -d -o root -g root -m 0700 -- "$state_root" \
 [[ -d "$state_root" && ! -L "$state_root" \
     && "$(stat -c '%u:%a' -- "$state_root")" == 0:700 ]] \
     || orm_die 'the persistent updater state directory must be root-owned with mode 0700.'
+orm_prepare_maintenance_admission "$state_root" \
+    || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
 audit_file="$state_root/update-audit.jsonl"
 [[ ! -L "$audit_file" && ( ! -e "$audit_file" || -f "$audit_file" ) ]] \
     || orm_die 'the updater audit path is unsafe.'

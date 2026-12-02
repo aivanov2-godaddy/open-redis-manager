@@ -14,67 +14,158 @@ final class WhmSecurityReport
     private const MAX_PODMAN_DISCOVERED_CONTAINERS = 10_240_000;
     private const MAX_PODMAN_PROBES_PER_RUN = 256;
 
+    /** @return resource|null */
+    public static function acquireMaintenanceAdmission(string $directory = '/var/cpanel/orm/updates'): mixed
+    {
+        if (!str_starts_with($directory, '/') || str_contains($directory, "\0")) {
+            return null;
+        }
+        $uid = function_exists('posix_geteuid') ? posix_geteuid() : @fileowner(__FILE__);
+        $gid = function_exists('posix_getegid') ? posix_getegid() : @filegroup(__FILE__);
+        $directoryStat = @lstat($directory);
+        $directoryReal = @realpath($directory);
+        if (!is_array($directoryStat) || (($directoryStat['mode'] & 0170000) !== 0040000)
+            || !is_int($uid) || $uid < 0 || !is_int($gid) || $gid < 0
+            || ($directoryStat['uid'] ?? -1) !== $uid || ($directoryStat['gid'] ?? -1) !== $gid
+            || (($directoryStat['mode'] ?? 0) & 07777) !== 0700
+            || !is_string($directoryReal) || $directoryReal !== $directory) {
+            return null;
+        }
+        return self::openMaintenanceAdmission($directory, $directoryStat, $uid, $gid);
+    }
+
+    /** @param resource|null $handle */
+    public static function releaseMaintenanceAdmission(mixed $handle): void
+    {
+        if (is_resource($handle)) {
+            @flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+
+    public static function registerMaintenanceAdmissionShutdown(string $directory = '/var/cpanel/orm/updates'): bool
+    {
+        $handle = self::acquireMaintenanceAdmission($directory);
+        if (!is_resource($handle)) {
+            return false;
+        }
+        register_shutdown_function(static function () use ($handle): void {
+            self::releaseMaintenanceAdmission($handle);
+        });
+        return true;
+    }
+
     /** @return array{allowed:bool,retry_after:int} */
-    public static function consumeRateLimit(int $now, string $path = '/run/orm/security-report-rate'): array
+    public static function consumeRateLimit(int $now, string $path = '/var/cpanel/orm/updates/security-report-rate'): array
     {
         if ($now < 1 || !str_starts_with($path, '/') || str_contains($path, "\0")) {
             return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
         }
         $directory = dirname($path);
         $uid = function_exists('posix_geteuid') ? posix_geteuid() : @fileowner(__FILE__);
-        $directoryStat = @lstat($directory);
-        $directoryReal = @realpath($directory);
-        if (!is_array($directoryStat) || (($directoryStat['mode'] & 0170000) !== 0040000)
-            || !is_int($uid) || $uid < 0 || ($directoryStat['uid'] ?? -1) !== $uid || ($directoryStat['mode'] & 0022) !== 0
-            || !is_string($directoryReal) || $directoryReal !== $directory) {
+        $gid = function_exists('posix_getegid') ? posix_getegid() : @filegroup(__FILE__);
+        if (!is_int($uid) || $uid < 0 || !is_int($gid) || $gid < 0) {
             return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
         }
 
-        $created = false;
-        $handle = @fopen($path, 'x+');
-        if (is_resource($handle)) {
-            $created = true;
-        } else {
-            $handle = @fopen($path, 'c+');
-        }
-        if (!is_resource($handle)) {
+        $admission = self::acquireMaintenanceAdmission($directory);
+        if (!is_resource($admission)) {
             return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
         }
         try {
-            if ($created && !@chmod($path, 0600)) {
+            $created = false;
+            $handle = @fopen($path, 'x+');
+            if (is_resource($handle)) {
+                $created = true;
+            } else {
+                $handle = @fopen($path, 'c+');
+            }
+            if (!is_resource($handle)) {
                 return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
             }
-            $opened = fstat($handle);
-            $current = @lstat($path);
-            if (!is_array($opened) || !is_array($current) || (($current['mode'] & 0170000) !== 0100000)
-                || ($opened['dev'] ?? null) !== ($current['dev'] ?? null)
-                || ($opened['ino'] ?? null) !== ($current['ino'] ?? null)
-                || ($opened['uid'] ?? -1) !== $uid || ($current['uid'] ?? -1) !== $uid
-                || ($opened['nlink'] ?? 0) !== 1 || ($current['nlink'] ?? 0) !== 1
-                || (($opened['mode'] ?? 0) & 0077) !== 0 || !@chmod($path, 0600)
-                || !@flock($handle, LOCK_EX | LOCK_NB)) {
-                return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
+            try {
+                if ($created && !@chmod($path, 0600)) {
+                    return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
+                }
+                $opened = fstat($handle);
+                $current = @lstat($path);
+                if (!is_array($opened) || !is_array($current) || (($current['mode'] & 0170000) !== 0100000)
+                    || ($opened['dev'] ?? null) !== ($current['dev'] ?? null)
+                    || ($opened['ino'] ?? null) !== ($current['ino'] ?? null)
+                    || ($opened['uid'] ?? -1) !== $uid || ($current['uid'] ?? -1) !== $uid
+                    || ($opened['gid'] ?? -1) !== $gid || ($current['gid'] ?? -1) !== $gid
+                    || ($opened['nlink'] ?? 0) !== 1 || ($current['nlink'] ?? 0) !== 1
+                    || (($opened['mode'] ?? 0) & 0077) !== 0 || !@chmod($path, 0600)
+                    || !@flock($handle, LOCK_EX | LOCK_NB)) {
+                    return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
+                }
+                rewind($handle);
+                $saved = stream_get_contents($handle, 32);
+                $saved = is_string($saved) ? trim($saved) : null;
+                if ($saved !== '' && (!is_string($saved) || preg_match('/\A[1-9][0-9]{0,10}\z/', $saved) !== 1)) {
+                    return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
+                }
+                $previous = $saved === '' ? 0 : (int) $saved;
+                if ($previous > 0 && $now < $previous + self::REPORT_INTERVAL_SECONDS) {
+                    return ['allowed' => false, 'retry_after' => max(1, $previous + self::REPORT_INTERVAL_SECONDS - $now)];
+                }
+                $line = (string) $now . "\n";
+                if (!rewind($handle) || !ftruncate($handle, 0) || fwrite($handle, $line) !== strlen($line)
+                    || !fflush($handle)) {
+                    return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
+                }
+                return ['allowed' => true, 'retry_after' => 0];
+            } finally {
+                @flock($handle, LOCK_UN);
+                fclose($handle);
             }
-            rewind($handle);
-            $saved = stream_get_contents($handle, 32);
-            $saved = is_string($saved) ? trim($saved) : null;
-            if ($saved !== '' && (!is_string($saved) || preg_match('/\A[1-9][0-9]{0,10}\z/', $saved) !== 1)) {
-                return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
-            }
-            $previous = $saved === '' ? 0 : (int) $saved;
-            if ($previous > 0 && $now < $previous + self::REPORT_INTERVAL_SECONDS) {
-                return ['allowed' => false, 'retry_after' => max(1, $previous + self::REPORT_INTERVAL_SECONDS - $now)];
-            }
-            $line = (string) $now . "\n";
-            if (!rewind($handle) || !ftruncate($handle, 0) || fwrite($handle, $line) !== strlen($line)
-                || !fflush($handle)) {
-                return ['allowed' => false, 'retry_after' => self::REPORT_INTERVAL_SECONDS];
-            }
-            return ['allowed' => true, 'retry_after' => 0];
         } finally {
+            self::releaseMaintenanceAdmission($admission);
+        }
+    }
+
+    /** @param array<string,int> $directoryStat @return resource|null */
+    private static function openMaintenanceAdmission(string $directory, array $directoryStat, int $uid, int $gid): mixed
+    {
+        $lockPath = $directory . '/maintenance.lock';
+        $markerPath = $directory . '/maintenance.json';
+        $before = @lstat($lockPath);
+        if (!is_array($before) || (($before['mode'] ?? 0) & 0170000) !== 0100000
+            || ($before['uid'] ?? -1) !== $uid || ($before['gid'] ?? -1) !== $gid
+            || ($before['nlink'] ?? 0) !== 1 || (($before['mode'] ?? 0) & 07777) !== 0600) {
+            return null;
+        }
+        $handle = @fopen($lockPath, 'r');
+        if (!is_resource($handle)) {
+            return null;
+        }
+        $opened = fstat($handle);
+        $current = @lstat($lockPath);
+        $directoryCurrent = @lstat($directory);
+        if (!is_array($opened) || !is_array($current) || !is_array($directoryCurrent)
+            || (($opened['mode'] ?? 0) & 0170000) !== 0100000
+            || (($current['mode'] ?? 0) & 0170000) !== 0100000
+            || ($opened['dev'] ?? null) !== ($current['dev'] ?? null)
+            || ($opened['ino'] ?? null) !== ($current['ino'] ?? null)
+            || ($before['dev'] ?? null) !== ($opened['dev'] ?? null)
+            || ($before['ino'] ?? null) !== ($opened['ino'] ?? null)
+            || ($opened['uid'] ?? -1) !== $uid || ($current['uid'] ?? -1) !== $uid
+            || ($opened['gid'] ?? -1) !== $gid || ($current['gid'] ?? -1) !== $gid
+            || ($opened['nlink'] ?? 0) !== 1 || ($current['nlink'] ?? 0) !== 1
+            || (($opened['mode'] ?? 0) & 07777) !== 0600 || (($current['mode'] ?? 0) & 07777) !== 0600
+            || ($directoryCurrent['dev'] ?? null) !== ($directoryStat['dev'] ?? null)
+            || ($directoryCurrent['ino'] ?? null) !== ($directoryStat['ino'] ?? null)
+            || !@flock($handle, LOCK_SH | LOCK_NB)) {
+            fclose($handle);
+            return null;
+        }
+        $directoryEntries = @scandir($directory);
+        if (!is_array($directoryEntries) || in_array('maintenance.json', $directoryEntries, true)) {
             @flock($handle, LOCK_UN);
             fclose($handle);
+            return null;
         }
+        return $handle;
     }
 
     /** @param array<string,mixed>|null $fleet @param array<string,mixed>|null $audit
