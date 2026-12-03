@@ -393,7 +393,7 @@ chmod(0644, $account_file) or die "chmod oversized fixture: $!";
 ok(!defined($resolver->resolve_uid(43210)), 'reject oversized account file');
 unlink($account_file) or die "remove oversized account fixture: $!";
 open($file, '>', $account_file) or die "restore account fixture: $!";
-print {$file} "SHELL=/bin/bash\n";
+print {$file} "SHELL=/bin/bash\nPLAN=starter\nOWNER=reseller1\n";
 close($file) or die "close restored account fixture: $!";
 chmod(0644, $account_file) or die "chmod restored account fixture: $!";
 
@@ -2317,6 +2317,8 @@ ok(Orm::Broker::Server::_rate_allowed(\%restart_rates, $account->{uid}, 100, 2, 
     'account restart uses the bounded mutation rate bucket');
 my $settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lfu', maxclients => 50, timeout => 60 };
 my $config_calls_before_invalid = scalar @config_calls;
+is_deeply($configure_resolver->resolve_name('ormtest'), $account,
+    'restored account fixture retains the plan and owner used by locked configuration');
 is($manager->dispatch('instance.configure', $account, undef, { %{$settings}, memory_mib => 65 })->{error},
     'invalid_request', 'reject an over-cap configuration in the manager');
 is(scalar @config_calls, $config_calls_before_invalid, 'do not call Redis for invalid settings');
@@ -2481,7 +2483,7 @@ $ack_without_apply_once = ['timeout', 60];
 is($manager->dispatch('instance.configure', $account, undef, $commit_failure_settings)->{error},
     'configuration_uncertain', 'detect a falsely acknowledged rollback after config-file commit failure');
 is($runtime_settings{timeout}, 90, 'observe the unrestored live timeout in the test fixture');
-is($manager->dispatch('instance.status', $account)->{config}->{timeout}, 60,
+is($manager->dispatch('instance.status', $account)->{config}->{timeout}, $handler_settings->{timeout},
     'retain the previous saved timeout when rollback readback fails');
 %runtime_settings = %{$settings};
 
