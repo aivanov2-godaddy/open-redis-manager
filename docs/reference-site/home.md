@@ -1,7 +1,7 @@
 # Reference site: home page
 
 **Source:** [cpanelredismanager.com/index.php](https://cpanelredismanager.com/index.php)
-**Observed:** 2026-11-29; the page still displayed v2.6.11. The complete accessibility capture showed the same three cPanel and nine WHM gallery cards; the viewport screenshot was retained, but the gallery was not interacted with in this recheck. See the [latest capture record](../rea-evidence.md#read-only-page-recheck-on-2026-11-29) and the earlier [gallery interaction record](../rea-evidence.md#evidence-records).
+**Observed:** 2026-12-03; the page still displayed v2.6.11. The complete accessibility capture showed the same three cPanel and nine WHM gallery cards; the viewport screenshot was retained, but the gallery was not interacted with in this recheck. See the [latest capture record](../rea-evidence.md#read-only-page-recheck-on-2026-12-03) and the earlier [gallery interaction record](../rea-evidence.md#evidence-records).
 
 ## Positioning and audiences
 
