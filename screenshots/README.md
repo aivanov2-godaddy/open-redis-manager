@@ -42,6 +42,7 @@ Images below include local previews, prototype captures, and explicitly labeled 
 | [WHM accounts](whm-accounts.png) | Searchable account list and health | 1500 × 1200 |
 | [WHM security](whm-security.png) | Security signals and report-only policy | 1500 × 1200 |
 | [WHM security report](whm-security-report.png) | Report-only resource findings, configurable advisory thresholds, measured counter-rate windows, partial evidence and explicit unknown authentication signals | 1440 × 1660 static sample-data preview; [HTML source](previews/whm-security-report.html) |
+| [WHM transport and AUTH status](whm-transport-status.png) | Root-only saved versus live direct-instance socket, plaintext port, service, and AUTH evidence; TLS and EA Podman remain unassessed | Synthetic browser render of the actual WHM component with `ormfixture` data; [HTML source](previews/whm-transport-status.html). No host or account data is captured. |
 | [WHM package and reseller policy](whm-package-policy.png) | Root-only mode and exposure defaults, package ceilings, reseller usage, and quotas | Static preview; [HTML source](previews/whm-package-policy.html) |
 | [WHM provider branding](whm-provider-branding.png) | Provider identity controls and a synthetic live cPanel preview | Static preview; [HTML source](previews/whm-provider-branding.html) |
 | [WHM audit log](whm-audit-log.png) | Root-only UTC filters, cPanel lifecycle/configuration events, source coverage, normalized records, and JSON export | Synthetic sample data; [HTML source](previews/whm-audit-log.html) |
