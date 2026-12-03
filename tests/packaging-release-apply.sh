@@ -351,6 +351,42 @@ eval "$(declare -f orm_no_retained_update_transaction \
 orm_no_retained_update_transaction() {
     orm_no_retained_update_transaction_fixture_impl "$ORM_TEST_TARGET_ROOT"
 }
+# The signed updater records logical cPanel targets even when its fixture mode
+# writes below the disposable root. The installer maps those same targets to
+# physical fixture paths, so validate a checked, translated copy only.
+eval "$(declare -f orm_validate_install_manifest \
+    | sed '1s/^orm_validate_install_manifest/orm_validate_install_manifest_fixture_impl/')"
+orm_validate_install_manifest() {
+    local original="$1" validation_mode="${2:-strict}" translated key source physical mode
+    local header version_line recorded_mode digest logical extra status=0
+    local -A expected_targets=()
+    orm_require_root_and_platform || return 1
+    [[ "$original" == "$ORM_INSTALL_MANIFEST" \
+        && -f "$original" && ! -L "$original" \
+        && "$(stat -c '%u:%a' -- "$original")" == 0:600 \
+        && -d "$TEST_FIXTURE_ROOT" && ! -L "$TEST_FIXTURE_ROOT" \
+        && "$(stat -c '%u:%a' -- "$TEST_FIXTURE_ROOT")" == 0:700 ]] || return 1
+    while IFS='|' read -r key source physical mode; do
+        [[ "$physical" == "$ORM_TEST_TARGET_ROOT/"* ]] || return 1
+        expected_targets[$key]="$physical"
+    done < <(orm_package_file_map)
+    translated="$(mktemp "$TEST_FIXTURE_ROOT/.orm-physical-manifest.XXXXXXXX")" || return 1
+    if ! (
+        IFS= read -r header && IFS= read -r version_line \
+            && printf '%s\n%s\n' "$header" "$version_line" || exit 1
+        while IFS='|' read -r key recorded_mode digest logical extra; do
+            [[ "$key" =~ ^[a-z_]+$ && -z "${extra:-}" && "$logical" == /* \
+                && "${expected_targets[$key]:-}" == "$ORM_TEST_TARGET_ROOT$logical" ]] || exit 1
+            printf '%s|%s|%s|%s\n' "$key" "$recorded_mode" "$digest" "$ORM_TEST_TARGET_ROOT$logical"
+        done
+    ) < "$original" > "$translated"; then
+        rm -f -- "$translated"
+        return 1
+    fi
+    orm_validate_install_manifest_fixture_impl "$translated" "$validation_mode" || status=$?
+    rm -f -- "$translated"
+    return "$status"
+}
 if ! orm_installation_matches_current_package; then
     failed_checks=''
     orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || failed_checks+=' manifest'
@@ -598,6 +634,7 @@ tar -xOf "$artifact" "orm-$release_version/packaging/install.sh" \
 tar -xOf "$artifact" "orm-$release_version/packaging/lib.sh" \
     | cmp -s - "$release_root/packaging/lib.sh"
 chmod 0711 "$target_root/etc/orm-instances" "$target_root/var/lib/orm-instances"
+signed_manifest_digest="$(sha256sum -- "$manifest" | awk '{print $1}')"
 write_post_update_installer_runner
 bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer.out"
 [[ "$(wc -l <"$hook_registry")" -eq 2 \
@@ -607,10 +644,15 @@ bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer.ou
     printf 'post-update installer did not register exactly one account-removal hook.\n' >&2
     exit 1
 }
+[[ "$(sha256sum -- "$manifest" | awk '{print $1}')" == "$signed_manifest_digest" ]] || {
+    printf 'post-update hook registration changed the signed installed manifest.\n' >&2
+    exit 1
+}
 registry_after_install="$(cat -- "$hook_registry")"
 bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer-repeat.out"
 [[ "$(cat -- "$hook_registry")" == "$registry_after_install" \
-    && "$(cat -- "$hook_actions")" == 'add|Accounts::Remove' ]] || {
+    && "$(cat -- "$hook_actions")" == 'add|Accounts::Remove' \
+    && "$(sha256sum -- "$manifest" | awk '{print $1}')" == "$signed_manifest_digest" ]] || {
     printf 'repeated post-update installer changed the hook registry.\n' >&2
     exit 1
 }
