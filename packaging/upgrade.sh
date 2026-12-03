@@ -274,13 +274,13 @@ write_upgrade_journal() {
                 old_present=1
                 old_mode="${legacy_mode[$key]:-}"
                 [[ "$old_mode" =~ ^[0-7]{3,4}$ ]] || return 1
-                old_digest="$(sha256sum -- "$backup_root/$key" | awk '{print $1}')" || return 1
+                old_digest="$(orm_upgrade_journal_digest "$backup_root/$key")" || return 1
             else
                 old_present=0
                 old_mode=absent
                 old_digest=absent
             fi
-            candidate_digest="$(sha256sum -- "$candidate_root/$key" | awk '{print $1}')" || return 1
+            candidate_digest="$(orm_upgrade_journal_digest "$candidate_root/$key")" || return 1
                 printf 'file|%s|%s|%s|%s|%s|%s|%s\n' \
                 "$key" "$target" "$old_present" "$old_mode" "$old_digest" "$mode" "$candidate_digest"
         done < <(orm_package_file_map)
