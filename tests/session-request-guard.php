@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 16,
+$assert($actionReadCount($whmPage) === 17,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -188,12 +188,13 @@ foreach ([false, true] as $restartDispatchAttempted) {
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
-    'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
+    'fleet.history', 'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
 $guardedActions = [
     'fleet.summary' => 'if',
+    'fleet.history' => 'if',
     'security.policy.update' => 'if',
     'security.report' => 'if',
     'fleet.control' => '$controlRequest',
