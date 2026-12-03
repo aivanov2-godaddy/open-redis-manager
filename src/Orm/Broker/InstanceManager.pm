@@ -13,6 +13,7 @@ use POSIX qw(WNOHANG _exit setgid setuid);
 use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Orm::Broker::BackendPolicy;
+use Orm::Broker::AutoBackendResolver;
 use Orm::Broker::ProviderPolicy;
 use Sys::Syslog qw(:standard :macros);
 
@@ -73,6 +74,7 @@ sub new {
         etc_root => $args{etc_root} // '/etc/orm-instances',
         data_root => $args{data_root} // '/var/lib/orm-instances',
         policy => $args{policy} // Orm::Broker::BackendPolicy->new(),
+        auto_backend_resolver => $args{auto_backend_resolver} // Orm::Broker::AutoBackendResolver->new(),
         provider_policy => $args{provider_policy} // Orm::Broker::ProviderPolicy->new(),
         resolver => $args{resolver},
         quota_lock_path => $args{quota_lock_path}
@@ -1003,7 +1005,7 @@ sub auto_provision {
     if (!$created->{success}) {
         return {
             error => defined($created->{error}) && !ref($created->{error})
-                && $created->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|storage_unavailable|service_failed)\z/
+                && $created->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed)\z/
                 ? $created->{error} : 'operation_failed',
             outcome => 'failed',
             success => JSON::PP::false,
@@ -1154,8 +1156,23 @@ sub _provision_locked {
         || -e $self->_account_data_dir($account->{name})
         || -l $self->_account_data_dir($account->{name});
 
-    my $backend = $self->{policy}->selected_backend();
-    return _failure('backend_policy_required') if !defined($backend);
+    my $mode = $self->{policy}->can('selected_mode')
+        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+    return _failure('backend_policy_required') if !defined($mode);
+    my $backend = $mode;
+    if ($mode eq 'auto') {
+        # Re-read trusted host evidence after the quota lock, immediately before
+        # the new manifest and data tree are created. No existing manifest is
+        # rewritten by a policy change.
+        my $resolution = eval { $self->{auto_backend_resolver}->resolve() };
+        my $status = ref($resolution) eq 'HASH' ? ($resolution->{status} // '') : '';
+        return _failure('backend_auto_' . $status)
+            if $status =~ /\A(?:unsupported|unknown|missing|incomplete|ambiguous)\z/;
+        return _failure('backend_auto_unknown') if $status ne 'ready'
+            || ($resolution->{backend} // '') !~ /\A(?:redis|valkey)\z/;
+        $backend = $resolution->{backend};
+    }
+    return _failure('backend_policy_required') if $backend !~ /\A(?:redis|valkey)\z/;
     my $binary = $self->_available_binary($backend);
     return _failure('backend_unavailable') if !defined($binary);
     my $settings = _preset_settings($preset);
