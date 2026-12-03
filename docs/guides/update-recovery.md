@@ -76,6 +76,6 @@ After recovery reports completion, return to WHM and submit **Check update statu
 
 On a disposable cPanel host, check the authenticated reconciliation path against a completed maintenance job with:
 
-    php tests/whm-live-update-reconciliation.php --job-id=JOB_ID --confirm-live-reconciliation
+    sudo php tests/whm-live-update-reconciliation.php --job-id=JOB_ID --confirm-live-reconciliation
 
 The harness requires a matching terminal job record and completed maintenance journal, verifies that journal with the installed recovery tool, and creates a root WHM SSO session. Under the updater queue lock it temporarily changes only that job's state to recovery-required, then submits the normal WHM **Check update status** form. The production status path must verify the live journal and write the corresponding terminal result. It never removes the job or journal or retries the update; if the request cannot be verified, it restores the original job record only when the seeded record is still unchanged.

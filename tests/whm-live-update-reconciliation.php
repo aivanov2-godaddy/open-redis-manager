@@ -54,6 +54,27 @@ if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !
     exit(2);
 }
 
+/** @return array<string,string> */
+function rootCommandEnvironment(): array
+{
+    return [
+        'HOME' => '/root',
+        'LANG' => 'C',
+        'LC_ALL' => 'C',
+        'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ];
+}
+
+function assertProtectedRecoveryTool(): void
+{
+    $stat = @lstat(ORM_LIVE_UPDATE_RECOVERY);
+    if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0100000)
+        || $stat['uid'] !== 0 || $stat['nlink'] !== 1 || ($stat['mode'] & 0022) !== 0
+        || !is_executable(ORM_LIVE_UPDATE_RECOVERY)) {
+        throw new RuntimeException('unsafe-maintenance-verifier');
+    }
+}
+
 /** @return array{data:array<string,mixed>,bytes:string} */
 function readPrivateJson(string $path, int $maximumBytes, int $mode): array
 {
@@ -199,11 +220,13 @@ function validateCompletedJob(string $jobId): array
         throw new RuntimeException('job-outcome-mismatch');
     }
 
+    assertProtectedRecoveryTool();
     $process = proc_open([
         '/usr/bin/timeout', '--signal=TERM', '--kill-after=2s', '20s', '/usr/bin/perl',
         ORM_LIVE_UPDATE_RECOVERY, '--verify-complete', $jobId, $record['installedVersion'],
         $record['candidateVersion'], $record['artifactSha256'], $record['previewPlanSha256'],
-    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/',
+        rootCommandEnvironment());
     if (!is_resource($process)) {
         throw new RuntimeException('maintenance-verifier-unavailable');
     }
@@ -227,7 +250,8 @@ function createWhmSession(): array
 {
     $process = proc_open([
         ORM_LIVE_WHMAPI, '--output=json', 'create_user_session', 'user=root', 'service=whostmgrd',
-    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, '/',
+        rootCommandEnvironment());
     if (!is_resource($process)) {
         throw new RuntimeException('sso-create-failed');
     }
@@ -272,6 +296,7 @@ function requestWhm(string $host, string $path, string $cookieFile, ?array $form
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_SSL_VERIFYPEER => false,
         CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_PROXY => '',
         CURLOPT_RESOLVE => [$host . ':' . ORM_LIVE_PORT . ':127.0.0.1'],
         CURLOPT_COOKIEFILE => $cookieFile,
         CURLOPT_COOKIEJAR => $cookieFile,
