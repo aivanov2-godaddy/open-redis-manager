@@ -38,8 +38,15 @@ $assert(NativeInstall::request('root', true, $server, $submit, $runner) === ['st
 $response = "{\"state\":\"already_installed\"}\n";
 $assert(NativeInstall::request('root', true, $server, $submit, $runner) === ['state' => 'already_installed'],
     'surface a package installed after the confirmation page was loaded');
+$calls = []; $response = "{\"state\":\"succeeded\"}\n";
+$reconcile = ['orm_action' => 'native.reconcile', 'native_confirm' => '1'];
+$assert(NativeInstall::request('root', true, $server, $reconcile, $runner) === ['state' => 'succeeded']
+    && $calls === [['/usr/bin/timeout', '--signal=KILL', '25s', '/usr/bin/python3', '-I', '-B',
+        '/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py', 'reconcile']],
+    'use only the fixed operator reconciliation command');
 foreach ([
     ['reseller', true, $server, $submit], ['root', false, $server, $submit],
+    ['reseller', true, $server, $reconcile], ['root', false, $server, $reconcile],
     ['root', true, ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $server['REQUEST_URI']], $submit],
     ['root', true, ['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/cpsess1234567890/cgi/other_addon.php'], $status],
     ['root', true, ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cgi/addon_open_redis_manager.php'], $submit],
@@ -64,4 +71,7 @@ $assert(NativeInstall::request('root', true, $server, $submit, $failedRunner) ==
 $response = "{\"state\":\"recovery_required\"}\n";
 $assert(NativeInstall::request('root', true, $server, $status, $runner) === ['state' => 'recovery_required'],
     'preserve recovery-required status without exposing output');
+$response = "{\"state\":\"recovery_required\"}\n";
+$assert(NativeInstall::request('root', true, $server, $reconcile, $runner) === ['state' => 'recovery_required'],
+    'leave reconciliation unresolved when the helper cannot prove completion');
 fwrite(STDOUT, "Native install bridge checks passed: {$checks}\n");

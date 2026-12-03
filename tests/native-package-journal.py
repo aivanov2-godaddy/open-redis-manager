@@ -126,6 +126,8 @@ def run(context):
                 raise AssertionError('interrupted transaction was declared successful')
             except JournalError:
                 pass
+            journal.reconcile_succeeded('a' * 32)
+            assert journal.read()['state'] == 'succeeded'
         os.unlink(os.path.join(root, 'state.json'))
         os.symlink('/dev/null', os.path.join(root, 'state.json'))
         with NativePackageJournal(root, uid) as journal:

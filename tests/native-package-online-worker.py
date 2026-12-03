@@ -86,6 +86,21 @@ with tempfile.TemporaryDirectory(prefix='orm-online-history-', dir='/root') as r
             db.execute('UPDATE trans SET rpmdb_version_end=?', ('e' * 64,))
         assert not online._transaction_receipt('a' * 32)  # external RPMDB change
 
+for receipt, postcheck, expected in ((True, True, 'succeeded'), (False, True, 'recovery_required'),
+                                     (True, False, 'recovery_required')):
+    with tempfile.TemporaryDirectory(prefix='orm-online-reconcile-', dir='/root') as root:
+        with NativePackageJournal(root) as journal:
+            journal.prepare('a' * 32, online.REQUEST_SHA256)
+            journal.mark_running('a' * 32)
+            journal.mark_recovery_required('a' * 32)
+        with patch.object(online, '_fixed_platform', return_value=True), \
+                patch.object(online, '_rpm_query', return_value=True), \
+                patch.object(online, '_transaction_receipt', return_value=receipt), \
+                patch.object(online, '_postcheck', return_value=postcheck):
+            assert online.reconcile_recovery(root) == expected
+        with NativePackageJournal(root) as journal:
+            assert journal.read()['state'] == expected
+
 probe = subprocess.run(['/usr/bin/python3', '-I', '-c', 'import dnf, rpm'],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 if probe.returncode == 0:

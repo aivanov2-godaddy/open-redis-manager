@@ -199,6 +199,15 @@ class NativePackageJournal:
         record['state'] = 'succeeded'
         self._write(record)
 
+    def reconcile_succeeded(self, transaction_id):
+        """Publish success only after an operator-triggered verified readback."""
+        record = self.read()
+        if (record is None or record['id'] != transaction_id
+                or record['state'] != 'recovery_required'):
+            raise JournalError('transaction is not awaiting reconciliation')
+        record['state'] = 'succeeded'
+        self._write(record)
+
     def mark_recovery_required(self, transaction_id):
         record = self.read()
         if record is None or record['id'] != transaction_id or record['state'] not in ('prepared', 'running'):

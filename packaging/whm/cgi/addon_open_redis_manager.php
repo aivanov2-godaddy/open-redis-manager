@@ -95,7 +95,7 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsWhmRead($_SERVER
 }
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
     $nativeAction = $_POST['orm_action'] ?? null;
-    if (in_array($nativeAction, ['native.install', 'native.status'], true)) {
+    if (in_array($nativeAction, ['native.install', 'native.reconcile', 'native.status'], true)) {
         header('Cache-Control: private, no-store, max-age=0');
         header('Referrer-Policy: no-referrer');
         header('X-Content-Type-Options: nosniff');
@@ -1551,10 +1551,18 @@ WHM::header('Open Redis Manager', 0, 0);
           <?php elseif ($nativeState === 'unavailable'): ?>The native installer or supported host prerequisites could not be verified. No installation was confirmed.
           <?php elseif ($nativeState === 'denied'): ?>The request was not accepted.
           <?php elseif ($nativeState === 'prepared' || $nativeState === 'running'): ?>A native package job was prepared; it may be pending, running, or interrupted. Check status and do not start another installation.
+          <?php elseif ($nativeState === 'recovery_required'): ?>The package job needs reconciliation. Do not retry automatically. ORM will mark it successful only after it verifies the matching DNF receipt, installed Valkey package, required binaries, and both service states. If those checks do not agree, the job remains unresolved.
           <?php else: ?>The job outcome is uncertain or requires recovery. Do not retry until an administrator has checked the package manager and any running work.
           <?php endif; ?></p>
         <?php endif; ?>
         <form method="post"><input type="hidden" name="orm_action" value="native.status"><button type="submit">Check native install status</button></form>
+        <?php if (($nativeInstallResult['state'] ?? null) === 'recovery_required'): ?>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="native.reconcile">
+            <label><input type="checkbox" name="native_confirm" value="1" required> I have checked that no DNF or RPM transaction is still running and authorize ORM to verify the recorded transaction before marking it successful.</label>
+            <button type="submit">Reconcile verified package result</button>
+          </form>
+        <?php endif; ?>
         <?php if (($nativeInstallResult['state'] ?? null) === 'none'): ?>
           <form method="post">
             <input type="hidden" name="orm_action" value="native.install">
@@ -1562,7 +1570,7 @@ WHM::header('Open Redis Manager', 0, 0);
             <button type="submit">Install native Valkey</button>
           </form>
         <?php endif; ?>
-        <p>Installation does not select the backend or provision an account. If the job is interrupted or its result is unknown, check DNF and systemd activity before any retry.</p>
+        <p>Installation does not select the backend or provision an account. If the job is interrupted or its result is unknown, check DNF and systemd activity before retrying; use reconciliation only for a matching verified completion.</p>
       </section>
       <?php endif; ?>
       <p>Discovery queries fixed binary version output and systemd service state. It does not change services or read account data, Redis configuration, credentials, or Redis data.</p>

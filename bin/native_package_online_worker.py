@@ -147,3 +147,27 @@ def run_prepared(directory, transaction_id):
             if current is not None and current['state'] in ('prepared', 'running'):
                 journal.mark_recovery_required(transaction_id)
             raise
+
+
+def reconcile_recovery(directory):
+    """Resolve recovery-required only from an independently verified success receipt."""
+    with NativePackageJournal(directory) as journal:
+        record = journal.read()
+        if record is None:
+            raise WorkerError('native install journal is missing')
+        if record['state'] == 'succeeded':
+            return 'succeeded'
+        if record['state'] != 'recovery_required':
+            return 'running_or_unknown'
+        transaction_id = record['id']
+        try:
+            if (not _fixed_platform() or not _rpm_query('valkey')
+                    or not _transaction_receipt(transaction_id) or not _postcheck()
+                    or not _transaction_receipt(transaction_id)):
+                return 'recovery_required'
+            journal.reconcile_succeeded(transaction_id)
+            return 'succeeded'
+        except Exception:
+            # Reconciliation never changes an unresolved record on incomplete,
+            # malformed, or ambiguous evidence.
+            return 'recovery_required'

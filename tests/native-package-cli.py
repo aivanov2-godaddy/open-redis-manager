@@ -256,6 +256,8 @@ def main():
                 pass
             assert cli.status() == {'state': 'recovery_required'}
             assert launches == [], 'unresolved recovery state must not launch another package job'
+            with patch.object(cli, 'reconcile_recovery', return_value='succeeded'):
+                assert cli.reconcile() == {'state': 'succeeded'}, 'explicit reconciliation must use the verified helper result'
 
     with tempfile.TemporaryDirectory(prefix='orm-native-preflight-', dir='/root') as root:
         state = os.path.join(root, 'native-install')
