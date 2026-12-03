@@ -390,7 +390,9 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         $recovery = $fleetClient->scanFleetRecovery($username);
     } else {
         $repair = $_POST['repair'] ?? null;
-        $recovery = is_string($repair) ? $fleetClient->repairFleetAccount($username, $repair) : null;
+        $confirmed = ($_POST['confirm_repair'] ?? null) === '1';
+        $recovery = $confirmed && is_string($repair)
+            ? $fleetClient->repairFleetAccount($username, $repair) : null;
     }
     if ($recovery === null) {
         $fleetRecoveryMessage = ['type' => 'error', 'text' => 'The recovery request could not be verified. Refresh the page and try again.'];
@@ -1581,6 +1583,7 @@ WHM::header('Open Redis Manager', 0, 0);
                       <input type="hidden" name="orm_action" value="fleet.recovery.repair">
                       <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                       <input type="hidden" name="repair" value="<?= htmlspecialchars($fleetRecoveryResult['repair'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh scan for <code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.</label>
                       <?php if ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?>
                         <button type="submit" onclick="return confirm('Replace the noncanonical config for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> with ORM’s canonical config, preserving the validated settings and AUTH secret? ORM will not start the service.')">Rebuild config</button>
                       <?php elseif ($fleetRecoveryResult['repair'] === 'config_reset'): ?>
