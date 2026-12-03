@@ -103,6 +103,36 @@ my $measured = {
 ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($measured),
     'accept a continuity-matched counter window when scan coverage is complete');
 
+my $too_many_processes = {
+    %{$measured},
+    counter_window => { %{$measured->{counter_window}}, process_count => 2 },
+};
+ok(!Orm::Broker::PodmanMetricsCollector::_valid_snapshot($too_many_processes),
+    'reject a measured window claiming more processes than reached containers');
+my $two_processes = {
+    %{$measured},
+    backend_counts => { redis => 2, valkey => 0 },
+    discovered_count => 2,
+    reachable_count => 2,
+    sampled_backend_counts => { redis => 2, valkey => 0 },
+    sampled_count => 2,
+    counter_window => { %{$measured->{counter_window}}, process_count => 2 },
+};
+ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($two_processes),
+    'accept a measured window matching two reached containers');
+my $too_few_processes = {
+    %{$two_processes},
+    counter_window => { %{$two_processes->{counter_window}}, process_count => 1 },
+};
+ok(!Orm::Broker::PodmanMetricsCollector::_valid_snapshot($too_few_processes),
+    'reject a measured window omitting a reached container');
+my $maximum_measured = {
+    %{$maximum_sample_count},
+    counter_window => { %{$measured->{counter_window}}, process_count => 256 },
+};
+ok(Orm::Broker::PodmanMetricsCollector::_valid_snapshot($maximum_measured),
+    'accept a measured window matching the 256-process probe limit');
+
 my $incomplete = {
     %{$snapshot},
     backend_counts => { redis => 2, valkey => 0 },

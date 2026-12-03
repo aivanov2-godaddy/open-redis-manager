@@ -156,6 +156,19 @@ $assert(($measuredPodmanFindings['podman_eviction_rate']['severity'] ?? null) ==
     && !str_contains(json_encode($measuredPodmanReport, JSON_THROW_ON_ERROR), 'counter-baseline')
     && !isset($measuredPodmanReport['unmeasured']['ea_podman_counter_rates']),
     'report continuity-verified Podman counter deltas against advisory thresholds without exposing baseline identifiers');
+foreach (['too few' => 2, 'too many' => 4] as $case => $processCount) {
+    $mismatchedProcessFleet = $measuredPodmanFleet;
+    $mismatchedProcessFleet['podman_metrics']['counter_window']['process_count'] = $processCount;
+    $mismatchedProcessReport = WhmSecurityReport::build($mismatchedProcessFleet, $audit, $now, $podmanThresholdPolicy);
+    $mismatchedProcessFindings = array_column($mismatchedProcessReport['findings'], null, 'category');
+    $assert($mismatchedProcessReport['partial']
+        && ($mismatchedProcessFindings['podman_metrics_unknown']['severity'] ?? null) === 'unknown'
+        && ($mismatchedProcessFindings['podman_counter_rates_unknown']['severity'] ?? null) === 'unknown'
+        && !isset($mismatchedProcessFindings['podman_eviction_rate'])
+        && !isset($mismatchedProcessFindings['podman_operation_rate'])
+        && !isset($mismatchedProcessFindings['podman_authentication_failures']),
+        'reject a measured Podman window claiming ' . $case . ' processes');
+}
 $overboundSampleFleet = $measuredPodmanFleet;
 $overboundSampleFleet['podman_metrics']['backend_counts'] = ['redis' => 257, 'valkey' => 0];
 $overboundSampleFleet['podman_metrics']['discovered_count'] = 257;
@@ -183,6 +196,19 @@ $assert(!$maximumSampleReport['partial']
     && ($maximumSampleFindings['podman_metrics_coverage']['severity'] ?? null) === 'info'
     && str_contains($maximumSampleFindings['podman_metrics_coverage']['evidence'], '256 were probed'),
     'accept a complete report at the collector maximum of 256 probes');
+$maximumMeasuredFleet = $measuredPodmanFleet;
+$maximumMeasuredFleet['podman_metrics']['backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumMeasuredFleet['podman_metrics']['discovered_count'] = 256;
+$maximumMeasuredFleet['podman_metrics']['reachable_count'] = 256;
+$maximumMeasuredFleet['podman_metrics']['sampled_backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumMeasuredFleet['podman_metrics']['sampled_count'] = 256;
+$maximumMeasuredFleet['podman_metrics']['counter_window']['process_count'] = 256;
+$maximumMeasuredReport = WhmSecurityReport::build($maximumMeasuredFleet, $audit, $now, $podmanThresholdPolicy);
+$maximumMeasuredFindings = array_column($maximumMeasuredReport['findings'], null, 'category');
+$assert(!$maximumMeasuredReport['partial']
+    && ($maximumMeasuredFindings['podman_operation_rate']['count'] ?? null) === 256
+    && !isset($maximumMeasuredFindings['podman_counter_rates_unknown']),
+    'accept a measured Podman window matching the 256-process probe limit');
 $overboundUnverifiedFleet = $measuredPodmanFleet;
 $overboundUnverifiedFleet['podman_metrics']['partial'] = true;
 $overboundUnverifiedFleet['podman_metrics']['scan_complete'] = false;

@@ -586,6 +586,8 @@ sub _valid_snapshot {
     if ($version == 2) {
         return 0 if !_valid_counter_window($snapshot->{counter_window}, $snapshot->{sampled_at});
         return 0 if $expected_partial && $snapshot->{counter_window}->{status} eq 'measured';
+        return 0 if $snapshot->{counter_window}->{status} eq 'measured'
+            && $snapshot->{counter_window}->{process_count} != $snapshot->{reachable_count};
     }
     return 1;
 }

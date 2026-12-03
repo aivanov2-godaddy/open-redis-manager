@@ -1248,8 +1248,14 @@ final class BrokerClient
                 return false;
             }
         }
-        if ($version === 2 && !self::validPodmanCounterWindow($metrics['counter_window'] ?? null, $metrics['sampled_at'])) {
-            return false;
+        if ($version === 2) {
+            $counterWindow = $metrics['counter_window'] ?? null;
+            if (!self::validPodmanCounterWindow($counterWindow, $metrics['sampled_at'])
+                || ($expectedPartial && $counterWindow['status'] === 'measured')
+                || ($counterWindow['status'] === 'measured'
+                    && $counterWindow['process_count'] !== $metrics['reachable_count'])) {
+                return false;
+            }
         }
         return true;
     }
