@@ -39,7 +39,7 @@ namespace Orm\Cpanel {
             if (self::$healthPreview) {
                 $sampledAt = time() - 75;
                 $usage = static fn(int $memory, int $clients): array => [
-                    'state' => 'fresh', 'sampled_at' => $sampledAt,
+                    'state' => 'fresh', 'generation' => 'verified', 'sampled_at' => $sampledAt,
                     'memory_limit_bytes' => 16 * 1048576, 'memory_used_bytes' => $memory,
                     'client_limit' => 40, 'connected_clients' => $clients,
                 ];
@@ -498,7 +498,8 @@ namespace {
     $assert(str_contains($healthPage, '100/100 · 3/4 checks evaluated')
         && str_contains($healthPage, '33/100 · 3/4 checks evaluated')
         && str_contains($healthPage, 'recent sample (&lt;15 min)')
-        && str_contains($healthPage, 'A sample may predate a restart or settings change; the current process generation is not verified.')
+        && str_contains($healthPage, 'Service and configuration generation:')
+        && str_contains($healthPage, 'matched to this sample')
         && !str_contains($healthPage, 'Strong signals')
         && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: unknown'),
         'keep coverage and generation limits inline with Redis and Valkey snapshot advisories');

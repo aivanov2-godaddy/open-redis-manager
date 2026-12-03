@@ -183,6 +183,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             memory_used_bytes => $account->{name} eq 'acct01' ? 1048576 : undef,
             sampled_at => $account->{name} eq 'acct01' ? time : undef,
             state => $account->{name} eq 'acct01' ? 'fresh' : 'unknown',
+            ($account->{name} eq 'acct01' ? (generation => 'verified') : ()),
         };
     }
     sub metrics { push @METRICS_CALLS, $_[1]->{name}; die 'live metrics probe must not run from fleet inventory'; }
@@ -359,6 +360,8 @@ is(Orm::Broker::FleetInventory::_package_policy_context(
 ok($first->{entries}[0]->{backups_available} && @{$first->{entries}[0]->{backups}} == 0,
     'report an available empty per-account snapshot list');
 is($first->{entries}[0]->{usage}->{state}, 'fresh', 'include fixed per-account usage state in each fleet row');
+is($first->{entries}[0]->{usage}->{generation}, 'verified',
+    'retain only the bounded verification state, not the process or config generation token');
 is($first->{entries}[0]->{usage}->{memory_limit_bytes}, 64 * 1024 * 1024,
     'include validated configured memory limits in fleet rows');
 is($first->{entries}[1]->{usage}->{state}, 'unknown', 'leave absent account metrics explicitly unknown');
