@@ -3139,6 +3139,22 @@ my $no_policy_manager = Orm::Broker::InstanceManager->new(
 is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid, gid => $account->{gid} })->{error},
     'backend_policy_required', 'provisioning requires an explicit provider backend policy');
 
+my $auto_backend_path = "$tmp/etc/auto-backend-policy.json";
+open(my $auto_backend_file, '>', $auto_backend_path) or die "create auto backend policy: $!";
+print {$auto_backend_file} '{"mode":"auto","version":2}' . "\n";
+close($auto_backend_file) or die "close auto backend policy: $!";
+chmod(0600, $auto_backend_path) or die "chmod auto backend policy: $!";
+my $auto_backend_policy = Orm::Broker::BackendPolicy->new(path => $auto_backend_path, expected_owner_uid => $<);
+my $auto_backend_manager = Orm::Broker::InstanceManager->new(
+    etc_root => $etc_instances, data_root => $data_instances, policy => $auto_backend_policy,
+    expected_owner_uid => $<, binary_probe => sub { 1 },
+);
+is($auto_backend_manager->dispatch('instance.provision',
+    { name => 'autoacct', uid => $test_uid, gid => $account->{gid} })->{error},
+    'backend_auto_unsupported', 'auto policy refuses a new instance without a reviewed host row');
+ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
+    'unresolved auto mode leaves the account config and data absent');
+
 my $auto_policy = {
     version => 6, mode => 'report-only', exposure => 'simple',
     default => {

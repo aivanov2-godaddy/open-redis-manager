@@ -14,7 +14,10 @@ namespace Orm\Security {
 }
 namespace Orm\Backend {
     final class BackendDiscovery { public function discover(): array { return ['status' => 'supported-platform', 'backends' => []]; } }
-    final class BackendPolicyStore { public function selectedBackend(): ?string { return null; } }
+    final class BackendPolicyStore {
+        public static ?string $mode = null;
+        public function selectedMode(): ?string { return self::$mode; }
+    }
     final class ProviderPolicyStore { public function load(): ?array { return null; } }
 }
 namespace Orm\Cpanel {
@@ -499,5 +502,12 @@ namespace {
         && !str_contains($healthPage, 'Strong signals')
         && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: unknown'),
         'keep coverage and generation limits inline with Redis and Valkey snapshot advisories');
+    \Orm\Backend\BackendPolicyStore::$mode = 'auto';
+    $autoPage = $render([], 'root');
+    $assert(str_contains($autoPage, 'Auto-detect is selected, but no host/package row has been validated')
+        && str_contains($autoPage, 'New native instances are blocked')
+        && !str_contains($autoPage, '<option value="auto"'),
+        'show a blocked Auto-detect policy without offering an unsupported mode for selection');
+    \Orm\Backend\BackendPolicyStore::$mode = null;
     fwrite(STDOUT, "WHM fleet page render checks passed: {$checks}\n");
 }

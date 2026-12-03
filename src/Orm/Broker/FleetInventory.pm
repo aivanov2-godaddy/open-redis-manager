@@ -182,7 +182,7 @@ sub auto_provision {
         ? $result->{state} : 'unavailable';
     my $outcome = $result->{success} ? 'success'
         : defined($result->{error}) && !ref($result->{error})
-            && $result->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|storage_unavailable|service_failed|instance_unavailable)\z/
+            && $result->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed|instance_unavailable)\z/
             ? $result->{error} : 'operation_failed';
     my $audited = _audit_event($self, 0, $username, 'auto_provision', $outcome, $state);
     my %response = (

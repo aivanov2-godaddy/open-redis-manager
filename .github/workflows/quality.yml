@@ -43,6 +43,7 @@ jobs:
           php tests/account-remove-hook.php
           php tests/hook-delivery-unconfirmed.php
           php tests/backend-discovery.php
+          php tests/backend-policy-store.php
           php tests/cpanel-account-context.php
           php tests/cpanel-application-discovery.php
           php tests/cpanel-broker-client.php
@@ -226,6 +227,8 @@ jobs:
         run: php tests/cpanel-application-discovery.php
       - name: Check native backend detection readiness
         run: php tests/backend-discovery.php
+      - name: Check versioned backend policy modes
+        run: php tests/backend-policy-store.php
       - name: Check cPanel first-run setup policy
         run: php tests/cpanel-first-run-setup-policy.php
       - name: Check live populated-data uninstall guard CLI
