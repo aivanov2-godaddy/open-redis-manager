@@ -23,6 +23,8 @@ namespace Orm\Cpanel {
         public static array $historyCalls = [];
         public static bool $historyAvailable = true;
         public static array $supportCalls = [];
+        public static array $transportCalls = [];
+        public static int $transportSampleAge = 0;
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
@@ -76,6 +78,17 @@ namespace Orm\Cpanel {
         }
         public function providerEventStatus(): ?array { return null; }
         public function providerEventQueueStatus(): ?array { return null; }
+        public function requestFleetTransportStatus(string $username): ?array {
+            self::$transportCalls[] = $username;
+            return [
+                'backend' => 'valkey', 'config_auth' => 'enabled',
+                'config_socket' => 'private_unix', 'config_tcp' => 'disabled',
+                'live_auth' => 'enabled', 'live_socket' => 'responding',
+                'live_tcp' => 'disabled', 'sampled_at' => time() - self::$transportSampleAge,
+                'service_state' => 'running', 'success' => true,
+                'username' => $username, 'version' => 1,
+            ];
+        }
         public function requestFleetHistory(string $range): ?array {
             self::$historyCalls[] = $range;
             if (!self::$historyAvailable) { return null; }
@@ -186,6 +199,21 @@ namespace {
         exit(0);
     }
 
+    if (($argv[1] ?? null) === '--transport-preview') {
+        $page = $render([], 'root', [
+            'orm_action' => 'fleet.transport.status', 'username' => 'ormfixture',
+        ]);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<section class="orm-transport-status".*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract WHM transport-status preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM WHM transport status synthetic preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p>', $card[0], '</body></html>', "\n";
+        exit(0);
+    }
+
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Recent-sample advisory:')
         && str_contains($first, 'Application connectivity: not checked.')
@@ -239,6 +267,30 @@ namespace {
         && str_contains($invalidState, 'choose a valid state.'), 'unknown state filter is rejected before the broker');
     $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'all'], 'reseller');
     $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before, 'non-root request does not query fleet');
+    $transport = $render([], 'root', [
+        'orm_action' => 'fleet.transport.status', 'username' => 'ormfixture',
+    ]);
+    $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture']
+        && str_contains($transport, 'Direct-instance transport and AUTH status')
+        && str_contains($transport, 'Valkey')
+        && str_contains($transport, 'The verified account socket responds and reports port 0')
+        && str_contains($transport, 'EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong>'),
+        'render one root-only direct-instance status with separate EA Podman coverage');
+    $assert(!str_contains($transport, 'redis.sock') && !str_contains($transport, 'requirepass')
+        && !str_contains($transport, 'must-not-appear'),
+        'do not render a socket path or secret in transport status');
+    \Orm\Cpanel\BrokerClient::$transportSampleAge = 61;
+    $staleTransport = $render([], 'root', [
+        'orm_action' => 'fleet.transport.status', 'username' => 'ormfixture',
+    ]);
+    $assert(str_contains($staleTransport, 'observation aged out')
+        && !str_contains($staleTransport, 'Socket endpoint reports port 0'),
+        'a status that ages out while the WHM page renders is not presented as current');
+    \Orm\Cpanel\BrokerClient::$transportSampleAge = 0;
+    $render([], 'root', ['orm_action' => 'fleet.transport.status', 'username' => '../root']);
+    $render([], 'reseller', ['orm_action' => 'fleet.transport.status', 'username' => 'ormfixture']);
+    $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture', 'ormfixture'],
+        'invalid names and non-root WHM users cannot invoke transport inspection');
     $assert(\Orm\Cpanel\BrokerClient::$historyCalls === [], 'GET navigation does not query fleet history');
     $history = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
     $assert(\Orm\Cpanel\BrokerClient::$historyCalls === ['24h'], 'root history action requests the selected range');
