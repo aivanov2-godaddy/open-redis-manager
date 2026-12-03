@@ -15,6 +15,11 @@ bin/orm-maintenance-coordinator.pl
 bin/orm-maintenance-journal.pl
 bin/orm-maintenance-recovery.pl
 packaging/recover-maintenance.sh
+bin/native_package_cli.py
+bin/native_package_journal.py
+bin/native_package_verifier.py
+bin/native_package_worker.py
+bin/native_package_online_worker.py
 packaging/adopt-install-manifest.sh
 packaging/release-install-map.txt
 packaging/compare-release-preview.pl
@@ -26,6 +31,7 @@ packaging/cpanel/icons/orm-cpanel-feature-v4.png
 packaging/whm/cgi/addon_open_redis_manager.php
 packaging/whm/icons/orm-whm.png
 src/Orm/Backend/BackendDiscovery.php
+src/Orm/Backend/NativeInstall.php
 src/Orm/Security/WhmAcl.php
 src/Orm/Security/SessionRequestGuard.php
 src/Orm/Security/WhmAuditLog.php

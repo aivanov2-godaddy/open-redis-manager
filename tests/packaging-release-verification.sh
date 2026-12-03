@@ -321,9 +321,17 @@ while IFS='|' read -r key source target mode; do
     mkdir -p "$test_root/orm-0.2.0/$(dirname -- "$source")"
     printf 'future fixture %s\n' "$key" >"$test_root/orm-0.2.0/$source"
     chmod 0644 "$test_root/orm-0.2.0/$source"
-    printf '%s\n' "$source" >>"$test_root/orm-0.2.0/packaging/release-required-files.txt"
+    if ! grep -Fqx -- "$source" "$test_root/orm-0.2.0/packaging/release-required-files.txt"; then
+        printf '%s\n' "$source" >>"$test_root/orm-0.2.0/packaging/release-required-files.txt"
+    fi
 done <"$future_map"
-cat "$future_map" >>"$test_root/orm-0.2.0/packaging/release-install-map.txt"
+while IFS='|' read -r key source target mode; do
+    if ! awk -F'|' -v candidate_key="$key" '$1 == candidate_key { found = 1 } END { exit !found }' \
+        "$test_root/orm-0.2.0/packaging/release-install-map.txt"; then
+        printf '%s|%s|%s|%s\n' "$key" "$source" "$target" "$mode" \
+            >>"$test_root/orm-0.2.0/packaging/release-install-map.txt"
+    fi
+done <"$future_map"
 tar -czf "$artifact" -C "$test_root" orm-0.2.0
 sed -i -e "s/^artifact_size|.*/artifact_size|$(stat -c '%s' "$artifact")/" \
     -e "s/^artifact_sha256|.*/artifact_sha256|$(sha256sum "$artifact" | awk '{print $1}')/" "$metadata"
@@ -335,10 +343,7 @@ printf '%s\n' "$future_preview" | "$ORM_PERL" -MJSON::PP -e '
     for my $key (qw(native_install_ui native_install_cli native_install_journal native_install_verifier native_install_worker native_install_online_worker)) {
         exit 1 unless grep { $_->{key} eq $key && $_->{action} eq "add" } @{$p->{fileActions}};
     }
-' || { printf 'future native installer preview was not accepted.\n' >&2; exit 1; }
-cp "$test_root/original-artifact" "$artifact"
-cp "$test_root/original-metadata" "$metadata"
-cp "$test_root/original-signature" "$signature"
+' || { printf 'native installer preview was not accepted.\n' >&2; exit 1; }
 
 assert_adoption_is_conflict() {
     local case_name="$1" result

@@ -5,6 +5,7 @@ cpanel_group_icon|packaging/cpanel/icons/orm-cpanel-group-v4.svg|/usr/local/cpan
 cpanel_feature_icon_svg|packaging/cpanel/icons/orm-cpanel-feature-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.svg|644
 cpanel_feature_icon_png|packaging/cpanel/icons/orm-cpanel-feature-v4.png|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.png|644
 backend_discovery|src/Orm/Backend/BackendDiscovery.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php|644
+native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644
 whm_acl|src/Orm/Security/WhmAcl.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php|644
 session_request_guard|src/Orm/Security/SessionRequestGuard.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php|644
 whm_audit_log|src/Orm/Security/WhmAuditLog.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php|644
@@ -69,6 +70,11 @@ release_maintenance_coordinator|bin/orm-maintenance-coordinator.pl|/usr/local/cp
 release_maintenance_journal|bin/orm-maintenance-journal.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl|755
 release_maintenance_recovery|bin/orm-maintenance-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl|755
 release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755
+native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755
+native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644
+native_install_verifier|bin/native_package_verifier.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py|644
+native_install_worker|bin/native_package_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py|644
+native_install_online_worker|bin/native_package_online_worker.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py|644
 release_package_lib|packaging/lib.sh|/usr/local/cpanel/3rdparty/orm/packaging/lib.sh|644
 release_verification_lib|packaging/release-lib.sh|/usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh|644
 release_archive_inspector|packaging/inspect-release-archive.pl|/usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl|644

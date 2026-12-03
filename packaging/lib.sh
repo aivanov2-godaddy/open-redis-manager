@@ -425,6 +425,112 @@ orm_no_retained_update_transaction() {
     ' "$test_root"
 }
 
+# Called only after acquiring the shared lifecycle lock. The experimental
+# native package worker serializes preparation and execution with that lock;
+# this check is inert until its fixed state directory exists.
+orm_native_install_is_idle() {
+    local test_root="${1:-}" mode="${2:-normal}"
+    [[ "$mode" == normal || "$mode" == recovery ]] || return 1
+    "$ORM_PERL" -MFcntl=:DEFAULT,:flock,:mode -MDigest::SHA -e '
+        use strict; use warnings;
+        my $root=shift // q{}; my $gate_mode=shift // q{};
+        if ($root ne q{}) {
+            exit 1 if $root !~ m{\A/} || $root =~ m{//|(?:\A|/)\.\.?(/|\z)};
+            my @r=lstat($root); exit 1 if !@r || !S_ISDIR($r[2]) || $r[4]!=0 || ($r[2]&0777)!=0700;
+            $root =~ s{/\z}{};
+        }
+        my $dir="$root/var/cpanel/orm/native-install";
+        my $package="/usr/local/cpanel/3rdparty/orm";
+        sub trusted_dirs {
+            my ($path)=@_; my $current=q{}; my $parent_mode=0755;
+            for my $part (split m{/},$path) {
+                next if $part eq q{}; $current.="/$part";
+                my @s=lstat($current);
+                if (!@s && $!{ENOENT}) {
+                    die "untrusted missing entry\n" if $parent_mode&0022;
+                    return 0;
+                }
+                die "unsafe directory\n" if !@s || !S_ISDIR($s[2]) || $s[4]!=0
+                    || (($s[2]&0022) && !($s[2]&01000));
+                $parent_mode=$s[2];
+            }
+            return 1;
+        }
+        my $present=eval { trusted_dirs($dir) }; exit 1 if $@;
+        exit 0 if !$present;
+        my @d=lstat($dir); exit 1 if !@d || ($d[2]&07777)!=0700;
+        my $trusted=eval { trusted_dirs("$root$package/bin") }; exit 1 if $@ || !$trusted;
+        my $manifest="$root$package/install-manifest";
+        sysopen(my $mf,$manifest,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
+        my @m=stat($mf); my @mn=lstat($manifest);
+        exit 1 if !@m || !@mn || !S_ISREG($m[2]) || $m[4]!=0 || $m[3]!=1
+            || ($m[2]&07777)!=0600 || $m[7]>1048576 || $m[0]!=$mn[0] || $m[1]!=$mn[1];
+        my @manifest=<$mf>; close($mf) or exit 1;
+        exit 1 if !@manifest || shift(@manifest) ne "orm-install-manifest-v3\n";
+        my $version=shift(@manifest) // q{};
+        my $number=qr/(?:0|[1-9][0-9]*)/;
+        my $pre=qr/(?:$number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)/;
+        exit 1 if $version !~ /\Aversion\|$number\.$number\.$number(?:-$pre(?:\.$pre)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\n\z/;
+        my %records;
+        for my $line (@manifest) {
+            exit 1 if $line !~ /\A([a-z_]+)\|([0-7]{3,4})\|([a-f0-9]{64})\|(\/[^|\r\n]+)\n\z/;
+            exit 1 if exists $records{$1};
+            $records{$1}=[$2,$3,$4];
+        }
+        my %modules=(
+            native_install_cli => ["native_package_cli.py",0755],
+            native_install_journal => ["native_package_journal.py",0644],
+            native_install_verifier => ["native_package_verifier.py",0644],
+            native_install_worker => ["native_package_worker.py",0644],
+            native_install_online_worker => ["native_package_online_worker.py",0644],
+        );
+        for my $key (keys %modules) {
+            my ($file,$mode)=@{$modules{$key}};
+            my $target="$package/bin/$file";
+            my $entry=$records{$key};
+            exit 1 if ref($entry) ne q{ARRAY} || $entry->[0] ne sprintf("%o",$mode) || $entry->[2] ne $target;
+            sysopen(my $file_handle,"$root$target",O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
+            my @f=stat($file_handle); my @fn=lstat("$root$target");
+            exit 1 if !@f || !@fn || !S_ISREG($f[2]) || $f[4]!=0 || $f[5]!=0 || $f[3]!=1
+                || ($f[2]&07777)!=$mode || $f[7]>1048576 || $f[0]!=$fn[0] || $f[1]!=$fn[1];
+            my $digest=Digest::SHA->new(256)->addfile($file_handle)->hexdigest;
+            close($file_handle) or exit 1;
+            # Recovery independently validates every target against the old
+            # manifest and its journal-derived candidate before changing files.
+            exit 1 if $gate_mode ne q{recovery} && $digest ne $entry->[1];
+        }
+        opendir(my $dh,$dir) or exit 1;
+        my @names=grep { $_ ne q{.} && $_ ne q{..} } readdir($dh); closedir($dh) or exit 1;
+        exit 1 if grep { $_ ne q{lock} && $_ ne q{state.json} } @names;
+        my $lock="$dir/lock"; my $state="$dir/state.json";
+        my %names=map { $_=>1 } @names;
+        exit 1 if !@names;
+        exit 1 if !$names{lock};
+        sysopen(my $lf,$lock,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
+        my @l=stat($lf); my @ln=lstat($lock);
+        exit 1 if !@l || !@ln || !S_ISREG($l[2]) || $l[4]!=0 || $l[3]!=1
+            || ($l[2]&07777)!=0600 || $l[0]!=$ln[0] || $l[1]!=$ln[1];
+        flock($lf,LOCK_SH|LOCK_NB) or exit 1;
+        opendir(my $locked_dh,$dir) or exit 1;
+        @names=grep { $_ ne q{.} && $_ ne q{..} } readdir($locked_dh);
+        closedir($locked_dh) or exit 1;
+        exit 1 if grep { $_ ne q{lock} && $_ ne q{state.json} } @names;
+        %names=map { $_=>1 } @names;
+        my @locked_name=lstat($lock);
+        exit 1 if !$names{lock} || !@locked_name || $l[0]!=$locked_name[0] || $l[1]!=$locked_name[1];
+        exit 1 if !$names{"state.json"};
+        sysopen(my $sf,$state,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
+        my @s=stat($sf); my @sn=lstat($state);
+        exit 1 if !@s || !@sn || !S_ISREG($s[2]) || $s[4]!=0 || $s[3]!=1
+            || ($s[2]&07777)!=0600 || $s[7]>2048 || $s[0]!=$sn[0] || $s[1]!=$sn[1];
+        local $/; my $json=<$sf>; close($sf) or exit 1;
+        exit 1 if !defined($json) || length($json)>2048;
+        # The producer writes sorted, compact JSON and one final newline.
+        exit 1 if $json !~ /\A\{"id":"[0-9a-f]{32}","manifest_sha256":"[0-9a-f]{64}","schema":1,"state":"succeeded"\}\n\z/;
+        exit 0;
+    ' "$test_root" "$mode"
+}
+
 orm_safe_target_parent_chain() {
     local target="${1:-}" parent rest component
     local -a components=()
@@ -450,6 +556,7 @@ orm_package_file_map() {
         cpanel_feature_icon_svg "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.svg" 644 \
         cpanel_feature_icon_png "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.png" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.png" 644 \
         backend_discovery "$ORM_REPO_ROOT/src/Orm/Backend/BackendDiscovery.php" "$ORM_3RDPARTY/src/Orm/Backend/BackendDiscovery.php" 644 \
+        native_install_ui "$ORM_REPO_ROOT/src/Orm/Backend/NativeInstall.php" "$ORM_3RDPARTY/src/Orm/Backend/NativeInstall.php" 644 \
         whm_acl "$ORM_REPO_ROOT/src/Orm/Security/WhmAcl.php" "$ORM_3RDPARTY/src/Orm/Security/WhmAcl.php" 644 \
         session_request_guard "$ORM_REPO_ROOT/src/Orm/Security/SessionRequestGuard.php" "$ORM_3RDPARTY/src/Orm/Security/SessionRequestGuard.php" 644 \
         whm_audit_log "$ORM_REPO_ROOT/src/Orm/Security/WhmAuditLog.php" "$ORM_3RDPARTY/src/Orm/Security/WhmAuditLog.php" 644 \
@@ -514,6 +621,11 @@ orm_package_file_map() {
         release_maintenance_journal "$ORM_REPO_ROOT/bin/orm-maintenance-journal.pl" "$ORM_3RDPARTY/bin/orm-maintenance-journal.pl" 755 \
         release_maintenance_recovery "$ORM_REPO_ROOT/bin/orm-maintenance-recovery.pl" "$ORM_3RDPARTY/bin/orm-maintenance-recovery.pl" 755 \
         release_recover_maintenance "$ORM_PACKAGE_ROOT/recover-maintenance.sh" "$ORM_3RDPARTY/packaging/recover-maintenance.sh" 755 \
+        native_install_cli "$ORM_REPO_ROOT/bin/native_package_cli.py" "$ORM_3RDPARTY/bin/native_package_cli.py" 755 \
+        native_install_journal "$ORM_REPO_ROOT/bin/native_package_journal.py" "$ORM_3RDPARTY/bin/native_package_journal.py" 644 \
+        native_install_verifier "$ORM_REPO_ROOT/bin/native_package_verifier.py" "$ORM_3RDPARTY/bin/native_package_verifier.py" 644 \
+        native_install_worker "$ORM_REPO_ROOT/bin/native_package_worker.py" "$ORM_3RDPARTY/bin/native_package_worker.py" 644 \
+        native_install_online_worker "$ORM_REPO_ROOT/bin/native_package_online_worker.py" "$ORM_3RDPARTY/bin/native_package_online_worker.py" 644 \
         release_package_lib "$ORM_PACKAGE_ROOT/lib.sh" "$ORM_3RDPARTY/packaging/lib.sh" 644 \
         release_verification_lib "$ORM_PACKAGE_ROOT/release-lib.sh" "$ORM_3RDPARTY/packaging/release-lib.sh" 644 \
         release_archive_inspector "$ORM_PACKAGE_ROOT/inspect-release-archive.pl" "$ORM_3RDPARTY/packaging/inspect-release-archive.pl" 644 \

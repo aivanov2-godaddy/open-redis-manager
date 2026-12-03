@@ -40,6 +40,7 @@ if [[ -n "$test_target_root" ]]; then
 fi
 
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_native_install_is_idle "$test_target_root" recovery || orm_die 'native package job state is active or unverified; review it before packaging operations.'
 [[ -n "$test_target_root" ]] || orm_require_root_and_platform
 
 if [[ -n "$test_target_root" ]]; then
