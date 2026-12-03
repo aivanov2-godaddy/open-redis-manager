@@ -2,7 +2,7 @@
 
 This directory keeps a page-by-page, paraphrased record of the public cPanel Redis Manager website used during ORM feature discovery. It describes what the site says; it does not verify the vendor's installed software or make those features ORM commitments.
 
-The site still displayed **v2.6.11** in a read-only REA recheck on 2026-11-29. Read the [REA evidence ledger](../rea-evidence.md) for capture IDs, page coverage, and limits. Feature and pricing summaries are paraphrases of public claims, not independent verification.
+The site still displayed **v2.6.11** in a read-only REA recheck on 2026-12-03. Read the [REA evidence ledger](../rea-evidence.md) for capture IDs, page coverage, and limits. Feature and pricing summaries are paraphrases of public claims, not independent verification.
 
 ## Pages
 

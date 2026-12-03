@@ -1,7 +1,7 @@
 # Reference site: documentation page
 
 **Source:** [cpanelredismanager.com/documentation.php](https://cpanelredismanager.com/documentation.php)
-**Observed:** 2026-11-29; the page still displayed v2.6.11. A complete accessibility capture confirmed the current public sections; no interaction or response-body capture was performed. See the [REA evidence ledger](../rea-evidence.md#read-only-page-recheck-on-2026-11-29).
+**Observed:** 2026-12-03; the page still displayed v2.6.11. A complete DOM/accessibility capture and viewport screenshot reconfirmed the public sections; no interaction or response-body capture was performed. See the [REA evidence ledger](../rea-evidence.md#read-only-page-recheck-on-2026-12-03).
 
 ## Documentation sections shown
 
