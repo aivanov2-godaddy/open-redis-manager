@@ -120,6 +120,9 @@ $podmanAllowlistFound = preg_match('/in_array\(\$podmanAction,\s*\[([^\]]*)\],\s
 $podmanAllowedActions = $podmanAllowlistFound === 1 ? $stringLiterals($podmanAllowlistMatch[1]) : [];
 $assert($podmanActions === ['install', 'restart', 'start', 'stop'] && $podmanAllowedActions === ['restart', 'start', 'stop'],
     'keep EA Podman installation and lifecycle actions to the fixed UI action set');
+$assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && \$applicationFeedbackAction !== null && \$action === null && \$podmanAction === null)")
+    && str_contains($cpanelPage, '\\Orm\\Cpanel\\ApplicationDiscovery::savePreference($account->username(), $applicationFeedbackAction)'),
+    'allow account display feedback only through the session-guarded isolated action');
 $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$podmanAction))")
     && str_contains($cpanelPage, "if (\$podmanAction === 'install')")
     && str_contains($cpanelPage, '\\Orm\\Cpanel\\PodmanInstallJob::submit'),

@@ -65,8 +65,57 @@ try {
     $mkdir($apiRoot . '/wp-content/plugins');
 
     $found = ApplicationDiscovery::scan($home, [$docroot]);
-    $assert($found === ['available' => true, 'applications' => ['WordPress'], 'roots_inspected' => 1, 'truncated' => false], 'Detect WordPress from fixed markers only.');
+    $assert($found === ['available' => true, 'applications' => ['WordPress'],
+        'litespeed_cache' => ['marker_status' => 'not_detected', 'connection_status' => 'unverified'],
+        'roots_inspected' => 1, 'truncated' => false], 'Detect WordPress without inferring the LiteSpeed Cache plugin.');
     $assert(!str_contains(json_encode($found, JSON_THROW_ON_ERROR), 'secret-fixture'), 'Never return application configuration contents.');
+    $file($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    $litespeed = ApplicationDiscovery::scan($home, [$docroot]);
+    $assert($litespeed['applications'] === ['WordPress']
+        && $litespeed['litespeed_cache'] === ['marker_status' => 'detected', 'connection_status' => 'unverified'],
+        'Distinguish a LiteSpeed Cache plugin file marker from WordPress and from a verified Redis connection.');
+    $mkdir($home . '/not-wordpress/wp-content/plugins/litespeed-cache');
+    $file($home . '/not-wordpress/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    $unrelated = ApplicationDiscovery::scan($home, [$home . '/not-wordpress']);
+    $assert($unrelated['applications'] === [] && $unrelated['litespeed_cache']['marker_status'] === 'not_detected',
+        'Ignore a plugin-shaped file in a root without WordPress markers.');
+    $multiDomain = ApplicationDiscovery::scan($home, [$apiRoot, $docroot]);
+    $assert($multiDomain['roots_inspected'] === 2 && $multiDomain['litespeed_cache']['marker_status'] === 'detected',
+        'Detect a plugin marker in one of several verified domain roots without reporting a domain path.');
+    $cageAlias = $base . '/cagefs-home';
+    if (@symlink($home, $cageAlias)) {
+        $cageResult = ApplicationDiscovery::scan($cageAlias, [$cageAlias . '/public_html']);
+        $assert($cageResult['litespeed_cache']['marker_status'] === 'detected',
+            'Resolve an account-home alias while keeping marker checks under its canonical home.');
+    }
+    @unlink($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    $outsidePlugin = $outside . '/litespeed-cache.php';
+    $file($outsidePlugin);
+    $pluginLinkMade = @symlink($outsidePlugin, $docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    if ($pluginLinkMade) {
+        $linkedPlugin = ApplicationDiscovery::scan($home, [$docroot]);
+        $assert($linkedPlugin['litespeed_cache']['marker_status'] === 'not_detected',
+            'Reject a symlinked LiteSpeed Cache plugin marker.');
+        @unlink($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    }
+    $file($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    if (function_exists('posix_mkfifo')) {
+        @unlink($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+        if (@posix_mkfifo($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php', 0600)) {
+            $assert(ApplicationDiscovery::scan($home, [$docroot])['litespeed_cache']['marker_status'] === 'not_detected',
+                'Reject a special file at the LiteSpeed Cache plugin marker path.');
+            @unlink($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+        }
+        $file($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    }
+    @unlink($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+    @rmdir($docroot . '/wp-content/plugins/litespeed-cache');
+    if (@symlink($outside, $docroot . '/wp-content/plugins/litespeed-cache')) {
+        $assert(ApplicationDiscovery::scan($home, [$docroot])['litespeed_cache']['marker_status'] === 'not_detected',
+            'Reject a symlinked plugin directory even when its target has a similarly named file.');
+        @unlink($docroot . '/wp-content/plugins/litespeed-cache');
+    }
+    $file($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
     foreach (['', 'relative-home', "/tmp/bad\0home", '/' . str_repeat('a', 4096)] as $invalidHome) {
         $assert(!ApplicationDiscovery::scan($invalidHome, [])['available'], 'Reject invalid home input before filesystem lookup.');
     }
@@ -110,8 +159,77 @@ try {
     }
     $bounded = ApplicationDiscovery::scan($home, $manyRoots);
     $assert($bounded['truncated'] === true && $bounded['roots_inspected'] <= 32, 'Report and enforce the fixed document-root limit.');
+    $assert($bounded['litespeed_cache']['marker_status'] === 'unknown',
+        'Never call an absent plugin marker conclusive when domain coverage is truncated.');
+
+    $absent = ApplicationDiscovery::scan($home, []);
+    $assert($absent['litespeed_cache']['marker_status'] === 'unknown',
+        'Do not claim an absent plugin when no verified roots were inspected.');
 
     if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+        $fixtureIdentity = static fn (int $uid): array => ['uid' => $uid, 'name' => 'ormfixture', 'dir' => $home];
+        $assert(ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === 'auto',
+            'Start with automatic display when the account has no private preference.');
+        $assert(ApplicationDiscovery::savePreference('ormfixture', 'reported_present', $fixtureIdentity)
+            && ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === 'reported_present',
+            'Persist a self-reported plugin correction without changing application files.');
+        $assert(!ApplicationDiscovery::savePreference('ormfixture', 'verified', $fixtureIdentity)
+            && ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === 'reported_present',
+            'Never allow a preference to claim verified installation or connection.');
+        $assert(ApplicationDiscovery::savePreference('ormfixture', 'dismissed', $fixtureIdentity)
+            && ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === 'dismissed',
+            'Persist an owner dismissal separately from raw scan evidence.');
+        $preferencePath = $home . '/.orm/application-discovery.json';
+        $stored = file_get_contents($preferencePath);
+        $assert(is_string($stored) && !str_contains($stored, $home)
+            && !str_contains($stored, 'secret-fixture')
+            && (lstat($preferencePath)['mode'] & 0077) === 0,
+            'Store only a fixed private enum, never paths or application secrets.');
+        $assert(ApplicationDiscovery::preference('other', $fixtureIdentity) === null
+            && !ApplicationDiscovery::savePreference('other', 'auto', $fixtureIdentity),
+            'Reject account-identity mismatches for preference reads and writes.');
+        $hardlink = $outside . '/hardlinked-preference.json';
+        if (@link($preferencePath, $hardlink)) {
+            $assert(ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === null
+                && !ApplicationDiscovery::savePreference('ormfixture', 'auto', $fixtureIdentity),
+                'Reject a hardlinked preference file.');
+            @unlink($hardlink);
+        }
+        @unlink($preferencePath);
+        $externalPreference = $outside . '/application-discovery.json';
+        $file($externalPreference);
+        if (@symlink($externalPreference, $preferencePath)) {
+            $assert(ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === null
+                && !ApplicationDiscovery::savePreference('ormfixture', 'auto', $fixtureIdentity),
+                'Do not read through or overwrite a symlinked preference file.');
+            @unlink($preferencePath);
+        }
+        $assert(ApplicationDiscovery::savePreference('ormfixture', 'auto', $fixtureIdentity),
+            'Recover after removing a rejected symlink.');
+        file_put_contents($preferencePath, '{invalid');
+        $assert(ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === null,
+            'Fail closed on corrupt account preference metadata.');
+        $assert(ApplicationDiscovery::savePreference('ormfixture', 'auto', $fixtureIdentity),
+            'Replace corrupt account-owned metadata with an explicit valid preference.');
+        if (@rename($home . '/.orm', $home . '/.orm-saved') && @symlink($outside, $home . '/.orm')) {
+            $assert(ApplicationDiscovery::preference('ormfixture', $fixtureIdentity) === null
+                && !ApplicationDiscovery::savePreference('ormfixture', 'auto', $fixtureIdentity),
+                'Reject a symlinked ORM preference directory.');
+            @unlink($home . '/.orm');
+            @rename($home . '/.orm-saved', $home . '/.orm');
+        }
+        $manyApi = new class($manyRoots) {
+            public function __construct(private array $roots) {}
+            public function uapi(string $module, string $function, array $parameters): array
+            {
+                return ['cpanelresult' => ['result' => ['status' => 1, 'data' => [
+                    'domains' => array_map(static fn (string $root): array => ['documentroot' => $root], $this->roots),
+                ]]]];
+            }
+        };
+        $apiBounded = ApplicationDiscovery::fromLiveApi($manyApi, 'ormfixture', $fixtureIdentity);
+        $assert($apiBounded['truncated'] && $apiBounded['litespeed_cache']['marker_status'] === 'unknown',
+            'Keep plugin absence unknown when the cPanel domain inventory exceeds the root cap.');
         $currentUser = @posix_getpwuid(posix_geteuid());
         $username = is_array($currentUser) ? ($currentUser['name'] ?? null) : null;
         if (is_string($username) && preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) === 1) {
