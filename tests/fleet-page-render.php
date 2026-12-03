@@ -35,14 +35,14 @@ namespace Orm\Cpanel {
             self::$historyCalls[] = $range;
             if (!self::$historyAvailable) { return null; }
             $length = $range === '7d' ? 168 : 24;
-            $start = 1800000000 - ($length - 1) * 3600;
+            $start = intdiv(time(), 3600) * 3600 - ($length - 1) * 3600;
             $buckets = [];
             for ($index = 0; $index < $length; ++$index) {
-                $measured = in_array($index, [0, 2, 3], true);
+                $measured = !in_array($index, [1, 8, 15], true);
                 $buckets[] = [
                     'bucket_start_at' => $start + $index * 3600,
-                    'memory_used_bytes' => $measured ? ($index + 1) * 1048576 : null,
-                    'connected_clients' => $measured ? $index + 1 : null,
+                    'memory_used_bytes' => $measured ? (48 + ($index * 7) % 29 + intdiv($index, 6) * 3) * 1048576 : null,
+                    'connected_clients' => $measured ? 18 + ($index * 3) % 31 : null,
                     'measured_count' => $measured ? 1 : 0,
                     'missing_count' => $measured ? 1 : 2,
                     'sampled_at' => $measured ? $start + $index * 3600 + 300 : null,
@@ -73,6 +73,19 @@ namespace {
     $assert = static function (bool $ok, string $message): void {
         if (!$ok) { throw new RuntimeException($message); }
     };
+
+    if (($argv[1] ?? null) === '--preview') {
+        $page = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<section class="orm-fleet-history".*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract fleet history preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM fleet history preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:36px;background:#eef2f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}.orm-fleet-history{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic UI preview</p>', $card[0], '</body></html>';
+        exit(0);
+    }
 
     $first = $render(['fleet_query' => 'fixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
