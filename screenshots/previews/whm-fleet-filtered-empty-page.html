@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Redis Manager — synthetic WHM fleet filtered empty page preview</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #182434; background: #f3f6fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .topbar { height: 68px; display: flex; align-items: center; gap: 13px; padding: 0 36px; background: #fff; border-bottom: 1px solid #dce3ec; }
+    .mark { display: block; width: 37px; height: 37px; border-radius: 10px; }
+    .product { font-weight: 750; font-size: 17px; }
+    .crumb { color: #65758a; }
+    main { max-width: 1370px; margin: 38px auto 60px; padding: 0 25px; }
+    .eyebrow { margin: 0 0 7px; color: #586b81; font-size: 14px; }
+    h1 { margin: 0; font-size: 30px; letter-spacing: -.5px; }
+    .intro { color: #5b6a7e; margin: 10px 0 25px; }
+    .panel { background: #fff; border: 1px solid #d9e1eb; border-radius: 12px; box-shadow: 0 5px 18px #27364b0a; overflow: hidden; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 21px 24px; border-bottom: 1px solid #e5eaf0; }
+    h2 { margin: 0; font-size: 18px; }
+    .subtle { color: #68788d; font-size: 14px; margin-top: 4px; }
+    .scope { background: #e8f6f2; color: #08745e; border: 1px solid #bce6d8; border-radius: 999px; padding: 7px 11px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+    .filters { display: flex; align-items: end; flex-wrap: wrap; gap: 14px; padding: 20px 24px; }
+    label.field { display: grid; gap: 7px; color: #34465d; font-size: 13px; font-weight: 650; }
+    input[type=search], select { border: 1px solid #c8d2df; background: #fff; border-radius: 7px; height: 40px; padding: 0 12px; color: #243247; font: inherit; }
+    input[type=search] { width: 270px; }
+    select { min-width: 165px; }
+    button, .page-button { border: 1px solid #cbd5e1; background: #fff; color: #34465d; border-radius: 7px; padding: 8px 10px; font: inherit; font-size: 12px; font-weight: 650; }
+    .search-button { height: 40px; padding: 0 20px; border-color: #b82020; background: #bf2027; color: white; font-size: 14px; }
+    .summary { padding: 0 24px 18px; color: #4e5e73; font-size: 13px; line-height: 1.55; }
+    .summary p { margin: 0 0 9px; }
+    .notice { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #ead49d; border-radius: 8px; background: #fff9e9; color: #715313; }
+    .batch { padding: 15px 24px; background: #fbfcfe; border-block: 1px solid #e5eaf0; color: #4e5e73; font-size: 13px; line-height: 1.5; }
+    .batch button { margin-right: 7px; }
+    .batch p { margin: 9px 0 0; }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; min-width: 1150px; }
+    th, td { text-align: left; vertical-align: top; padding: 14px 9px; border-bottom: 1px solid #edf0f4; font-size: 12px; line-height: 1.45; }
+    thead th { color: #66768a; background: #f9fafc; font-size: 11px; }
+    tbody th { font-weight: 650; white-space: nowrap; }
+    td small { display: block; color: #68788d; margin-top: 7px; line-height: 1.4; }
+    td button { display: block; margin: 0 0 5px; white-space: nowrap; }
+    .state { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 6px 9px; font-size: 12px; font-weight: 650; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .running { color: #0b7958; background: #e9f7f0; }
+    .unknown { color: #9c4b26; background: #fff2e8; }
+    .pagination { display: flex; justify-content: space-between; padding: 17px 24px; color: #68788d; font-size: 13px; }
+    button[disabled] { opacity: .48; }
+    .foot { color: #738197; font-size: 12px; line-height: 1.5; margin: 20px 0; }
+    @media(max-width: 650px) { .topbar { padding: 0 17px; } main { margin-top: 25px; padding: 0 13px; } .panel-head { align-items: flex-start; flex-direction: column; } .filters { padding: 15px; } input[type=search] { width: 100%; } .summary { padding-inline: 15px; } }
+  </style>
+</head>
+<body>
+  <header class="topbar"><img class="mark" src="../../assets/orm-mark.svg" alt=""><span class="product">Open Redis Manager</span><span class="crumb">›</span><span class="crumb">WHM · Fleet</span></header>
+  <main>
+    <p class="eyebrow">WHM / Open Redis Manager</p>
+    <h1>Managed instances</h1>
+    <p class="intro">Root-only service and recovery controls for ORM-managed cPanel accounts.</p>
+    <section class="panel" aria-labelledby="fleet-title">
+      <div class="panel-head"><div><h2 id="fleet-title">Account fleet</h2><div class="subtle">Search account directories and review instance state</div></div><div class="scope">● Root-only inventory</div></div>
+      <form class="filters" onsubmit="return false">
+        <label class="field" for="fleet-query">Search ORM account directories<input id="fleet-query" name="fleet_query" type="search" maxlength="16" pattern="[A-Za-z0-9_-]*" value="garden" autocomplete="off"></label>
+        <label class="field" for="fleet-state">Filter by state<select id="fleet-state" name="fleet_state"><option>All states</option><option selected>Running</option><option>Starting</option><option>Stopping</option><option>Stopped</option><option>Failed</option><option>Unverifiable</option></select></label>
+        <button class="search-button" type="submit">Search</button>
+      </form>
+      <div class="summary">
+        <p><strong>9</strong> ORM account directories with verified cPanel identities match the name. Checked 5–8 for this page; 0 match or have an unverifiable state. State matches across other pages are not counted.</p>
+        <p class="notice" role="status">1 inventory entry could not be verified and was not searched. Review the fleet summary for coverage.</p>
+        <p>Unverifiable states remain visible so unknown accounts are not hidden by the state filter. If no rows appear, use Next page to continue checking.</p>
+        <p>Directory identity does not establish a valid instance. Each displayed row is checked separately; its manifest, ownership, or service state may be unverifiable. State counts for displayed rows only (0 accounts): running 0, stopped 0, starting 0, stopping 0, failed 0, unverifiable 0.</p>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>cPanel account</th><th>Backend</th><th>Instance state</th><th>Usage from snapshot</th><th>Service actions</th><th>Diagnostics and command console</th><th>Recovery and AUTH</th><th>Migration</th><th>Backups and restore</th></tr></thead>
+        <tbody><tr><td colspan="9"><p role="status">No displayed accounts match the selected state on this scanned page. Check another page or change the filter.</p></td></tr></tbody>
+      </table></div>
+      <div class="pagination"><span>Checked 5–8 of 9 name-matched directories</span><span><button class="page-button">Previous page</button> <button class="page-button">Next page</button></span></div>
+    </section>
+    <p class="foot"><strong>Synthetic, non-interactive filtered page preview.</strong> Query, counts, coverage and navigation are invented. No WHM, cPanel or Redis/Valkey service is connected. This is not an authenticated WHM capture; a current-source live UI validation remains open under issue #369.</p>
+  </main>
+</body>
+</html>
