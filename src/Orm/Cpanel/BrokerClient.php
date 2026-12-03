@@ -811,6 +811,69 @@ final class BrokerClient
         return $decoded;
     }
 
+    /** @return array{success:true,version:1,offset:int,next_offset:int,total:int,scanned:int,unverified:int,malformed:int,has_more:bool,entries:list<array{username:string,uid:int,gid:int,backend:string,package_backup_retention:int}>}|null */
+    public function requestFleetBackupPlan(int $offset): ?array
+    {
+        if ($offset < 0 || $offset > 10000) {
+            return null;
+        }
+        $request = json_encode(['offset' => $offset, 'operation' => 'fleet.backup.plan', 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($keys !== ['entries', 'has_more', 'malformed', 'next_offset', 'offset', 'scanned', 'success', 'total', 'unverified', 'version']
+            || $decoded['success'] !== true || $decoded['version'] !== 1
+            || $decoded['offset'] !== $offset || !is_int($decoded['total'])
+            || $decoded['total'] < 0 || $decoded['total'] > 10000
+            || !is_int($decoded['malformed']) || $decoded['malformed'] < 0
+            || $decoded['malformed'] + $decoded['total'] > 10000
+            || !is_int($decoded['scanned']) || $offset > $decoded['total']
+            || $decoded['scanned'] !== min(16, $decoded['total'] - $offset)
+            || !is_int($decoded['next_offset']) || $decoded['next_offset'] !== $offset + $decoded['scanned']
+            || !is_bool($decoded['has_more']) || $decoded['has_more'] !== ($decoded['next_offset'] < $decoded['total'])
+            || !is_int($decoded['unverified']) || $decoded['unverified'] < 0
+            || $decoded['unverified'] > $decoded['scanned']
+            || !is_array($decoded['entries']) || !array_is_list($decoded['entries'])
+            || count($decoded['entries']) !== $decoded['scanned'] - $decoded['unverified']) {
+            return null;
+        }
+        $previous = '';
+        foreach ($decoded['entries'] as $entry) {
+            if (!is_array($entry)) {
+                return null;
+            }
+            $entryKeys = array_keys($entry);
+            sort($entryKeys);
+            if ($entryKeys !== ['backend', 'gid', 'package_backup_retention', 'uid', 'username']
+                || !is_string($entry['username'])
+                || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['username']) !== 1
+                || strcmp($entry['username'], $previous) <= 0
+                || !is_int($entry['uid']) || $entry['uid'] < 1 || $entry['uid'] > 4294967295
+                || !is_int($entry['gid']) || $entry['gid'] < 1 || $entry['gid'] > 4294967295
+                || !in_array($entry['backend'], ['redis', 'valkey'], true)
+                || !in_array($entry['package_backup_retention'], [2, 3], true)) {
+                return null;
+            }
+            $previous = $entry['username'];
+        }
+        return $decoded;
+    }
+
     /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
     public function requestFleetSummary(bool $withOldest = false, bool $withRateOldest = false): ?array
     {

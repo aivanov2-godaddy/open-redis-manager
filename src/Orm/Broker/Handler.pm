@@ -110,6 +110,17 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.backup.plan') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $plan = eval { $fleet_inventory->backup_plan_page($request->{offset}) };
+                $response = ref($plan) eq 'HASH' ? $plan
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.search') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();

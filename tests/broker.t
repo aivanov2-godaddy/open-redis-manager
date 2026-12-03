@@ -239,6 +239,13 @@ ok(!parse_request('{"operation":"fleet.backup.batch.create","targets":["acct01",
     && !parse_request('{"operation":"fleet.backup.batch.restore","targets":[{"backup_id":"snapshot-1794760000-a1b2c3d4.rdb","username":"acct01"},{"backup_id":"snapshot-1794760000-a1b2c3d4.rdb","username":"acct01"}],"version":1}' . "\n")
     && !parse_request('{"operation":"fleet.backup.batch.create","targets":["acct01","acct02","acct03"],"version":1}' . "\n"),
     'reject duplicate and oversized fleet batch targets');
+my $plan_request = parse_request('{"offset":16,"operation":"fleet.backup.plan","version":1}' . "\n");
+ok($plan_request && $plan_request->{operation} eq 'fleet.backup.plan'
+    && $plan_request->{offset} == 16, 'accept a fixed bounded read-only fleet backup plan request');
+ok(!parse_request('{"offset":10001,"operation":"fleet.backup.plan","version":1}' . "\n")
+    && !parse_request('{"offset":16,"operation":"fleet.backup.plan","scope":"all","version":1}' . "\n")
+    && !parse_request('{"operation":"fleet.backup.plan","offset":16,"version":1}' . "\n"),
+    'reject oversized, extended, and noncanonical backup plan frames');
 is(parse_request('{"operation":"instance.metrics","version":1}' . "\n")->{operation},
     'instance.metrics', 'accept the fixed instance metrics request');
 for my $operation (qw(backup.list backup.create)) {
