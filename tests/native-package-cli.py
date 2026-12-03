@@ -352,8 +352,11 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
     parent = os.lstat('/root')
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o700:
-        raise SystemExit('This fixture requires a private root directory.')
+    parent_mode = stat.S_IMODE(parent.st_mode)
+    # cPanel may use 0550 for /root. The fixture boundary below is always 0700.
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_gid != 0
+            or parent_mode & 0o027 or parent_mode & 0o500 != 0o500):
+        raise SystemExit('This fixture requires a root-owned, non-public root directory.')
 
     # Every unpatched CLI default is fixture-local. A failed assertion must not
     # fall through to the host lock, update journal, package manager or worker.
