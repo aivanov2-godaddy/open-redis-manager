@@ -109,7 +109,7 @@ elif [[ -f "$mock_dir/registered" ]]; then
     if [[ -e "$mock_dir/mutate-after-registration-once" ]]; then
         rm -f -- "$mock_dir/mutate-after-registration-once"
         printf '1\n'
-        printf '\nconcurrent_target_change=1\n' >>"$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf"
+        printf 'concurrent_target_change=1\n' >>"$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf"
     else
         printf '1\n'
     fi
