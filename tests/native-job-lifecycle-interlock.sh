@@ -60,9 +60,11 @@ native_install_online_worker|native_package_online_worker.py|644
 MAP
 } >"$manifest"
 chmod 0600 "$manifest"
-allowed
+blocked # An existing but empty native journal directory is incomplete.
 : >"$state/lock"
 chmod 0600 "$state/lock"
+blocked # A lock without a state record is not an idle native journal.
+record succeeded
 allowed
 for state_name in prepared running recovery_required; do record "$state_name"; blocked; done
 record succeeded
