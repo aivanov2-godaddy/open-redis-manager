@@ -6,7 +6,7 @@ declare(strict_types=1);
 namespace Orm\Security {
     final class SessionRequestGuard {
         public static function rejectsMutation(array $server): bool { return false; }
-        public static function allowsMutation(array $server): bool { return false; }
+        public static function allowsMutation(array $server): bool { return ($server['REQUEST_METHOD'] ?? '') === 'POST'; }
         public static function allowsWhmRead(array $server): bool { return false; }
     }
     final class WhmAcl { public static function allowsAdministrativeAccess(?string $user): bool { return $user === 'root'; } }
@@ -21,6 +21,8 @@ namespace Orm\Backend {
 namespace Orm\Cpanel {
     final class BrokerClient {
         public static array $calls = [];
+        public static array $historyCalls = [];
+        public static bool $historyAvailable = true;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
             if ($offset > 5) { return null; }
@@ -30,6 +32,28 @@ namespace Orm\Cpanel {
         }
         public function providerEventStatus(): ?array { return null; }
         public function providerEventQueueStatus(): ?array { return null; }
+        public function requestFleetHistory(string $range): ?array {
+            self::$historyCalls[] = $range;
+            if (!self::$historyAvailable) { return null; }
+            $length = $range === '7d' ? 168 : 24;
+            $start = intdiv(time(), 3600) * 3600 - ($length - 1) * 3600;
+            $buckets = [];
+            for ($index = 0; $index < $length; ++$index) {
+                $measured = !in_array($index, [1, 8, 15], true);
+                $buckets[] = [
+                    'bucket_start_at' => $start + $index * 3600,
+                    'memory_used_bytes' => $measured ? (48 + ($index * 7) % 29 + intdiv($index, 6) * 3) * 1048576 : null,
+                    'connected_clients' => $measured ? 18 + ($index * 3) % 31 : null,
+                    'measured_count' => $measured ? 1 : 0,
+                    'missing_count' => $measured ? 1 : 2,
+                    'sampled_at' => $measured ? $start + $index * 3600 + 300 : null,
+                    'coverage' => $measured ? 'partial' : 'unavailable',
+                ];
+            }
+            return ['success' => true, 'version' => 1, 'range' => $range, 'source' => 'orm_managed_direct',
+                'bucket_seconds' => 3600, 'scanned_count' => 2, 'unscanned_count' => 1,
+                'unverified_count' => 0, 'coverage' => 'partial', 'partial' => true, 'buckets' => $buckets];
+        }
         public function request(string $operation): ?array { return null; }
     }
 }
@@ -40,8 +64,9 @@ namespace {
     $source = preg_replace('/^require_once [^;]+;\R/m', '', $source);
     $source = preg_replace('/\A<\?php\s+declare\(strict_types=1\);/', '<?php', $source);
     if (!is_string($source)) { throw new RuntimeException('Cannot prepare WHM page'); }
-    $render = static function (array $get, string $user) use ($source): string {
-        $_GET = $get; $_POST = []; $_ENV['REMOTE_USER'] = $user; $_SERVER['REQUEST_METHOD'] = 'GET';
+    $render = static function (array $get, string $user, array $post = []) use ($source): string {
+        $_GET = $get; $_POST = $post; $_ENV['REMOTE_USER'] = $user;
+        $_SERVER['REQUEST_METHOD'] = $post === [] ? 'GET' : 'POST';
         ob_start();
         try { eval('?>' . $source); return (string) ob_get_clean(); }
         catch (\Throwable $e) { ob_end_clean(); throw $e; }
@@ -49,6 +74,19 @@ namespace {
     $assert = static function (bool $ok, string $message): void {
         if (!$ok) { throw new RuntimeException($message); }
     };
+
+    if (($argv[1] ?? null) === '--preview') {
+        $page = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<section class="orm-fleet-history".*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract fleet history preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM fleet history preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:36px;background:#eef2f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}.orm-fleet-history{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic UI preview</p>', $card[0], '</body></html>';
+        exit(0);
+    }
 
     $first = $render(['fleet_query' => 'fixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
@@ -64,5 +102,26 @@ namespace {
         && str_contains($invalid, 'Enter up to 16 account-name'), 'invalid search is rejected before the broker');
     $render(['fleet_query' => 'fixture', 'fleet_state' => 'all'], 'reseller');
     $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before, 'non-root request does not query fleet');
-    fwrite(STDOUT, "WHM fleet page render checks passed: 8\n");
+    $assert(\Orm\Cpanel\BrokerClient::$historyCalls === [], 'GET navigation does not query fleet history');
+    $history = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
+    $assert(\Orm\Cpanel\BrokerClient::$historyCalls === ['24h'], 'root history action requests the selected range');
+    $assert(str_contains($history, 'Observed memory used') && str_contains($history, 'Observed connected clients')
+        && str_contains($history, 'partial coverage') && str_contains($history, 'observed subtotal'),
+        'render both charts and disclose partial coverage');
+    $assert(str_contains($history, 'View hourly values and coverage (24 rows)')
+        && str_contains($history, 'class="is-unknown">Unknown</td>')
+        && str_contains($history, '<circle cx=') && str_contains($history, 'stroke="#c42b24"'),
+        'render equivalent table, unknown gaps, and separate measured segments');
+    $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => 'invalid']);
+    $assert(\Orm\Cpanel\BrokerClient::$historyCalls === ['24h'], 'invalid history range stops before broker request');
+    $render([], 'reseller', ['orm_action' => 'fleet.history', 'history_range' => '7d']);
+    $assert(\Orm\Cpanel\BrokerClient::$historyCalls === ['24h'], 'non-root history request stops before broker');
+    $week = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '7d']);
+    $assert(str_contains($week, 'View hourly values and coverage (168 rows)')
+        && str_contains($week, '<option value="7d" selected>'), 'seven-day history uses 168 buckets and retains selection');
+    \Orm\Cpanel\BrokerClient::$historyAvailable = false;
+    $unavailable = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '7d']);
+    $assert(str_contains($unavailable, 'could not be verified') && !str_contains($unavailable, 'View hourly values'),
+        'older or unavailable broker produces no fabricated history');
+    fwrite(STDOUT, "WHM fleet page render checks passed: 16\n");
 }

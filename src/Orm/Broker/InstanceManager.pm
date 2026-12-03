@@ -2454,11 +2454,9 @@ sub metrics {
 sub metrics_history {
     my ($self, $account, $range) = @_;
     return _failure('invalid_request') if !defined($range) || ref($range) || $range !~ /\A(?:24h|7d)\z/;
-    return _failure('not_configured') if !$self->_read_manifest($account);
-    my $lock = $self->_metrics_history_lock($account);
-    return _failure('metrics_history_unavailable') if !defined($lock);
-    my $history = $self->_read_metrics_history_locked($account);
-    close($lock);
+    return _failure('not_configured') if ref($account) ne 'HASH' || !_valid_account($account)
+        || !$self->_read_manifest($account);
+    my $history = $self->_read_metrics_history_file($account);
     return _failure('metrics_history_unavailable') if ref($history) ne 'ARRAY';
 
     my $range_seconds = $range eq '24h' ? 24 * 60 * 60 : 7 * 24 * 60 * 60;
@@ -2478,6 +2476,15 @@ sub metrics_history {
         success => JSON::PP::true,
         version => 1,
     };
+}
+
+# The atomic history writer replaces the whole file, so readers do not need a
+# lock. In particular, a GET must never create metrics-history.lock.
+sub fleet_metrics_history {
+    my ($self, $account) = @_;
+    return undef if ref($account) ne 'HASH' || !_valid_account($account)
+        || !$self->_read_manifest($account);
+    return $self->_read_metrics_history_file($account);
 }
 
 sub backups {
@@ -3315,7 +3322,7 @@ sub _write_metrics_history {
         || $sample->{sampled_at} !~ /\A[0-9]{1,10}\z/;
     my $lock = $self->_metrics_history_lock($account);
     return 0 if !defined($lock);
-    my $history = $self->_read_metrics_history_locked($account);
+    my $history = $self->_read_metrics_history_file($account);
     if (ref($history) ne 'ARRAY') {
         close($lock);
         return 0;
@@ -3353,7 +3360,7 @@ sub _write_metrics_history {
     return $saved ? 1 : 0;
 }
 
-sub _read_metrics_history_locked {
+sub _read_metrics_history_file {
     my ($self, $account) = @_;
     my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'metrics-history.json');
     my @path_stat = lstat($path);

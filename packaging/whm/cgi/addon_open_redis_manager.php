@@ -111,6 +111,60 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         ? ['type' => 'error', 'text' => 'The fleet summary could not be verified. Refresh the page and try again.']
         : ['type' => 'success', 'text' => 'Fleet summary loaded from verified account records and recent scheduled metric snapshots.'];
 }
+$fleetHistory = null;
+$fleetHistoryRange = '24h';
+$fleetHistoryMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.history') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $requestedRange = $_POST['history_range'] ?? null;
+    if (!is_string($requestedRange) || !in_array($requestedRange, ['24h', '7d'], true)) {
+        $fleetHistoryMessage = ['type' => 'error', 'text' => 'Choose a valid history range and try again.'];
+    } else {
+        $fleetHistoryRange = $requestedRange;
+        $fleetHistory = $fleetClient->requestFleetHistory($requestedRange);
+        $fleetHistoryMessage = $fleetHistory === null
+            ? ['type' => 'error', 'text' => 'Fleet history could not be verified. The broker may be unavailable or older than this page. No usage is assumed for missing data.']
+            : ['type' => 'success', 'text' => 'Fleet history loaded from verified, stored ORM-managed direct-instance samples.'];
+    }
+}
+$fleetHistorySeries = static function (array $buckets, string $field): array {
+    $count = count($buckets);
+    $maximum = 0;
+    foreach ($buckets as $bucket) {
+        $value = $bucket[$field] ?? null;
+        if (is_int($value) && $value >= 0) {
+            $maximum = max($maximum, $value);
+        }
+    }
+    $scale = max(1, $maximum);
+    $paths = [];
+    $dots = [];
+    $segment = [];
+    $flush = static function () use (&$segment, &$paths, &$dots): void {
+        if (count($segment) === 1) {
+            $dots[] = explode(',', substr($segment[0], 1), 2);
+        } elseif ($segment !== []) {
+            $paths[] = implode(' ', $segment);
+        }
+        $segment = [];
+    };
+    foreach ($buckets as $index => $bucket) {
+        $value = $bucket[$field] ?? null;
+        if (!is_int($value) || $value < 0) {
+            $flush();
+            continue;
+        }
+        $x = number_format(20 + 680 * $index / max(1, $count - 1), 2, '.', '');
+        $y = number_format(140 - 120 * $value / $scale, 2, '.', '');
+        $segment[] = (count($segment) === 0 ? 'M' : 'L') . $x . ',' . $y;
+    }
+    $flush();
+    return ['paths' => $paths, 'dots' => $dots, 'maximum' => $maximum];
+};
 $updatePreview = null;
 $updateApplyMessage = null;
 $updateJobStatus = null;
@@ -971,6 +1025,31 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-history *{box-sizing:border-box}
+.orm-fleet-history h3{margin:0;color:#182230;font-size:21px}
+.orm-fleet-history p{max-width:100ch;color:#526071}
+.orm-fleet-history-actions{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-fleet-history-actions label{display:block;font-weight:650;font-size:12px}
+.orm-fleet-history-actions select{min-height:38px;min-width:145px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#182230;font:inherit}
+.orm-fleet-history-actions button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-fleet-history-actions :focus-visible,.orm-fleet-history details:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-history-message{padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc}
+.orm-fleet-history-coverage{display:inline-block;margin:2px 0 8px;padding:4px 9px;border-radius:999px;background:#fff4e5;color:#8a4b08;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.orm-fleet-history-coverage.is-complete{background:#eaf8f1;color:#176b43}
+.orm-fleet-history-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
+.orm-fleet-history-figure{min-width:0;margin:0;padding:14px;border:1px solid #e2e8f0;border-radius:9px;background:#fbfcfe}
+.orm-fleet-history-figure figcaption{font-weight:700;color:#202939}
+.orm-fleet-history-figure svg{display:block;width:100%;height:auto;margin:8px 0}
+.orm-fleet-history-axis{display:flex;justify-content:space-between;gap:8px;color:#667085;font-size:11px;font-variant-numeric:tabular-nums}
+.orm-fleet-history details{margin-top:16px}
+.orm-fleet-history summary{font-weight:650;cursor:pointer}
+.orm-fleet-history-table-wrap{max-height:420px;overflow:auto;margin-top:10px}
+.orm-fleet-history table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.orm-fleet-history th,.orm-fleet-history td{padding:7px 9px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+.orm-fleet-history th{color:#344054}
+.orm-fleet-history td.is-unknown{color:#667085;font-style:italic}
+@media(max-width:760px){.orm-fleet-history{padding:16px}.orm-fleet-history-charts{grid-template-columns:1fr}}
 .orm-security-report{max-width:1200px;margin:22px 0;padding:24px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-security-report *{box-sizing:border-box}
 .orm-report-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:8px}
@@ -1235,6 +1314,68 @@ WHM::header('Open Redis Manager', 0, 0);
             <?php endif; ?>
           </section>
         <?php endif; ?>
+        <section class="orm-fleet-history" aria-labelledby="orm-fleet-history-title">
+          <h3 id="orm-fleet-history-title">Fleet usage history</h3>
+          <p>Stored hourly samples for verified ORM-managed direct Redis and Valkey instances. EA Podman containers and unmanaged caches are separate. Missing samples remain unknown; this view does not query live services.</p>
+          <form method="post" class="orm-fleet-history-actions">
+            <input type="hidden" name="orm_action" value="fleet.history">
+            <div><label for="orm-fleet-history-range">Time range</label>
+              <select id="orm-fleet-history-range" name="history_range">
+                <option value="24h"<?= $fleetHistoryRange === '24h' ? ' selected' : '' ?>>Last 24 hours</option>
+                <option value="7d"<?= $fleetHistoryRange === '7d' ? ' selected' : '' ?>>Last 7 days</option>
+              </select>
+            </div>
+            <button type="submit">Load history</button>
+          </form>
+          <?php if ($fleetHistoryMessage !== null): ?><p class="orm-fleet-history-message" role="<?= $fleetHistoryMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetHistoryMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($fleetHistory !== null): ?>
+            <?php
+              $historyBuckets = $fleetHistory['buckets'];
+              $memorySeries = $fleetHistorySeries($historyBuckets, 'memory_used_bytes');
+              $clientSeries = $fleetHistorySeries($historyBuckets, 'connected_clients');
+              $historyStart = $historyBuckets[0]['bucket_start_at'];
+              $historyEnd = $historyBuckets[count($historyBuckets) - 1]['bucket_start_at'];
+            ?>
+            <div role="status" class="orm-fleet-history-coverage<?= $fleetHistory['coverage'] === 'complete' ? ' is-complete' : '' ?>"><?= htmlspecialchars($fleetHistory['coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> coverage</div>
+            <p><?= number_format($fleetHistory['scanned_count']) ?> verified account histories checked; <?= number_format($fleetHistory['unverified_count']) ?> entries could not be verified and <?= number_format($fleetHistory['unscanned_count']) ?> were beyond the bounded scan. Each point sums only measured accounts. A partial point is an observed subtotal, not a full-fleet total.</p>
+            <div class="orm-fleet-history-charts">
+              <figure class="orm-fleet-history-figure">
+                <figcaption>Observed memory used · MiB</figcaption>
+                <svg viewBox="0 0 720 160" aria-hidden="true" focusable="false">
+                  <path d="M20,20H700 M20,80H700 M20,140H700" fill="none" stroke="#e2e8f0" stroke-width="1"/>
+                  <?php foreach ($memorySeries['paths'] as $path): ?><path d="<?= htmlspecialchars($path, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" fill="none" stroke="#c42b24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><?php endforeach; ?>
+                  <?php foreach ($memorySeries['dots'] as $dot): ?><circle cx="<?= $dot[0] ?>" cy="<?= $dot[1] ?>" r="3.5" fill="#c42b24"/><?php endforeach; ?>
+                </svg>
+                <?php if ($memorySeries['paths'] === [] && $memorySeries['dots'] === []): ?><p>No measured memory samples in this range.</p><?php endif; ?>
+                <div class="orm-fleet-history-axis"><span>0</span><span>Scale <?= number_format($memorySeries['maximum'] / 1048576, 1) ?> MiB</span></div>
+              </figure>
+              <figure class="orm-fleet-history-figure">
+                <figcaption>Observed connected clients</figcaption>
+                <svg viewBox="0 0 720 160" aria-hidden="true" focusable="false">
+                  <path d="M20,20H700 M20,80H700 M20,140H700" fill="none" stroke="#e2e8f0" stroke-width="1"/>
+                  <?php foreach ($clientSeries['paths'] as $path): ?><path d="<?= htmlspecialchars($path, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" fill="none" stroke="#2864b4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><?php endforeach; ?>
+                  <?php foreach ($clientSeries['dots'] as $dot): ?><circle cx="<?= $dot[0] ?>" cy="<?= $dot[1] ?>" r="3.5" fill="#2864b4"/><?php endforeach; ?>
+                </svg>
+                <?php if ($clientSeries['paths'] === [] && $clientSeries['dots'] === []): ?><p>No measured client samples in this range.</p><?php endif; ?>
+                <div class="orm-fleet-history-axis"><span>0</span><span>Scale <?= number_format($clientSeries['maximum']) ?> clients</span></div>
+              </figure>
+            </div>
+            <p>UTC bucket start: <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $historyStart) ?>"><?= gmdate('Y-m-d H:i\Z', $historyStart) ?></time> to <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $historyEnd) ?>"><?= gmdate('Y-m-d H:i\Z', $historyEnd) ?></time>. Gaps mark hours with no verified measurements. The table gives the values and coverage behind both charts.</p>
+            <details><summary>View hourly values and coverage (<?= count($historyBuckets) ?> rows)</summary>
+              <div class="orm-fleet-history-table-wrap"><table>
+                <thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Memory (MiB)</th><th scope="col">Clients</th><th scope="col">Measured</th><th scope="col">Missing</th><th scope="col">Coverage</th><th scope="col">Latest sample (UTC)</th></tr></thead>
+                <tbody><?php foreach ($historyBuckets as $bucket): ?><tr>
+                  <th scope="row"><time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $bucket['bucket_start_at']) ?>"><?= gmdate('Y-m-d H:i', $bucket['bucket_start_at']) ?></time></th>
+                  <?php if ($bucket['memory_used_bytes'] === null): ?><td class="is-unknown">Unknown</td><?php else: ?><td><?= number_format($bucket['memory_used_bytes'] / 1048576, 2) ?></td><?php endif; ?>
+                  <?php if ($bucket['connected_clients'] === null): ?><td class="is-unknown">Unknown</td><?php else: ?><td><?= number_format($bucket['connected_clients']) ?></td><?php endif; ?>
+                  <td><?= number_format($bucket['measured_count']) ?></td><td><?= number_format($bucket['missing_count']) ?></td>
+                  <td><?= htmlspecialchars($bucket['coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                  <?php if ($bucket['sampled_at'] === null): ?><td class="is-unknown">Unknown</td><?php else: ?><td><time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $bucket['sampled_at']) ?>"><?= gmdate('Y-m-d H:i', $bucket['sampled_at']) ?></time></td><?php endif; ?>
+                </tr><?php endforeach; ?></tbody>
+              </table></div>
+            </details>
+          <?php endif; ?>
+        </section>
         <section class="orm-security-report" aria-labelledby="orm-security-report-title">
           <div class="orm-report-header">
             <div><p class="orm-report-kicker">Read-only · Report-only</p><h3 id="orm-security-report-title">Security and abuse review</h3></div>
