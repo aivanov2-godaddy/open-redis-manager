@@ -94,10 +94,11 @@ final class ApplicationDiscovery
         $roots = [];
         $visited = 0;
         $truncated = false;
-        self::collectDocumentRoots($domainsData, $roots, $visited, 0, $truncated);
+        $incompleteMetadata = false;
+        self::collectDocumentRoots($domainsData, $roots, $visited, 0, $truncated, $incompleteMetadata);
         $result = self::scan($executionAccount['dir'], $roots);
         $result['truncated'] = $result['truncated'] || $truncated;
-        if ($truncated && $result['litespeed_cache']['marker_status'] === 'not_detected') {
+        if (($truncated || $incompleteMetadata) && $result['litespeed_cache']['marker_status'] !== 'detected') {
             $result['litespeed_cache']['marker_status'] = 'unknown';
         }
         return $result;
@@ -133,6 +134,7 @@ final class ApplicationDiscovery
         $deadline = hrtime(true) + (self::MAX_SCAN_MILLISECONDS * 1_000_000);
         $roots = [];
         $truncated = count($documentRoots) > self::MAX_ROOTS;
+        $rootsSkipped = false;
         foreach (array_slice($documentRoots, 0, self::MAX_ROOTS) as $documentRoot) {
             if (hrtime(true) > $deadline) {
                 $truncated = true;
@@ -140,10 +142,12 @@ final class ApplicationDiscovery
             }
             if (!is_string($documentRoot) || strlen($documentRoot) > 4096
                 || preg_match('/[\x00-\x1f\x7f]/', $documentRoot) === 1) {
+                $rootsSkipped = true;
                 continue;
             }
             $relative = self::relativeToHome($reportedHome, $homeNormalized, $documentRoot);
             if ($relative === null) {
+                $rootsSkipped = true;
                 continue;
             }
             $root = self::directoryWithoutSymlinks($homeNormalized, $relative, $deadline);
@@ -153,12 +157,15 @@ final class ApplicationDiscovery
             }
             if ($root !== null) {
                 $roots[$root] = true;
+            } else {
+                $rootsSkipped = true;
             }
         }
 
         $roots = array_keys($roots);
         $found = [];
         $rootsInspected = 0;
+        $wordpressRootsInspected = 0;
         $litespeedMarkerDetected = false;
 
         foreach ($roots as $root) {
@@ -181,6 +188,9 @@ final class ApplicationDiscovery
                 }
                 if ($matched) {
                     $found[$application] = true;
+                    if ($application === 'WordPress') {
+                        $wordpressRootsInspected++;
+                    }
                     if ($application === 'WordPress' && !$litespeedMarkerDetected) {
                         $litespeedMarkerDetected = self::hasMarker(
                             $root, self::LITESPEED_CACHE_MARKER, 'file', $deadline
@@ -198,7 +208,9 @@ final class ApplicationDiscovery
             'available' => true,
             'applications' => array_values(array_keys($found)),
             'litespeed_cache' => self::litespeedStatus(
-                $litespeedMarkerDetected ? 'detected' : ($truncated || $rootsInspected === 0 ? 'unknown' : 'not_detected')
+                $litespeedMarkerDetected ? 'detected'
+                    : ($truncated || $rootsSkipped || $rootsInspected === 0 ? 'unknown'
+                        : ($wordpressRootsInspected === 0 ? 'not_applicable' : 'not_detected'))
             ),
             'roots_inspected' => $rootsInspected,
             'truncated' => $truncated,
@@ -389,7 +401,8 @@ final class ApplicationDiscovery
         array &$roots,
         int &$visited,
         int $depth,
-        bool &$truncated
+        bool &$truncated,
+        bool &$incompleteMetadata
     ): void {
         if ($depth > self::MAX_API_DEPTH || ++$visited > self::MAX_API_NODES) {
             $truncated = true;
@@ -397,12 +410,16 @@ final class ApplicationDiscovery
         }
 
         foreach ($node as $key => $value) {
-            if (is_string($key) && strtolower($key) === 'documentroot' && is_string($value)) {
-                $roots[] = $value;
+            if (is_string($key) && strtolower($key) === 'documentroot') {
+                if (is_string($value)) {
+                    $roots[] = $value;
+                } else {
+                    $incompleteMetadata = true;
+                }
                 continue;
             }
             if (is_array($value)) {
-                self::collectDocumentRoots($value, $roots, $visited, $depth + 1, $truncated);
+                self::collectDocumentRoots($value, $roots, $visited, $depth + 1, $truncated, $incompleteMetadata);
             }
             if ($truncated) {
                 return;

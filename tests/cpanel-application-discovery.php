@@ -68,6 +68,8 @@ try {
     $assert($found === ['available' => true, 'applications' => ['WordPress'],
         'litespeed_cache' => ['marker_status' => 'not_detected', 'connection_status' => 'unverified'],
         'roots_inspected' => 1, 'truncated' => false], 'Detect WordPress without inferring the LiteSpeed Cache plugin.');
+    $assert(ApplicationDiscovery::scan($home, [$docroot, $home . '/missing'])['litespeed_cache']['marker_status'] === 'unknown',
+        'Do not claim absence when one of the account domain roots could not be inspected.');
     $assert(!str_contains(json_encode($found, JSON_THROW_ON_ERROR), 'secret-fixture'), 'Never return application configuration contents.');
     $file($docroot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
     $litespeed = ApplicationDiscovery::scan($home, [$docroot]);
@@ -77,8 +79,10 @@ try {
     $mkdir($home . '/not-wordpress/wp-content/plugins/litespeed-cache');
     $file($home . '/not-wordpress/wp-content/plugins/litespeed-cache/litespeed-cache.php');
     $unrelated = ApplicationDiscovery::scan($home, [$home . '/not-wordpress']);
-    $assert($unrelated['applications'] === [] && $unrelated['litespeed_cache']['marker_status'] === 'not_detected',
-        'Ignore a plugin-shaped file in a root without WordPress markers.');
+    $assert($unrelated['applications'] === [] && $unrelated['litespeed_cache']['marker_status'] === 'not_applicable',
+        'A plugin-shaped file without WordPress markers is not a checked WordPress plugin root.');
+    $assert(ApplicationDiscovery::scan($home, [$home . '/not-wordpress', $outside])['litespeed_cache']['marker_status'] === 'unknown',
+        'Keep status unknown when a non-WordPress root is inspected but another root is outside the account.');
     $multiDomain = ApplicationDiscovery::scan($home, [$apiRoot, $docroot]);
     $assert($multiDomain['roots_inspected'] === 2 && $multiDomain['litespeed_cache']['marker_status'] === 'detected',
         'Detect a plugin marker in one of several verified domain roots without reporting a domain path.');
@@ -125,13 +129,17 @@ try {
 
     $traversal = ApplicationDiscovery::scan($home, [$home . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'outside']);
     $assert($traversal['applications'] === [], 'Reject a document root containing parent traversal.');
+    $assert($traversal['litespeed_cache']['marker_status'] === 'unknown', 'Rejecting a root cannot establish plugin absence.');
     $external = ApplicationDiscovery::scan($home, [$outside]);
     $assert($external['applications'] === [], 'Reject roots outside the authenticated account home.');
+    $assert($external['litespeed_cache']['marker_status'] === 'unknown', 'An out-of-account root leaves plugin coverage unknown.');
     $missing = ApplicationDiscovery::scan($home, [$home . DIRECTORY_SEPARATOR . 'missing']);
     $assert($missing['available'] && $missing['applications'] === [], 'Ignore inaccessible or missing roots without failing the page.');
+    $assert($missing['litespeed_cache']['marker_status'] === 'unknown', 'A missing root leaves plugin coverage unknown.');
     $deepRoot = $home . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, array_fill(0, 33, 'nested'));
     $tooDeep = ApplicationDiscovery::scan($home, [$deepRoot]);
     $assert($tooDeep['roots_inspected'] === 0, 'Reject roots that exceed the fixed path-depth limit.');
+    $assert($tooDeep['litespeed_cache']['marker_status'] === 'unknown', 'A depth-rejected root leaves plugin coverage unknown.');
 
     $mkdir($outside . '/wp-includes');
     $file($outside . '/wp-includes/version.php');
@@ -230,6 +238,19 @@ try {
         $apiBounded = ApplicationDiscovery::fromLiveApi($manyApi, 'ormfixture', $fixtureIdentity);
         $assert($apiBounded['truncated'] && $apiBounded['litespeed_cache']['marker_status'] === 'unknown',
             'Keep plugin absence unknown when the cPanel domain inventory exceeds the root cap.');
+        $malformedApi = new class($apiRoot) {
+            public function __construct(private string $root) {}
+            public function uapi(string $module, string $function, array $parameters): array
+            {
+                return ['cpanelresult' => ['result' => ['status' => 1, 'data' => [
+                    'main_domain' => ['documentroot' => $this->root],
+                    'addon_domain' => ['documentroot' => ['invalid']],
+                ]]]];
+            }
+        };
+        $apiMalformed = ApplicationDiscovery::fromLiveApi($malformedApi, 'ormfixture', $fixtureIdentity);
+        $assert($apiMalformed['litespeed_cache']['marker_status'] === 'unknown' && !$apiMalformed['truncated'],
+            'Treat malformed cPanel document-root metadata as incomplete coverage, even with one verified WordPress root.');
         $currentUser = @posix_getpwuid(posix_geteuid());
         $username = is_array($currentUser) ? ($currentUser['name'] ?? null) : null;
         if (is_string($username) && preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) === 1) {
