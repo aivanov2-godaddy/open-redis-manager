@@ -1855,6 +1855,7 @@ WHM::header('Open Redis Manager', 0, 0);
             <option value="advanced"<?= $providerPolicy['exposure'] === 'advanced' ? ' selected' : '' ?>>Advanced · developer features plus backups and restore</option>
           </select>
           <p>Exposure only changes which controls are shown. It does not grant access or change broker permissions. If the exposure setting cannot be verified, cPanel uses Simple.</p>
+          <p>ORM does not provide an account terminal or a user CLI access switch. An account process can connect to its private Redis/Valkey socket with the same permissions as its application processes, so ORM cannot disable raw client access without also breaking application connectivity. The command console is a separate root-only WHM operation for ORM-managed instances; cPanel EA Podman sockets remain under cPanel ownership.</p>
           <label for="orm-provider-instance-memory">Default instance memory (MiB)</label>
           <input id="orm-provider-instance-memory" name="instance_default_memory_mib" type="number" min="8" max="64" step="1" required value="<?= (int) $providerPolicy['instance_defaults']['memory_mib'] ?>">
           <label for="orm-provider-instance-eviction">Default eviction policy</label>
