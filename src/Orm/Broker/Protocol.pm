@@ -39,6 +39,12 @@ sub parse_request {
     if ($frame =~ /\A\{"operation":"fleet\.history","range":"(24h|7d)","version":1\}\n\z/) {
         return { operation => 'fleet.history', range => $1, version => 1 };
     }
+    if ($frame eq "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n") {
+        return { operation => 'fleet.maintenance.start', version => 1 };
+    }
+    if ($frame =~ /\A\{"job_id":"([a-f0-9]{32})","operation":"fleet\.maintenance\.(next|cancel)","version":1\}\n\z/) {
+        return { job_id => $1, operation => 'fleet.maintenance.' . $2, version => 1 };
+    }
     if ($frame =~ /\A\{"operation":"fleet\.auto_provision","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.auto_provision', username => $1, version => 1 };
     }
