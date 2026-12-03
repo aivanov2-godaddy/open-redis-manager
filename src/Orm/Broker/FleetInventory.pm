@@ -105,6 +105,57 @@ sub transport_status {
     return { %{$result}, username => $username };
 }
 
+sub settings_preview {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    return _failure('account_unavailable') if ref($account) ne 'HASH'
+        || ($account->{name} // '') ne $username;
+    my $manager = $self->{instance_manager};
+    my $status = eval { $manager->status($account) };
+    return _failure('not_configured') if ref($status) eq 'HASH' && $status->{success}
+        && ($status->{state} // '') eq 'not_configured';
+    return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
+    my $preview = eval { $manager->settings_preview($account) };
+    return _failure('instance_unavailable') if ref($preview) ne 'HASH';
+    return $preview if !$preview->{success};
+    return { %{$preview}, username => $username };
+}
+
+sub settings_apply {
+    my ($self, $username, $revision, $settings) = @_;
+    my $action = 'instance.configure';
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+        || !defined($revision) || ref($revision) || $revision !~ /\A[a-f0-9]{64}\z/
+        || !_valid_support_config($settings);
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    if (ref($account) ne 'HASH' || ($account->{name} // '') ne $username) {
+        my $audited = _audit_event($self, 0, $username, $action, 'account_unavailable', 'unavailable');
+        return _fleet_failure('account_unavailable', $username, $action, $audited);
+    }
+    my $manager = $self->{instance_manager};
+    my $result = eval { $manager->configure_with_revision($account, $settings, $revision) }
+        if defined($manager) && eval { $manager->can('configure_with_revision') };
+    my $state = ref($result) eq 'HASH' && defined($result->{state}) && !ref($result->{state})
+        && $result->{state} =~ /\A(?:running|stopped|failed)\z/ ? $result->{state} : 'unavailable';
+    my $success = ref($result) eq 'HASH' && $result->{success} && $state ne 'unavailable'
+        && _valid_support_config($result->{config})
+        && !grep { $result->{config}->{$_} ne $settings->{$_} }
+            qw(memory_mib maxmemory_policy maxclients timeout);
+    my $error = $success ? 'success' : ref($result) eq 'HASH' && defined($result->{error})
+        && !ref($result->{error}) && $result->{error} =~ /\A(?:account_unavailable|not_configured|instance_unavailable|operation_in_progress|invalid_request|stale_request|provider_policy_unavailable|provider_policy_denied|configuration_unavailable|configuration_storage_unavailable|configuration_failed|configuration_uncertain)\z/
+        ? $result->{error} : 'operation_failed';
+    my $audited = _audit_event($self, 0, $username, $action, $error, $state);
+    return {
+        success => $success ? JSON::PP::true : JSON::PP::false, version => 1,
+        action => $action, username => $username,
+        audit_logged => $audited ? JSON::PP::true : JSON::PP::false,
+        ($success ? (state => $state, config => { %{$result->{config}} }) : (error => $error)),
+    };
+}
+
 sub auto_provision {
     my ($self, $username) = @_;
     return _fleet_failure('invalid_request', 'invalid', 'auto_provision', 0)

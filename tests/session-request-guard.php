@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 19,
+$assert($actionReadCount($whmPage) === 21,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -191,8 +191,8 @@ foreach ([false, true] as $restartDispatchAttempted) {
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
-    'fleet.history', 'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
-    'fleet.support_export', 'fleet.transport.status',
+    'fleet.history', 'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan',
+    'fleet.settings.apply', 'fleet.settings.preview', 'fleet.summary', 'fleet.support_export', 'fleet.transport.status',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
@@ -230,6 +230,10 @@ $assert(str_contains($whmPage, '$fleetCommandRequest = $rootAuthorized && \\Orm\
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.command'")
     && str_contains($whmPage, 'executeFleetCommand($username, $arguments, $confirmed)'),
     'require root authorization and the WHM session guard for fleet.command');
+$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && in_array(\$_POST['orm_action'] ?? null, ['fleet.settings.preview', 'fleet.settings.apply'], true))")
+    && str_contains($whmPage, "\$confirmed !== '1'")
+    && str_contains($whmPage, '$fleetClient->applyFleetSettings($username, $revision, $settings)'),
+    'guard both WHM settings actions and require explicit server-side apply confirmation');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$updateAction = \$_POST['orm_action'] ?? null;")
     && str_contains($whmPage, "in_array(\$updateAction, ['update.preview', 'update.apply', 'update.status'], true)"),
     'guard every signed-update action behind root authorization and the WHM session guard');

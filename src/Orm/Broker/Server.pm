@@ -170,6 +170,7 @@ sub run {
                     : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.backup.plan' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
                         || $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.support_export'
                         || $request->{operation} eq 'fleet.transport.status'
+                        || $request->{operation} eq 'fleet.settings.preview'
                         || $request->{operation} eq 'fleet.migration.preflight'
                         || $request->{operation} eq 'fleet.recovery.scan'
                         || $request->{operation} eq 'provider.resellers' ? 1
@@ -179,6 +180,7 @@ sub run {
                     : ($request->{operation} eq 'instance.auth.rotate' || $request->{operation} eq 'instance.auth.disable'
                         || $request->{operation} eq 'backup.create' || $request->{operation} eq 'backup.restore'
                         || $request->{operation} eq 'fleet.control'
+                        || $request->{operation} eq 'fleet.settings.apply'
                         || $request->{operation} eq 'fleet.backup.create'
                         || $request->{operation} eq 'fleet.backup.restore'
                         || $request->{operation} =~ /\Afleet\.backup\.batch\./
@@ -193,6 +195,8 @@ sub run {
                     || $request->{operation} eq 'fleet.account_removed') ? 60
                     : $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.command'
                         || $request->{operation} eq 'fleet.transport.status'
+                        || $request->{operation} eq 'fleet.settings.preview'
+                        || $request->{operation} eq 'fleet.settings.apply'
                         || $request->{operation} eq 'fleet.migration.preflight' ? 5
                     : $request->{operation} eq 'fleet.support_export' ? 10
                     : $request->{operation} eq 'fleet.recovery.scan' ? 15
@@ -201,7 +205,7 @@ sub run {
                     || $request->{operation} eq 'fleet.backup.create' || $request->{operation} eq 'fleet.backup.restore'
                     || $request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
                     || $request->{operation} eq 'fleet.recovery.repair') ? 60 : 1;
-                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.transport\.status|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
+                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.transport\.status|fleet\.settings\.(?:preview|apply)|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
                 if (!_rate_allowed(\%rates, $peer_uid, $now, $limit, $root_read, $rate_window, $rate_bucket)) {
                     if ($request->{operation} eq 'fleet.diagnostics') {
@@ -210,6 +214,9 @@ sub run {
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} eq 'fleet.support_export') {
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'diagnostics.export') }
+                            if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
+                    } elsif ($request->{operation} eq 'fleet.settings.apply') {
+                        eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'instance.configure') }
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} eq 'fleet.command') {
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'cli.execute') }
@@ -473,6 +480,7 @@ sub _rate_bucket_for {
     my $operation = $request->{operation} // '';
     my $username = $request->{username} // '';
     return 'fleet.control' if $operation eq 'fleet.control';
+    return $operation . ':' . $username if $operation =~ /\Afleet\.settings\.(?:preview|apply)\z/;
     return 'fleet.auto_provision:' . $username if $operation eq 'fleet.auto_provision';
     return 'fleet.account_removed:' . $username if $operation eq 'fleet.account_removed';
     return 'fleet.list' if $operation eq 'fleet.list';

@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Errno qw(ENOENT);
 use Cwd qw(realpath);
+use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW :mode :flock);
 use File::Spec;
@@ -2164,15 +2165,94 @@ sub _redis_cli_command {
 }
 
 sub configure {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     my $lock = $self->_acquire_instance_lock($account);
     return _failure('operation_in_progress') if !defined($lock);
     my $current_account = $self->_current_configure_account($account);
     my $response = defined($current_account)
-        ? $self->_configure_locked($current_account, $settings)
+        ? $self->_configure_locked($current_account, $settings, $expected_revision)
         : _failure('account_unavailable');
     close($lock);
     return $response;
+}
+
+sub configure_with_revision {
+    my ($self, $account, $settings, $expected_revision) = @_;
+    return _failure('invalid_request') if !defined($expected_revision)
+        || ref($expected_revision) || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+    return $self->configure($account, $settings, $expected_revision);
+}
+
+sub settings_preview {
+    my ($self, $account) = @_;
+    my $lock = $self->_acquire_instance_lock($account);
+    return _failure('operation_in_progress') if !defined($lock);
+    my $current_account = $self->_current_configure_account($account);
+    my $response;
+    if (!defined($current_account)) {
+        $response = _failure('account_unavailable');
+    } else {
+        my $manifest = $self->_read_manifest($current_account);
+        if (!defined($manifest)) {
+            $response = _failure('instance_unavailable');
+        } else {
+            my ($active, $state) = $self->_systemctl('is-active', $self->_unit_name($account->{name}));
+            my $snapshot = ($active || $state eq 'inactive' || $state eq 'failed')
+                ? $self->_settings_snapshot($current_account, $manifest, $state) : undef;
+            $response = defined($snapshot) ? $snapshot : _failure('instance_unavailable');
+        }
+    }
+    close($lock);
+    return $response;
+}
+
+sub _settings_snapshot {
+    my ($self, $account, $manifest, $state) = @_;
+    return undef if ref($account) ne 'HASH' || ref($manifest) ne 'HASH'
+        || !_valid_settings($manifest->{settings})
+        || !defined($state) || $state !~ /\A(?:active|inactive|failed)\z/;
+    my $live_settings;
+    if ($state eq 'active') {
+        $live_settings = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
+        return undef if !_same_settings($live_settings, $manifest->{settings});
+    }
+    my $effective = $self->{provider_policy}->effective_for($account);
+    return undef if ref($effective) ne 'HASH'
+        || !_is_integer($effective->{max_memory_mib})
+        || $effective->{max_memory_mib} < 8 || $effective->{max_memory_mib} > 64
+        || !_is_integer($effective->{max_clients})
+        || $effective->{max_clients} < 10 || $effective->{max_clients} > 100
+        || !defined($effective->{mode}) || $effective->{mode} !~ /\A(?:report-only|warn|enforce)\z/
+        || !defined($effective->{package_name}) || $effective->{package_name} !~ /\A[a-zA-Z0-9_.-]{1,64}\z/
+        || !defined($effective->{package_source}) || $effective->{package_source} !~ /\A(?:package|default)\z/
+        || !JSON::PP::is_bool($effective->{enabled});
+    my $revision_source = {
+        account => { map { $_ => $account->{$_} } qw(name uid gid plan owner) },
+        manifest => $manifest,
+        live_settings => $live_settings,
+        state => $state,
+        limits => {
+            enabled => $effective->{enabled} ? 1 : 0,
+            package_name => $effective->{package_name},
+            package_source => $effective->{package_source},
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients},
+            mode => $effective->{mode},
+        },
+    };
+    my $revision = sha256_hex(JSON::PP->new->canonical(1)->encode($revision_source));
+    return {
+        success => JSON::PP::true, version => 1,
+        backend => $manifest->{backend}, preset => $manifest->{preset},
+        state => $state eq 'active' ? 'running' : $state eq 'inactive' ? 'stopped' : 'failed',
+        config => { %{$manifest->{settings}} },
+        limits => {
+            enabled => $effective->{enabled} ? JSON::PP::true : JSON::PP::false,
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients}, mode => $effective->{mode},
+        },
+        revision => $revision,
+    };
 }
 
 sub _current_configure_account {
@@ -2195,7 +2275,7 @@ sub _current_configure_account {
 }
 
 sub _configure_locked {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     return _failure('invalid_request') if !_valid_settings($settings);
     my $manifest = $self->_read_manifest($account);
     return _failure('not_configured') if !$manifest;
@@ -2203,10 +2283,22 @@ sub _configure_locked {
     return _failure('instance_unavailable') if !$active && $state ne 'inactive' && $state ne 'failed';
     return _failure('instance_unavailable') if $state eq 'activating' || $state eq 'reloading' || $state eq 'deactivating';
 
+    if (defined($expected_revision)) {
+        return _failure('invalid_request') if ref($expected_revision)
+            || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+        my $snapshot = $self->_settings_snapshot($account, $manifest, $state);
+        return _failure('provider_policy_unavailable') if !defined($snapshot);
+        return _failure('stale_request') if $snapshot->{revision} ne $expected_revision;
+        return _failure('provider_policy_denied') if $settings->{memory_mib} > $snapshot->{limits}->{max_memory_mib}
+            || $settings->{maxclients} > $snapshot->{limits}->{max_clients};
+    }
+
     my $runtime_previous;
     if ($state eq 'active') {
         $runtime_previous = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
         return _failure('configuration_unavailable') if !_valid_settings($runtime_previous);
+        return _failure('stale_request') if defined($expected_revision)
+            && !_same_settings($runtime_previous, $manifest->{settings});
     }
     my $existing_max_clients = $state eq 'active'
         ? $runtime_previous->{maxclients}
