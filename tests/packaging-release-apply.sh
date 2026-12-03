@@ -351,10 +351,15 @@ eval "$(declare -f orm_no_retained_update_transaction \
 orm_no_retained_update_transaction() {
     orm_no_retained_update_transaction_fixture_impl "$ORM_TEST_TARGET_ROOT"
 }
-orm_installation_matches_current_package || {
-    printf 'signed candidate did not exactly match the installed fixture before hook registration.\n' >&2
+if ! orm_installation_matches_current_package; then
+    failed_checks=''
+    orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || failed_checks+=' manifest'
+    orm_installed_files_match_current_package || failed_checks+=' files'
+    orm_current_install_directory_inventory_matches || failed_checks+=' inventory'
+    orm_registration_state || failed_checks+=' registration'
+    printf 'signed candidate did not exactly match the installed fixture before hook registration (checks:%s).\n' "$failed_checks" >&2
     exit 1
-}
+fi
 SH
         # Execute the installer's exact signed-release body after fixture-only path overrides.
         tail -n +4 "$release_root/packaging/install.sh"
