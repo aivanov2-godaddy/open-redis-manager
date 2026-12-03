@@ -911,26 +911,26 @@ final class BrokerClient
                 ], true) ? $decoded : null;
         }
         if ($keys !== [
-            'backend', 'config_auth', 'config_socket', 'config_tcp', 'live_auth',
-            'live_socket', 'live_tcp', 'sampled_at', 'service_state', 'success',
+            'backend', 'config_auth', 'config_plaintext_port', 'config_socket', 'live_auth',
+            'live_plaintext_port', 'live_socket', 'sampled_at', 'service_state', 'success',
             'username', 'version',
         ] || ($decoded['username'] ?? null) !== $username
             || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
             || ($decoded['config_socket'] ?? null) !== 'private_unix'
-            || ($decoded['config_tcp'] ?? null) !== 'disabled'
+            || ($decoded['config_plaintext_port'] ?? null) !== 'disabled'
             || !in_array($decoded['config_auth'] ?? null, ['enabled', 'disabled'], true)
             || !in_array($decoded['service_state'] ?? null,
                 ['running', 'stopped', 'starting', 'stopping', 'failed', 'unknown'], true)
             || !in_array($decoded['live_socket'] ?? null,
                 ['responding', 'configured', 'unexpected', 'unknown'], true)
-            || !in_array($decoded['live_tcp'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_plaintext_port'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
             || !in_array($decoded['live_auth'] ?? null, ['enabled', 'disabled', 'unknown'], true)
             || !is_int($decoded['sampled_at'] ?? null)
             || $decoded['sampled_at'] < time() - 60 || $decoded['sampled_at'] > time() + 5) {
             return null;
         }
         if ($decoded['service_state'] !== 'running'
-            && ($decoded['live_socket'] !== 'unknown' || $decoded['live_tcp'] !== 'unknown'
+            && ($decoded['live_socket'] !== 'unknown' || $decoded['live_plaintext_port'] !== 'unknown'
                 || $decoded['live_auth'] !== 'unknown')) {
             return null;
         }

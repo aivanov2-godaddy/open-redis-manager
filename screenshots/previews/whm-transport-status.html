@@ -82,7 +82,7 @@
 @media(max-width:760px){.orm-security-report{padding:16px}.orm-report-threshold-grid,.orm-report-findings{grid-template-columns:1fr}.orm-report-threshold-form{grid-template-columns:1fr}.orm-report-threshold-form>p,.orm-report-button-secondary{grid-column:1}.orm-report-header h3{font-size:19px}}
 </style><style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body><p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p><section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
           <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
-          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check does not scan host firewall rules, customer applications, or other processes.</p>
+          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
           <form method="post">
             <input type="hidden" name="orm_action" value="fleet.transport.status">
             <label for="orm-transport-account">cPanel account
@@ -90,12 +90,13 @@
             </label>
             <button type="submit">Inspect transport</button>
           </form>
-                                          <p role="status">Checked <strong>ormfixture</strong> (Valkey) at <time datetime="2026-12-03T19:16:49Z">2026-12-03 19:16:49 UTC</time>; 0 seconds ago. Service: <strong>running</strong>.</p>
+                                          <p role="status">Checked <strong>ormfixture</strong> (Valkey) at <time datetime="2026-12-03T19:29:10Z">2026-12-03 19:29:10 UTC</time>; 0 seconds ago. Service: <strong>running</strong>.</p>
             <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
               <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td>Responding; socket type, owner, and mode verified</td></tr>
-              <tr><th scope="row">Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td>Socket endpoint reports port 0</td></tr>
+              <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td>Socket endpoint reports port 0</td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
               <tr><th scope="row">AUTH</th><td>enabled</td><td>Unauthenticated PING requires AUTH</td></tr>
             </tbody></table>
-                          <p role="status">The verified account socket responds and reports port 0. No CSF or host firewall change is indicated by this direct-instance observation. Host firewall policy remains the server administrator's responsibility.</p>
+                          <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
                                 <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
         </section></body></html>
