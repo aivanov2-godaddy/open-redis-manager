@@ -299,6 +299,18 @@ $metrics = $metricsClient->request('instance.metrics');
 $assert($metrics['memory_used_bytes'] === 1048576 && $metrics['keyspace_hits'] === 90
     && $metrics['sampled_at'] === 1794760000 && $metrics['stale'] === false,
     'Parse the exact bounded fresh-metrics response.');
+$metricWithLatency = json_decode($metricResponse, true, 16, JSON_THROW_ON_ERROR);
+$metricWithLatency['ping_latency_us'] = 1250;
+$latencyResponse = json_encode($metricWithLatency, JSON_THROW_ON_ERROR) . "\n";
+$latencyClient = new BrokerClient(static fn (string $request): string => $latencyResponse);
+$assert($latencyClient->request('instance.metrics')['ping_latency_us'] === 1250,
+    'Accept an optional bounded local PING time while preserving legacy metrics responses.');
+foreach ([0, 250001, -1, 1.5, '1250', null] as $invalidLatency) {
+    $metricWithLatency['ping_latency_us'] = $invalidLatency;
+    $invalidResponse = json_encode($metricWithLatency, JSON_THROW_ON_ERROR) . "\n";
+    $invalidClient = new BrokerClient(static fn (string $request): string => $invalidResponse);
+    $assert($invalidClient->request('instance.metrics') === null, 'Reject invalid local PING times.');
+}
 $assert($requests[2] === "{\"operation\":\"instance.metrics\",\"version\":1}\n",
     'Metrics requests contain no account identity or target path.');
 $badMetrics = new BrokerClient(static fn (string $request): string =>
@@ -319,7 +331,7 @@ $assert($badStaleMetrics->request('instance.metrics') === null, 'Reject malforme
 $historyRequests = [];
 $historySamples = [
     ['sampled_at' => 1794760000, 'memory_used_bytes' => 1048576, 'connected_clients' => 2, 'keyspace_hits' => 9, 'keyspace_misses' => 1],
-    ['sampled_at' => 1794763600, 'memory_used_bytes' => 2097152, 'connected_clients' => 3, 'keyspace_hits' => 19, 'keyspace_misses' => 1],
+    ['sampled_at' => 1794763600, 'memory_used_bytes' => 2097152, 'connected_clients' => 3, 'keyspace_hits' => 19, 'keyspace_misses' => 1, 'ping_latency_us' => 1250],
 ];
 $historyClient = new BrokerClient(static function (string $request) use (&$historyRequests, $historySamples): string {
     $historyRequests[] = $request;
@@ -327,7 +339,7 @@ $historyClient = new BrokerClient(static function (string $request) use (&$histo
 });
 $history = $historyClient->metricsHistory('24h');
 $assert($history['history'] === $historySamples && $history['scheduled'] === true,
-    'Parse a bounded hourly history response.');
+    'Parse bounded hourly history with legacy and new latency samples.');
 $assert($historyRequests[0] === "{\"operation\":\"metrics.history\",\"range\":\"24h\",\"version\":1}\n",
     'Send the canonical selected history range without account identifiers.');
 $assert($historyClient->metricsHistory('30d') === null, 'Reject unsupported history ranges before broker I/O.');
@@ -349,6 +361,13 @@ $badHistoryValue = new BrokerClient(static fn (string $request): string =>
     "{\"history\":[{\"sampled_at\":1794760000,\"memory_used_bytes\":-1,\"connected_clients\":1,\"keyspace_hits\":1,\"keyspace_misses\":1}],\"range\":\"24h\",\"scheduled\":true,\"success\":true,\"version\":1}\n"
 );
 $assert($badHistoryValue->metricsHistory('24h') === null, 'Reject negative hourly history values.');
+$badLatencyHistory = $historySamples;
+$badLatencyHistory[1]['ping_latency_us'] = 250001;
+$badLatencyClient = new BrokerClient(static fn (string $request): string =>
+    json_encode(['history' => $badLatencyHistory, 'range' => '24h', 'scheduled' => true,
+        'success' => true, 'version' => 1], JSON_THROW_ON_ERROR) . "\n"
+);
+$assert($badLatencyClient->metricsHistory('24h') === null, 'Reject an out-of-range latency history point.');
 $backupId = 'snapshot-1794760000-a1b2c3d4.rdb';
 $backupRow = ['created_at' => 1794760000, 'id' => $backupId, 'size_bytes' => 4096];
 $backupRequests = [];

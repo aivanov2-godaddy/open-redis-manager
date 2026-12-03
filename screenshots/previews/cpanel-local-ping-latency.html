@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Redis Manager — local PING latency preview</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f7fb; color: #172235; font-family: Arial, sans-serif; }
+    .topbar { height: 62px; display: flex; align-items: center; gap: 14px; padding: 0 34px; color: #fff; background: #18283f; }
+    .brand-icon { width: 35px; height: 35px; }
+    .topbar strong { font-size: 17px; }
+    .topbar span { margin-left: auto; color: #d0d9e6; font-size: 13px; }
+    main { max-width: 1080px; margin: 30px auto; padding: 0 24px; }
+    h1 { margin: 0 0 8px; font-size: 27px; }
+    .subtitle { margin: 0 0 22px; color: #65748a; }
+    .card { padding: 24px; border: 1px solid #dce3ec; border-radius: 12px; background: #fff; box-shadow: 0 4px 18px rgb(23 34 53 / 6%); }
+    .state { display: inline-block; margin: 0; padding: 6px 12px; border-radius: 999px; background: #e9f7ef; color: #176b3a; font-size: 13px; font-weight: 700; }
+    .section-head, .history-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 22px 0 13px; }
+    h2 { margin: 0; font-size: 18px; }
+    .fresh { margin-left: auto; color: #65748a; font-size: 12px; }
+    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metric { min-height: 100px; padding: 16px; border: 1px solid #e2e8f0; border-radius: 9px; background: #fbfcfe; }
+    .metric.latency { border-color: #cabafa; background: #faf8ff; }
+    .label { display: block; color: #59677c; font-size: 13px; line-height: 1.4; }
+    .value { display: block; margin-top: 12px; font-size: 22px; }
+    .metrics-note, .history-note { margin: 14px 0 0; color: #59677c; font-size: 13px; line-height: 1.5; }
+    .history { margin-top: 22px; border-top: 1px solid #e7ebf1; }
+    .ranges { display: flex; gap: 6px; margin-left: auto; }
+    .ranges span { padding: 7px 11px; border: 1px solid #cbd5e1; border-radius: 7px; color: #34445d; font-size: 13px; }
+    .ranges .selected { border-color: #2855d9; background: #2855d9; color: #fff; }
+    .history-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .history-card { padding: 14px; border: 1px solid #e2e8f0; border-radius: 9px; background: #fbfcfe; }
+    .history-card h3 { margin: 0 0 8px; color: #59677c; font-size: 13px; font-weight: 600; }
+    .history-card strong { font-size: 20px; }
+    .history-card svg { display: block; width: 100%; margin-top: 8px; }
+    .history-card p { margin: 2px 0 0; color: #59677c; font-size: 12px; }
+    details { margin-top: 16px; }
+    summary { cursor: pointer; color: #2855d9; font-size: 14px; font-weight: 600; }
+    table { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 13px; }
+    caption { text-align: left; color: #59677c; margin-bottom: 6px; }
+    th, td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+    th { color: #59677c; }
+    .missing { color: #815c20; }
+    .footer { margin: 18px 0; text-align: center; color: #7b8798; font-size: 12px; }
+    @media (max-width: 760px) { main { padding: 0 14px; } .metrics, .history-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .card { padding: 18px; } }
+    @media (max-width: 480px) { .metrics, .history-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar"><img class="brand-icon" src="../../assets/orm-mark.svg" alt=""><strong>Open Redis Manager</strong><span>cPanel · synthetic preview</span></header>
+  <main>
+    <h1>Your cache instance</h1>
+    <p class="subtitle">A private Redis-compatible cache for this cPanel account.</p>
+    <section class="card" aria-label="Synthetic ORM monitoring preview">
+      <p class="state">Running</p>
+      <div class="section-head"><h2>Live usage</h2><span class="fresh">Current sample · 2026-12-03 16:00:00 UTC</span></div>
+      <div class="metrics">
+        <div class="metric"><span class="label">Memory used</span><strong class="value">18.4 MiB</strong></div>
+        <div class="metric"><span class="label">Memory peak</span><strong class="value">22.1 MiB</strong></div>
+        <div class="metric"><span class="label">Connected clients</span><strong class="value">4</strong></div>
+        <div class="metric"><span class="label">Uptime</span><strong class="value">3d 06h</strong></div>
+        <div class="metric"><span class="label">Operations per second</span><strong class="value">126/s</strong></div>
+        <div class="metric"><span class="label">Cache hit ratio</span><strong class="value">97.6%</strong></div>
+        <div class="metric latency"><span class="label">Local Unix-socket PING round trip</span><strong class="value">1.250 ms</strong></div>
+      </div>
+      <p class="metrics-note">PING time measures this server's broker-to-cache socket path, including connection and optional authentication. It does not measure application or network latency. A failed or timed-out probe is unavailable, not zero.</p>
+      <section class="history" aria-labelledby="history-title">
+        <div class="history-head"><h2 id="history-title">Hourly history</h2><div class="ranges" aria-label="Metrics history range"><span class="selected">24 hours</span><span>7 days</span></div></div>
+        <div class="history-grid">
+          <article class="history-card"><h3>Memory used</h3><strong>18.4 MiB</strong><svg viewBox="0 0 300 88" role="img" aria-label="Memory trend"><path d="M8 80H292M8 44H292M8 8H292" fill="none" stroke="#e2e8f0"/><polyline points="8,64 46,51 84,55 122,38 160,33 198,26 236,28 292,14" fill="none" stroke="#d92d20" stroke-width="3"/></svg><p>8 hourly samples</p></article>
+          <article class="history-card"><h3>Connected clients</h3><strong>4</strong><svg viewBox="0 0 300 88" role="img" aria-label="Connected clients trend"><path d="M8 80H292M8 44H292M8 8H292" fill="none" stroke="#e2e8f0"/><polyline points="8,62 46,62 84,38 122,38 160,38 198,25 236,38 292,25" fill="none" stroke="#317a9d" stroke-width="3"/></svg><p>8 hourly samples</p></article>
+          <article class="history-card"><h3>Cache hit ratio</h3><strong>97.6%</strong><svg viewBox="0 0 300 88" role="img" aria-label="Cache hit ratio trend"><path d="M8 80H292M8 44H292M8 8H292" fill="none" stroke="#e2e8f0"/><polyline points="8,40 46,33 84,29 122,31 160,23 198,24 236,19 292,15" fill="none" stroke="#16804a" stroke-width="3"/></svg><p>8 hourly samples</p></article>
+          <article class="history-card"><h3>Local PING round trip</h3><strong>1.250 ms</strong><svg viewBox="0 0 300 88" role="img" aria-label="Local PING latency trend; one unavailable gap is not connected"><path d="M8 80H292M8 44H292M8 8H292" fill="none" stroke="#e2e8f0"/><polyline points="8,46 46,39 84,34" fill="none" stroke="#8b5cf6" stroke-width="3"/><polyline points="160,45 198,36 236,31 292,22" fill="none" stroke="#8b5cf6" stroke-width="3"/></svg><p>7 of 8 hourly samples available</p></article>
+        </div>
+        <p class="history-note">Latest local PING sample: 2026-12-03 16:00:00 UTC.</p>
+        <details open><summary>Local PING latency sample values</summary>
+          <table><caption>Local Unix-socket PING round-trip history, 24h range</caption><thead><tr><th scope="col">Sampled at (UTC)</th><th scope="col">Round trip (ms)</th></tr></thead>
+            <tbody><tr><td>2026-12-03 16:00:00</td><td>1.250</td></tr><tr><td>2026-12-03 15:00:00</td><td>1.180</td></tr><tr><td>2026-12-03 14:00:00</td><td>1.320</td></tr><tr><td>2026-12-03 13:00:00</td><td>1.170</td></tr><tr><td>2026-12-03 12:00:00</td><td class="missing">Unavailable</td></tr></tbody>
+          </table>
+        </details>
+        <p class="history-note">Hourly samples are collected while your cache is running. New instances use the history retention set by your hosting provider.</p>
+      </section>
+    </section>
+    <p class="footer">Synthetic UI preview. No cPanel account or Redis service is connected.</p>
+  </main>
+</body>
+</html>
