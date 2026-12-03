@@ -510,6 +510,51 @@ $legacyFleet = new BrokerClient(static fn (string $request): string =>
 $assert($legacyFleet->requestFleetPage(0) !== null, 'Accept a valid fleet page from an older broker without package context.');
 $assert($fleet->requestFleetPage(-1) === null, 'Reject negative fleet offsets before sending.');
 
+$planRequests = [];
+$planPayload = [
+    'entries' => [
+        ['backend' => 'redis', 'package_backup_retention' => 2, 'gid' => 1000, 'uid' => 10001, 'username' => 'acct01'],
+        ['backend' => 'valkey', 'package_backup_retention' => 3, 'gid' => 1000, 'uid' => 10002, 'username' => 'acct02'],
+    ],
+    'has_more' => false, 'malformed' => 1, 'next_offset' => 2, 'offset' => 0,
+    'scanned' => 2, 'success' => true, 'total' => 2, 'unverified' => 0, 'version' => 1,
+];
+$planClient = new BrokerClient(static function (string $request) use (&$planRequests, &$planPayload): string {
+    $planRequests[] = $request;
+    return json_encode($planPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$planPage = $planClient->requestFleetBackupPlan(0);
+$assert($planRequests[0] === "{\"offset\":0,\"operation\":\"fleet.backup.plan\",\"version\":1}\n",
+    'Send only the fixed root backup-plan request.');
+$assert($planPage !== null && $planPage['entries'][0]['uid'] === 10001
+    && $planPage['malformed'] === 1 && $planPage['has_more'] === false,
+    'Parse verified candidate identities and explicit coverage.');
+$assert($planClient->requestFleetBackupPlan(-1) === null, 'Reject negative plan offsets before broker I/O.');
+$assert(count($planRequests) === 1, 'Do not send malformed plan requests.');
+$planPayload['unverified'] = 1;
+$assert($planClient->requestFleetBackupPlan(0) === null,
+    'Reject a plan whose coverage does not match the candidate count.');
+$planPayload['unverified'] = 0;
+$planPayload['entries'][1]['username'] = 'acct01';
+$assert($planClient->requestFleetBackupPlan(0) === null, 'Reject duplicate candidate identities.');
+$planPayload['entries'][1]['username'] = 'acct02';
+$planPayload['entries'][1]['uid'] = 0;
+$assert($planClient->requestFleetBackupPlan(0) === null, 'Reject unsafe candidate UIDs.');
+$planPayload['entries'][1]['uid'] = 10002;
+$planPayload['entries'][1]['package_backup_retention'] = 30;
+$assert($planClient->requestFleetBackupPlan(0) === null, 'Reject unbounded retention metadata.');
+$planPayload['entries'][1]['package_backup_retention'] = 3;
+$planPayload['has_more'] = true;
+$assert($planClient->requestFleetBackupPlan(0) === null, 'Reject inconsistent pagination metadata.');
+$planPayload['has_more'] = false;
+$planPayload['debug_path'] = '/private';
+$assert($planClient->requestFleetBackupPlan(0) === null, 'Reject unexpected response fields.');
+$legacyPlanClient = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n"
+);
+$assert($legacyPlanClient->requestFleetBackupPlan(0) === null,
+    'Keep older brokers without backup planning unavailable.');
+
 $searchRequests = [];
 $searchRow = ['backend' => 'redis', 'backups' => [], 'backups_available' => true,
     'state' => 'unhealthy', 'username' => 'demo', 'usage' => json_decode('{' . $fleetUsage . '}', true)['usage']];

@@ -16,6 +16,7 @@ my $MAX_HISTORY_ACCOUNTS = 64;
 my $MAX_HISTORY_SAMPLES = 2160;
 my $HISTORY_WORK_BUDGET_SECONDS = 8;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
+my $BACKUP_PLAN_PAGE_SIZE = 16;
 my $MAX_BACKUP_BATCH_TARGETS = 2;
 my $BACKUP_BATCH_COOLDOWN_SECONDS = 5;
 my $BACKUP_ACCOUNT_COOLDOWN_SECONDS = 60;
@@ -274,6 +275,115 @@ sub backup_batch {
         results => \@results,
         succeeded_count => $succeeded,
         success => JSON::PP::true,
+        version => 1,
+    };
+}
+
+# Read-only candidate page for a future asynchronous fleet backup worker.
+# Pages are live reads, not an atomic inventory snapshot or backup authorization.
+# A worker must durably snapshot targets, then re-resolve and recheck each one.
+sub backup_plan_page {
+    my ($self, $offset) = @_;
+    return _failure('invalid_request') if !defined($offset) || ref($offset)
+        || $offset !~ /\A(?:0|[1-9][0-9]{0,4})\z/ || $offset > $MAX_METADATA_ENTRIES;
+    return _failure('operation_failed') if !defined($self->{resolver})
+        || !eval { $self->{resolver}->can('resolve_account') }
+        || !defined($self->{instance_manager})
+        || !eval { $self->{instance_manager}->can('backend') };
+
+    my @root_stat = lstat($self->{instance_root});
+    return _failure('operation_failed') if !@root_stat || !S_ISDIR($root_stat[2])
+        || $root_stat[4] != $self->{expected_owner_uid} || ($root_stat[2] & 0022) != 0;
+    my @names;
+    if (ref($self->{read_names}) eq 'CODE') {
+        @names = eval { $self->{read_names}->($self->{instance_root}) };
+        return _failure('operation_failed') if $@;
+    } else {
+        opendir(my $directory, $self->{instance_root}) or return _failure('operation_failed');
+        while (my $name = readdir($directory)) {
+            next if $name eq '.' || $name eq '..';
+            push @names, $name;
+            if (@names > $MAX_METADATA_ENTRIES) {
+                closedir($directory);
+                return _failure('operation_failed');
+            }
+        }
+        closedir($directory) or return _failure('operation_failed');
+    }
+    return _failure('operation_failed') if @names > $MAX_METADATA_ENTRIES;
+    my (@candidates, $malformed);
+    $malformed = 0;
+    my %seen;
+    for my $name (@names) {
+        return _failure('operation_failed') if !defined($name) || ref($name) || $seen{$name}++;
+        if ($name =~ /\A[a-zA-Z0-9_-]{1,16}\z/) {
+            push @candidates, $name;
+        } elsif ($name ne '.orm-reseller-quota.lock') {
+            ++$malformed;
+        }
+    }
+    @candidates = sort @candidates;
+    my $total = scalar(@candidates);
+    return _failure('invalid_request') if $offset > $total;
+    my $next_offset = $offset + $BACKUP_PLAN_PAGE_SIZE;
+    $next_offset = $total if $next_offset > $total;
+    my (@entries, $unverified);
+    $unverified = 0;
+    if ($offset < $next_offset) {
+        for my $name (@candidates[$offset .. $next_offset - 1]) {
+            my @directory_stat = lstat("$self->{instance_root}/$name");
+            if (!@directory_stat || !S_ISDIR($directory_stat[2])
+                || $directory_stat[4] != $self->{expected_owner_uid}
+                || ($directory_stat[2] & 0027) != 0) {
+                ++$unverified;
+                next;
+            }
+            my $identity = eval { $self->{lookup_name}->($name) };
+            if (ref($identity) ne 'HASH' || !defined($identity->{uid}) || ref($identity->{uid})
+                || $identity->{uid} !~ /\A[1-9][0-9]{0,9}\z/
+                || $identity->{uid} > 4_294_967_295) {
+                ++$unverified;
+                next;
+            }
+            my $account = eval { $self->{resolver}->resolve_account($identity->{uid}) };
+            if (ref($account) ne 'HASH' || !defined($account->{name}) || ref($account->{name})
+                || $account->{name} ne $name
+                || !defined($account->{uid}) || ref($account->{uid})
+                || $account->{uid} !~ /\A[1-9][0-9]{0,9}\z/
+                || $account->{uid} > 4_294_967_295
+                || $account->{uid} != $identity->{uid}
+                || !defined($account->{gid}) || ref($account->{gid})
+                || $account->{gid} !~ /\A[1-9][0-9]{0,9}\z/
+                || $account->{gid} > 4_294_967_295) {
+                ++$unverified;
+                next;
+            }
+            my $backend = eval { $self->{instance_manager}->backend($account) };
+            my $policy = _package_policy_context($self, $account);
+            if (!defined($backend) || ref($backend) || $backend !~ /\A(?:redis|valkey)\z/
+                || !defined($policy)) {
+                ++$unverified;
+                next;
+            }
+            push @entries, {
+                backend => $backend,
+                package_backup_retention => $policy->{backup_retention},
+                gid => 0 + $account->{gid},
+                uid => 0 + $account->{uid},
+                username => $name,
+            };
+        }
+    }
+    return {
+        entries => \@entries,
+        has_more => $next_offset < $total ? JSON::PP::true : JSON::PP::false,
+        malformed => $malformed,
+        next_offset => $next_offset,
+        offset => 0 + $offset,
+        scanned => $next_offset - $offset,
+        success => JSON::PP::true,
+        total => $total,
+        unverified => $unverified,
         version => 1,
     };
 }
