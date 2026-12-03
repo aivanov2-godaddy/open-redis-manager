@@ -17,6 +17,12 @@ repos:
         entry: python bin/lint-php.py
         language: system
         types: [php]
+      - id: packaging-fixture-identity
+        name: Release-apply synthetic account fixture identity
+        entry: python tests/packaging-fixture-identity.py --self-test
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-account-context
         name: cPanel account-context checks
         entry: php tests/cpanel-account-context.php
