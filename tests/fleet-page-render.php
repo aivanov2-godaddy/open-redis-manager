@@ -111,6 +111,11 @@ namespace {
         && str_contains($first, 'data-account="ormfixture1" data-state="running"')
         && str_contains($first, 'data-account="ormfixture3" data-state="unhealthy"'),
         'running filter includes a running row and an unverifiable row without claiming whole-fleet state totals');
+    $assert(str_contains($first, 'id="orm-fleet-batch-create"')
+        && str_contains($first, 'id="orm-fleet-batch-restore"')
+        && str_contains($first, 'Each row shows snapshots retained for that account.')
+        && str_contains($first, 'Per-account usage comes from the last root-owned metrics snapshot.'),
+        'nonempty filtered page retains batch controls and row-specific guidance');
     $assert(str_contains($first, '?offset=4&amp;fleet_query=ormfixture&amp;fleet_state=running'), 'next page preserves filters');
     $assert(!str_contains($first, '>Previous page</a>'), 'first page omits previous link');
     $second = $render(['offset' => '4', 'fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
@@ -119,6 +124,12 @@ namespace {
         && str_contains($second, 'No displayed accounts match the selected state on this scanned page.')
         && !str_contains($second, 'data-account="'),
         'empty filtered page reports scanned identities and keeps the continuation guidance');
+    $assert(!str_contains($second, 'id="orm-fleet-batch-create"')
+        && !str_contains($second, 'id="orm-fleet-batch-restore"')
+        && !str_contains($second, 'Each row shows snapshots retained for that account.')
+        && !str_contains($second, 'Per-account usage comes from the last root-owned metrics snapshot.')
+        && str_contains($second, '<tbody id="orm-fleet-rows">'),
+        'empty filtered page keeps the table while hiding row-only controls and guidance');
     $assert(str_contains($second, '?offset=0&amp;fleet_query=ormfixture&amp;fleet_state=running')
         && str_contains($second, '?offset=8&amp;fleet_query=ormfixture&amp;fleet_state=running'),
         'empty filtered page preserves both navigation directions and filters');
