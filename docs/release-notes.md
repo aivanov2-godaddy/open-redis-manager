@@ -1,5 +1,7 @@
 # Unreleased development notes
 
+- An optional, separately packaged WHMCS addon now accepts ORM's signed v1 provider events into a bounded, account-neutral operator activity view. It defaults to disabled, verifies HMAC/schema/timestamp/replay ID before a durable receipt, and cannot change customers, services, or billing. Receiver fixtures pass; installed WHMCS compatibility is unverified. See the [adapter guide](guides/whmcs-adapter.md).
+
 - Display-only signed updates now preserve the validated lifecycle-lock handoff across the coordinator's sanitized apply subprocess. A regression fixture verifies the child receives only the allowlisted lock fields and retains the inherited descriptor.
 - Signed updates that replace broker code or ORM service units now use a root-only coordinator that closes broker/WHM admissions, quiesces ORM timers and active work, waits out the rate-limit window, applies the reverified plan, and restores the original service states. Its durable journal keeps admissions closed on ambiguity; explicit recovery verifies the installed release and never reapplies it. WHM queues these plans only when the exact coordinator toolchain is installed. Linux fixtures cover inactive and active broker flows, fenced startup, and ambiguous-apply recovery. The RC31/RC32 live canary exercised the signed no-maintenance update job and lock handoff; the maintenance-required service replacement branch remains fixture-validated.
 - The cPanel EA Podman install launcher uses cPanel's bundled PHP runtime, matching the worker shebang and ensuring required POSIX helpers are available when the request originates under EasyApache PHP. Install submission and status share stale-job reconciliation: a dead worker plus verified absence of the requested container marks the job failed before a retry is considered, while active or uncertain workers and unavailable inventory remain fail-closed. The RC22 fixed Redis install completed through the authenticated cPanel flow on one disposable host; see the [live validation record](validation/records/2026-12-02-rc22-cpanel-podman-install-live.md).
@@ -22,7 +24,7 @@
 - The signed-update UI and guide now explain that an installed fixed allowlist cannot preview later packages with new paths, and direct RC17-to-RC18 transitions through the reviewed root-only CLI bootstrap. Signature, allowlist, and manifest conflict checks remain mandatory.
 - The provider-policy broker accepts legacy empty JSON arrays for package and reseller maps as empty maps while continuing to reject non-empty arrays. Existing policy files are read compatibly without a package-update migration.
 
-**Updated:** 2026-12-02
+**Updated:** 2026-12-03
 
 **Current test candidate:** The cPanel test host runs the signed test-only `0.1.0-rc.32` bundle from PR #408 source commit `e3d0bd415806b857d9059728261350f3f5d36f7e`. The sanitized [RC31/RC32 live validation record](validation/records/2026-12-02-rc32-signed-update-live.md) documents the CLI bootstrap and asynchronous update-job canary. This is not a public release; the maintenance-required service replacement branch and wider host compatibility remain separate validation items.
 
