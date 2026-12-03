@@ -14,6 +14,8 @@ final class ApplicationDiscovery
     private const PREFERENCE_FILE = 'application-discovery.json';
     private const PREFERENCE_SCHEMA = 'orm-application-discovery-v1';
     private const PREFERENCES = ['auto', 'reported_present', 'dismissed'];
+    private const DOMAIN_RECORD_KEYS = ['main_domain', 'addon_domain', 'sub_domain', 'parked_domain'];
+    private const DOMAIN_COLLECTION_KEYS = ['addon_domains', 'sub_domains', 'parked_domains', 'domains'];
 
     /**
      * Each application requires multiple fixed markers. Marker files are only
@@ -402,15 +404,20 @@ final class ApplicationDiscovery
         int &$visited,
         int $depth,
         bool &$truncated,
-        bool &$incompleteMetadata
+        bool &$incompleteMetadata,
+        bool $domainRecord = false,
+        bool $domainCollection = false
     ): void {
         if ($depth > self::MAX_API_DEPTH || ++$visited > self::MAX_API_NODES) {
             $truncated = true;
             return;
         }
 
+        $recordRootSeen = false;
         foreach ($node as $key => $value) {
-            if (is_string($key) && strtolower($key) === 'documentroot') {
+            $normalizedKey = is_string($key) ? strtolower($key) : '';
+            if ($normalizedKey === 'documentroot') {
+                $recordRootSeen = true;
                 if (is_string($value)) {
                     $roots[] = $value;
                 } else {
@@ -419,11 +426,19 @@ final class ApplicationDiscovery
                 continue;
             }
             if (is_array($value)) {
-                self::collectDocumentRoots($value, $roots, $visited, $depth + 1, $truncated, $incompleteMetadata);
+                self::collectDocumentRoots($value, $roots, $visited, $depth + 1, $truncated, $incompleteMetadata,
+                    $domainCollection || in_array($normalizedKey, self::DOMAIN_RECORD_KEYS, true),
+                    in_array($normalizedKey, self::DOMAIN_COLLECTION_KEYS, true));
+            } elseif ($domainCollection || in_array($normalizedKey, self::DOMAIN_RECORD_KEYS, true)
+                || in_array($normalizedKey, self::DOMAIN_COLLECTION_KEYS, true)) {
+                $incompleteMetadata = true;
             }
             if ($truncated) {
                 return;
             }
+        }
+        if ($domainRecord && !$recordRootSeen) {
+            $incompleteMetadata = true;
         }
     }
 

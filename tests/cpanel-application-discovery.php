@@ -251,6 +251,25 @@ try {
         $apiMalformed = ApplicationDiscovery::fromLiveApi($malformedApi, 'ormfixture', $fixtureIdentity);
         $assert($apiMalformed['litespeed_cache']['marker_status'] === 'unknown' && !$apiMalformed['truncated'],
             'Treat malformed cPanel document-root metadata as incomplete coverage, even with one verified WordPress root.');
+        $missingDomainRootApi = new class($apiRoot) {
+            public function __construct(private string $root) {}
+            public function uapi(string $module, string $function, array $parameters): array
+            {
+                return ['cpanelresult' => ['result' => ['status' => 1, 'data' => [
+                    'main_domain' => ['domain' => 'primary.invalid', 'documentroot' => $this->root],
+                    'addon_domains' => [['domain' => 'addon.invalid', 'type' => 'addon']],
+                ]]]];
+            }
+        };
+        $apiMissingDomainRoot = ApplicationDiscovery::fromLiveApi($missingDomainRootApi, 'ormfixture', $fixtureIdentity);
+        $assert($apiMissingDomainRoot['applications'] === ['WordPress']
+            && $apiMissingDomainRoot['litespeed_cache']['marker_status'] === 'unknown',
+            'A successful addon-domain record without a document root prevents a conclusive absent plugin result.');
+        $file($apiRoot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
+        $apiPositiveWithMissingRoot = ApplicationDiscovery::fromLiveApi($missingDomainRootApi, 'ormfixture', $fixtureIdentity);
+        $assert($apiPositiveWithMissingRoot['litespeed_cache']['marker_status'] === 'detected',
+            'A verified plugin marker remains detected even when another domain record lacks a root.');
+        @unlink($apiRoot . '/wp-content/plugins/litespeed-cache/litespeed-cache.php');
         $currentUser = @posix_getpwuid(posix_geteuid());
         $username = is_array($currentUser) ? ($currentUser['name'] ?? null) : null;
         if (is_string($username) && preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) === 1) {
