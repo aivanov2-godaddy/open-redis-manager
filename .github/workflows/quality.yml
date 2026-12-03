@@ -155,6 +155,8 @@ jobs:
         run: php tests/whm-live-recovery-form.php --help >/dev/null
       - name: Check live WHM update-reconciliation smoke entry point
         run: php tests/whm-live-update-reconciliation.php --help >/dev/null
+      - name: Check live WHM update-reconciliation local safety guards
+        run: php tests/whm-live-update-reconciliation.php --self-test
       - name: Check live WHM update-reconciliation smoke assertions
         run: python tests/whm-live-update-reconciliation-checks.py
       - name: Check live WHM diagnostics smoke assertions
