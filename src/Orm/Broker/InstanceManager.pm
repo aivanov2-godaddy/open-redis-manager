@@ -2052,9 +2052,31 @@ sub configure {
     my ($self, $account, $settings) = @_;
     my $lock = $self->_acquire_instance_lock($account);
     return _failure('operation_in_progress') if !defined($lock);
-    my $response = $self->_configure_locked($account, $settings);
+    my $current_account = $self->_current_configure_account($account);
+    my $response = defined($current_account)
+        ? $self->_configure_locked($current_account, $settings)
+        : _failure('account_unavailable');
     close($lock);
     return $response;
+}
+
+sub _current_configure_account {
+    my ($self, $account) = @_;
+    return undef if ref($account) ne 'HASH' || !_valid_account($account)
+        || !defined($account->{plan}) || ref($account->{plan})
+        || $account->{plan} !~ /\A[a-zA-Z0-9_.-]{1,64}\z/
+        || !defined($account->{owner}) || ref($account->{owner})
+        || $account->{owner} !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $resolver = $self->{resolver};
+    return undef if !defined($resolver) || !eval { $resolver->can('resolve_name') };
+    my $current = eval { $resolver->resolve_name($account->{name}) };
+    return undef if ref($current) ne 'HASH' || !_valid_account($current)
+        || !defined($current->{plan}) || ref($current->{plan})
+        || !defined($current->{owner}) || ref($current->{owner});
+    for my $field (qw(name uid gid plan owner)) {
+        return undef if $current->{$field} ne $account->{$field};
+    }
+    return $current;
 }
 
 sub _configure_locked {
@@ -2099,6 +2121,14 @@ sub _configure_locked {
                 return _failure($rollback_ok ? 'configuration_failed' : 'configuration_uncertain');
             }
         }
+        my $runtime_applied = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
+        if (!_same_settings($runtime_applied, $settings)) {
+            my $rollback_ok = $self->_rollback_live_settings(
+                $manifest, $runtime_previous, [qw(maxmemory_policy maxclients timeout memory_mib)]
+            );
+            unlink($temporary);
+            return _failure($rollback_ok ? 'configuration_failed' : 'configuration_uncertain');
+        }
     }
 
     if (!$self->_commit_atomic_write($temporary, $manifest->{config})) {
@@ -2123,7 +2153,17 @@ sub _rollback_live_settings {
         my ($parameter, $value) = _redis_parameter($setting, $settings->{$setting});
         $ok = 0 if !$self->_redis_config_set($manifest->{backend}, $manifest->{socket}, $parameter, $value);
     }
-    return $ok;
+    my $restored = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
+    return $ok && _same_settings($restored, $settings);
+}
+
+sub _same_settings {
+    my ($actual, $expected) = @_;
+    return 0 if !_valid_settings($actual) || !_valid_settings($expected);
+    return $actual->{memory_mib} == $expected->{memory_mib}
+        && $actual->{maxclients} == $expected->{maxclients}
+        && $actual->{timeout} == $expected->{timeout}
+        && $actual->{maxmemory_policy} eq $expected->{maxmemory_policy};
 }
 
 sub _redis_config_get {

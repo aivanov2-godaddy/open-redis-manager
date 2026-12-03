@@ -472,6 +472,15 @@ $assert($configurationUnavailable->request('instance.configure', null, $config) 
     'version' => 1,
 ], 'Parse a failure when current runtime settings cannot be read.');
 
+$accountUnavailable = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"account_unavailable\",\"success\":false,\"version\":1}\n"
+);
+$assert($accountUnavailable->request('instance.configure', null, $config) === [
+    'success' => false,
+    'error' => 'account_unavailable',
+    'version' => 1,
+], 'Show a rejected configuration after the trusted account identity changes.');
+
 $extraField = new BrokerClient(static fn (string $request): string =>
     "{\"success\":true,\"state\":\"running\",\"version\":1,\"username\":\"other\"}\n"
 );
