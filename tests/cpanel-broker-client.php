@@ -1005,6 +1005,35 @@ $podmanV2Client = new BrokerClient(static fn (string $request): string =>
     json_encode($podmanV2Payload, JSON_THROW_ON_ERROR) . "\n");
 $assert(($podmanV2Client->requestFleetSummary()['podman_metrics']['counter_window']['reason'] ?? null) === 'first_sample',
     'Accept version-two aggregate counter windows without process or account identifiers.');
+$podmanMeasuredPayload = $podmanV2Payload;
+$podmanMeasuredPayload['podman_metrics']['counter_window'] = array_replace(
+    $podmanMeasuredPayload['podman_metrics']['counter_window'],
+    ['process_count' => 2, 'reason' => 'matched_process_set', 'status' => 'measured',
+        'window_seconds' => 60, 'window_start_at' => $podmanMeasuredPayload['podman_metrics']['sampled_at'] - 60]
+);
+$podmanMeasuredClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($podmanMeasuredPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert(($podmanMeasuredClient->requestFleetSummary()['podman_metrics']['counter_window']['process_count'] ?? null) === 2,
+    'Accept a measured Podman window whose process count matches reached containers.');
+foreach (['too few' => 1, 'too many' => 3] as $case => $processCount) {
+    $mismatchedProcessPayload = $podmanMeasuredPayload;
+    $mismatchedProcessPayload['podman_metrics']['counter_window']['process_count'] = $processCount;
+    $mismatchedProcessClient = new BrokerClient(static fn (string $request): string =>
+        json_encode($mismatchedProcessPayload, JSON_THROW_ON_ERROR) . "\n");
+    $assert($mismatchedProcessClient->requestFleetSummary() === null,
+        'Reject a measured Podman window claiming ' . $case . ' processes.');
+}
+$maximumMeasuredPayload = $podmanMeasuredPayload;
+$maximumMeasuredPayload['podman_metrics']['backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumMeasuredPayload['podman_metrics']['discovered_count'] = 256;
+$maximumMeasuredPayload['podman_metrics']['reachable_count'] = 256;
+$maximumMeasuredPayload['podman_metrics']['sampled_backend_counts'] = ['redis' => 256, 'valkey' => 0];
+$maximumMeasuredPayload['podman_metrics']['sampled_count'] = 256;
+$maximumMeasuredPayload['podman_metrics']['counter_window']['process_count'] = 256;
+$maximumMeasuredClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($maximumMeasuredPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert(($maximumMeasuredClient->requestFleetSummary()['podman_metrics']['counter_window']['process_count'] ?? null) === 256,
+    'Accept a measured Podman window matching the 256-process probe limit.');
 $podmanV2Payload['podman_metrics']['counter_window']['process_token'] = str_repeat('a', 64);
 $unsafePodmanV2Client = new BrokerClient(static fn (string $request): string =>
     json_encode($podmanV2Payload, JSON_THROW_ON_ERROR) . "\n");

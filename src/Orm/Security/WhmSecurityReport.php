@@ -831,7 +831,9 @@ final class WhmSecurityReport
         if ($metrics['version'] === 2) {
             $counterWindow = $metrics['counter_window'] ?? null;
             if (!self::validPodmanCounterWindow($counterWindow, $metrics['sampled_at'], $generatedAt)
-                || ($expectedPartial && $counterWindow['status'] === 'measured')) {
+                || ($expectedPartial && $counterWindow['status'] === 'measured')
+                || ($counterWindow['status'] === 'measured'
+                    && $counterWindow['process_count'] !== $metrics['reachable_count'])) {
                 return false;
             }
         }
