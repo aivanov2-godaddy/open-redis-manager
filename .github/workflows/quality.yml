@@ -8,6 +8,11 @@ on:
     branches:
       - main
 
+# Replace obsolete runs for the same PR; keep main-branch runs independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
