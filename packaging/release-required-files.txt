@@ -57,6 +57,7 @@ bin/orm-metrics-collect.pl
 bin/orm-provider-events-worker.pl
 src/Orm/Broker/AccountResolver.pm
 src/Orm/Broker/BackendPolicy.pm
+src/Orm/Broker/AutoBackendResolver.pm
 src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm

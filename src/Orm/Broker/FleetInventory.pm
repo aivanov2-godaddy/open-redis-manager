@@ -15,6 +15,9 @@ my $MAX_HISTORY_IDENTITY_CHECKS = 256;
 my $MAX_HISTORY_ACCOUNTS = 64;
 my $MAX_HISTORY_SAMPLES = 2160;
 my $HISTORY_WORK_BUDGET_SECONDS = 8;
+my $MAINTENANCE_PAGE_SIZE = 16;
+my $MAINTENANCE_WORK_BUDGET_SECONDS = 10;
+my $MAINTENANCE_JOB_LIFETIME_SECONDS = 3600;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $BACKUP_PLAN_PAGE_SIZE = 16;
 my $MAX_BACKUP_BATCH_TARGETS = 2;
@@ -41,6 +44,9 @@ sub new {
         clock => $args{clock} // sub { time },
         backup_account_last_at => {},
         backup_batch_last_at => undef,
+        maintenance_clock => $args{maintenance_clock} // sub { Time::HiRes::time() },
+        maintenance_id => $args{maintenance_id},
+        maintenance_job => undef,
     }, $class;
 }
 
@@ -89,6 +95,73 @@ sub control {
     };
 }
 
+sub transport_status {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    return _failure('account_unavailable') if ref($account) ne 'HASH'
+        || ($account->{name} // '') ne $username;
+    my $manager = $self->{instance_manager};
+    return _failure('operation_failed') if !defined($manager)
+        || !eval { $manager->can('transport_status') };
+    my $result = eval { $manager->transport_status($account) };
+    return _failure('instance_unavailable') if ref($result) ne 'HASH';
+    return $result if !$result->{success};
+    return { %{$result}, username => $username };
+}
+
+sub settings_preview {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    return _failure('account_unavailable') if ref($account) ne 'HASH'
+        || ($account->{name} // '') ne $username;
+    my $manager = $self->{instance_manager};
+    my $status = eval { $manager->status($account) };
+    return _failure('not_configured') if ref($status) eq 'HASH' && $status->{success}
+        && ($status->{state} // '') eq 'not_configured';
+    return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
+    my $preview = eval { $manager->settings_preview($account) };
+    return _failure('instance_unavailable') if ref($preview) ne 'HASH';
+    return $preview if !$preview->{success};
+    return { %{$preview}, username => $username };
+}
+
+sub settings_apply {
+    my ($self, $username, $revision, $settings) = @_;
+    my $action = 'instance.configure';
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+        || !defined($revision) || ref($revision) || $revision !~ /\A[a-f0-9]{64}\z/
+        || !_valid_support_config($settings);
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    if (ref($account) ne 'HASH' || ($account->{name} // '') ne $username) {
+        my $audited = _audit_event($self, 0, $username, $action, 'account_unavailable', 'unavailable');
+        return _fleet_failure('account_unavailable', $username, $action, $audited);
+    }
+    my $manager = $self->{instance_manager};
+    my $result = eval { $manager->configure_with_revision($account, $settings, $revision) }
+        if defined($manager) && eval { $manager->can('configure_with_revision') };
+    my $state = ref($result) eq 'HASH' && defined($result->{state}) && !ref($result->{state})
+        && $result->{state} =~ /\A(?:running|stopped|failed)\z/ ? $result->{state} : 'unavailable';
+    my $success = ref($result) eq 'HASH' && $result->{success} && $state ne 'unavailable'
+        && _valid_support_config($result->{config})
+        && !grep { $result->{config}->{$_} ne $settings->{$_} }
+            qw(memory_mib maxmemory_policy maxclients timeout);
+    my $error = $success ? 'success' : ref($result) eq 'HASH' && defined($result->{error})
+        && !ref($result->{error}) && $result->{error} =~ /\A(?:account_unavailable|not_configured|instance_unavailable|operation_in_progress|invalid_request|stale_request|provider_policy_unavailable|provider_policy_denied|configuration_unavailable|configuration_storage_unavailable|configuration_failed|configuration_uncertain)\z/
+        ? $result->{error} : 'operation_failed';
+    my $audited = _audit_event($self, 0, $username, $action, $error, $state);
+    return {
+        success => $success ? JSON::PP::true : JSON::PP::false, version => 1,
+        action => $action, username => $username,
+        audit_logged => $audited ? JSON::PP::true : JSON::PP::false,
+        ($success ? (state => $state, config => { %{$result->{config}} }) : (error => $error)),
+    };
+}
+
 sub auto_provision {
     my ($self, $username) = @_;
     return _fleet_failure('invalid_request', 'invalid', 'auto_provision', 0)
@@ -109,7 +182,7 @@ sub auto_provision {
         ? $result->{state} : 'unavailable';
     my $outcome = $result->{success} ? 'success'
         : defined($result->{error}) && !ref($result->{error})
-            && $result->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|storage_unavailable|service_failed|instance_unavailable)\z/
+            && $result->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed|instance_unavailable)\z/
             ? $result->{error} : 'operation_failed';
     my $audited = _audit_event($self, 0, $username, 'auto_provision', $outcome, $state);
     my %response = (
@@ -571,6 +644,223 @@ sub execute_command {
         ? $result->{error} : 'command_unavailable';
     my $audited = _audit_event($self, 0, $username, $action, $error, 'unavailable');
     return _fleet_failure($error, $username, $action, $audited);
+}
+
+sub maintenance_start {
+    my ($self) = @_;
+    my $now = eval { $self->{maintenance_clock}->() };
+    return _failure('operation_failed') if !defined($now) || ref($now)
+        || $now !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $now > 9_999_999_999;
+    my $job = $self->{maintenance_job};
+    if (ref($job) eq 'HASH' && !$job->{finished} && $now <= $job->{expires_at}) {
+        return $self->_maintenance_step(); # Resume the same job; never start a second one.
+    }
+    my ($names, $invalid, $fingerprint) = $self->_maintenance_inventory();
+    return _failure('inventory_unavailable') if ref($names) ne 'ARRAY';
+    my $id = ref($self->{maintenance_id}) eq 'CODE'
+        ? eval { $self->{maintenance_id}->() } : _maintenance_random_id();
+    return _failure('operation_failed') if !defined($id) || ref($id)
+        || $id !~ /\A[a-f0-9]{32}\z/;
+    my $audited = _audit_event($self, 0, 'global', 'maintenance.scan', 'started', 'unavailable');
+    return _failure('audit_unavailable') if !$audited;
+    my %counts = map { $_ => 0 } qw(identity_unavailable manifest_unavailable
+        service_unavailable service_failed service_stopped service_transitioning
+        metrics_stale metrics_unavailable service_running scan_unavailable);
+    $counts{identity_unavailable} = $invalid;
+    $self->{maintenance_job} = {
+        id => $id, names => $names, fingerprint => $fingerprint,
+        index => 0, processed => $invalid, total => @{$names} + $invalid,
+        counts => \%counts, expires_at => $now + $MAINTENANCE_JOB_LIFETIME_SECONDS,
+        finished => 0,
+    };
+    return $self->_maintenance_step();
+}
+
+sub maintenance_next {
+    my ($self, $id) = @_;
+    return _failure('invalid_request') if !defined($id) || ref($id)
+        || $id !~ /\A[a-f0-9]{32}\z/;
+    my $job = $self->{maintenance_job};
+    return _failure('job_unavailable') if ref($job) ne 'HASH' || $job->{id} ne $id;
+    my $now = eval { $self->{maintenance_clock}->() };
+    if (!defined($now) || ref($now) || $now !~ /\A[0-9]+(?:[.][0-9]+)?\z/
+        || $now > $job->{expires_at}) {
+        $self->{maintenance_job} = undef;
+        return _failure('job_expired');
+    }
+    return $self->_maintenance_step();
+}
+
+sub maintenance_cancel {
+    my ($self, $id) = @_;
+    return _failure('invalid_request') if !defined($id) || ref($id)
+        || $id !~ /\A[a-f0-9]{32}\z/;
+    my $job = $self->{maintenance_job};
+    return _failure('job_unavailable') if ref($job) ne 'HASH' || $job->{id} ne $id;
+    my $audited = _audit_event($self, 0, 'global', 'maintenance.scan', 'cancelled', 'unavailable');
+    return _failure('audit_unavailable') if !$audited;
+    $self->{maintenance_job} = undef;
+    return { success => JSON::PP::true, version => 1, cancelled => JSON::PP::true };
+}
+
+sub _maintenance_inventory {
+    my ($self) = @_;
+    my @root = Time::HiRes::lstat($self->{instance_root});
+    return (undef, 0, undef) if !@root || !S_ISDIR($root[2])
+        || $root[4] != $self->{expected_owner_uid} || ($root[2] & 0022) != 0;
+    my @names;
+    if (ref($self->{read_names}) eq 'CODE') {
+        @names = eval { $self->{read_names}->($self->{instance_root}) };
+        return (undef, 0, undef) if $@;
+    } else {
+        opendir(my $directory, $self->{instance_root}) or return (undef, 0, undef);
+        while (my $name = readdir($directory)) {
+            next if $name eq '.' || $name eq '..';
+            push @names, $name;
+            if (@names > $MAX_METADATA_ENTRIES) {
+                closedir($directory);
+                return (undef, 0, undef);
+            }
+        }
+        closedir($directory) or return (undef, 0, undef);
+    }
+    return (undef, 0, undef) if @names > $MAX_METADATA_ENTRIES;
+    my (@valid, $invalid, %seen);
+    $invalid = 0;
+    for my $name (@names) {
+        next if defined($name) && !ref($name) && $name eq '.orm-reseller-quota.lock';
+        if (!defined($name) || ref($name) || $name !~ /\A[a-zA-Z0-9_-]{1,16}\z/) {
+            ++$invalid;
+            next;
+        }
+        return (undef, 0, undef) if $seen{$name}++;
+        push @valid, $name;
+    }
+    @valid = sort @valid;
+    return (\@valid, $invalid, [@root[0, 1, 3, 7, 9, 10]]);
+}
+
+sub _maintenance_random_id {
+    open(my $random, '<:raw', '/dev/urandom') or return undef;
+    my $read = read($random, my $bytes, 16);
+    my $closed = close($random);
+    return defined($read) && $read == 16 && $closed ? unpack('H*', $bytes) : undef;
+}
+
+sub _maintenance_unknown_row {
+    my ($name, $finding) = @_;
+    return { username => $name, backend => 'unknown', state => 'unavailable',
+        metrics_coverage => 'unknown', finding => $finding };
+}
+
+sub _valid_maintenance_row {
+    my ($row, $name) = @_;
+    return 0 if ref($row) ne 'HASH'
+        || join(',', sort keys %{$row}) ne 'backend,finding,metrics_coverage,state,username';
+    for my $field (qw(username backend state metrics_coverage finding)) {
+        return 0 if !defined($row->{$field}) || ref($row->{$field});
+    }
+    return 0 if $row->{username} ne $name || $row->{backend} !~ /\A(?:redis|valkey|unknown)\z/
+        || $row->{state} !~ /\A(?:running|stopped|starting|stopping|failed|unavailable)\z/
+        || $row->{metrics_coverage} !~ /\A(?:fresh|stale|unknown)\z/;
+    my $finding = $row->{finding};
+    return 0 if !defined($finding) || ref($finding)
+        || $finding !~ /\A(?:manifest_unavailable|service_unavailable|service_failed|service_stopped|service_transitioning|metrics_stale|metrics_unavailable|service_running)\z/;
+    return $row->{backend} eq 'unknown' && $row->{state} eq 'unavailable'
+        && $row->{metrics_coverage} eq 'unknown' if $finding eq 'manifest_unavailable';
+    return 0 if $row->{backend} eq 'unknown';
+    return $row->{state} eq 'unavailable' && $row->{metrics_coverage} eq 'unknown'
+        if $finding eq 'service_unavailable';
+    return $row->{state} eq 'failed' && $row->{metrics_coverage} eq 'unknown'
+        if $finding eq 'service_failed';
+    return $row->{state} eq 'stopped' && $row->{metrics_coverage} eq 'unknown'
+        if $finding eq 'service_stopped';
+    return ($row->{state} eq 'starting' || $row->{state} eq 'stopping')
+        && $row->{metrics_coverage} eq 'unknown' if $finding eq 'service_transitioning';
+    return $row->{state} eq 'running' && $row->{metrics_coverage} eq 'stale'
+        if $finding eq 'metrics_stale';
+    return $row->{state} eq 'running' && $row->{metrics_coverage} eq 'unknown'
+        if $finding eq 'metrics_unavailable';
+    return $row->{state} eq 'running' && $row->{metrics_coverage} eq 'fresh'
+        if $finding eq 'service_running';
+    return 1;
+}
+
+sub _maintenance_step {
+    my ($self) = @_;
+    my $job = $self->{maintenance_job};
+    return _failure('job_unavailable') if ref($job) ne 'HASH';
+    my @root = Time::HiRes::lstat($self->{instance_root});
+    if (!@root || !S_ISDIR($root[2]) || $root[4] != $self->{expected_owner_uid}
+        || ($root[2] & 0022) != 0
+        || join(',', @root[0, 1, 3, 7, 9, 10]) ne join(',', @{$job->{fingerprint}})) {
+        $self->{maintenance_job} = undef;
+        return _failure('inventory_changed');
+    }
+    my $deadline = Time::HiRes::time() + $MAINTENANCE_WORK_BUDGET_SECONDS;
+    my (@selected, @accounts, %unknown);
+    while ($job->{index} < @{$job->{names}} && @selected < $MAINTENANCE_PAGE_SIZE) {
+        last if @selected && Time::HiRes::time() >= $deadline;
+        my $name = $job->{names}->[$job->{index}++];
+        push @selected, $name;
+        my @directory = lstat("$self->{instance_root}/$name");
+        if (!@directory || !S_ISDIR($directory[2])
+            || $directory[4] != $self->{expected_owner_uid} || ($directory[2] & 0027) != 0) {
+            $unknown{$name} = _maintenance_unknown_row($name, 'identity_unavailable');
+            next;
+        }
+        my $identity = eval { $self->{lookup_name}->($name) };
+        if (ref($identity) ne 'HASH' || !defined($identity->{uid}) || ref($identity->{uid})
+            || $identity->{uid} !~ /\A[1-9][0-9]*\z/) {
+            $unknown{$name} = _maintenance_unknown_row($name, 'identity_unavailable');
+            next;
+        }
+        my $account = eval { $self->{resolver}->resolve_account($identity->{uid}) };
+        if (ref($account) ne 'HASH' || ($account->{name} // '') ne $name
+            || ($account->{uid} // -1) != $identity->{uid}) {
+            $unknown{$name} = _maintenance_unknown_row($name, 'identity_unavailable');
+            next;
+        }
+        push @accounts, $account;
+    }
+    my $manager = $self->{instance_manager};
+    my $managed = @accounts && defined($manager) && eval { $manager->can('maintenance_rows') }
+        ? eval { $manager->maintenance_rows(\@accounts) } : [];
+    my %managed;
+    if (ref($managed) eq 'ARRAY' && @{$managed} == @accounts) {
+        for my $i (0 .. $#accounts) {
+            my $name = $accounts[$i]->{name};
+            $managed{$name} = _valid_maintenance_row($managed->[$i], $name)
+                ? $managed->[$i] : _maintenance_unknown_row($name, 'scan_unavailable');
+        }
+    } else {
+        $managed{$_->{name}} = _maintenance_unknown_row($_->{name}, 'scan_unavailable') for @accounts;
+    }
+    my @rows;
+    for my $name (@selected) {
+        my $row = $unknown{$name} // $managed{$name}
+            // _maintenance_unknown_row($name, 'scan_unavailable');
+        # Never disclose a candidate name whose cPanel identity could not be verified.
+        push @rows, $row if $row->{finding} ne 'identity_unavailable';
+        ++$job->{counts}->{$row->{finding}};
+        ++$job->{processed};
+    }
+    my $remaining = $job->{total} - $job->{processed};
+    my $incomplete = grep { $job->{counts}->{$_} }
+        qw(identity_unavailable manifest_unavailable service_unavailable
+            metrics_stale metrics_unavailable scan_unavailable);
+    my $coverage = $remaining > 0 || $incomplete ? 'partial' : 'complete';
+    if (!$remaining && !$job->{finished}) {
+        my $audited = _audit_event($self, 0, 'global', 'maintenance.scan', $coverage, 'unavailable');
+        return _failure('audit_unavailable') if !$audited;
+        $job->{finished} = 1;
+    }
+    return {
+        success => JSON::PP::true, version => 1, job_id => $job->{id},
+        coverage => $coverage, scanned => $job->{processed}, total => $job->{total},
+        remaining => $remaining, counts => { %{$job->{counts}} }, entries => \@rows,
+        audit_logged => JSON::PP::true,
+    };
 }
 
 sub recovery_scan {
@@ -1275,9 +1565,12 @@ sub _valid_backup_entry {
 sub _valid_fleet_usage {
     my ($usage) = @_;
     return 0 if ref($usage) ne 'HASH';
-    return 0 if join(',', sort keys %{$usage}) ne join(',', sort qw(
-        connected_clients client_limit memory_limit_bytes memory_used_bytes sampled_at state
-    ));
+    my $keys = join(',', sort keys %{$usage});
+    return 0 if $keys ne 'client_limit,connected_clients,memory_limit_bytes,memory_used_bytes,sampled_at,state'
+        && $keys ne 'client_limit,connected_clients,generation,memory_limit_bytes,memory_used_bytes,sampled_at,state';
+    return 0 if exists($usage->{generation})
+        && (!defined($usage->{generation}) || ref($usage->{generation})
+            || $usage->{generation} !~ /\A(?:verified|changed|unknown)\z/);
     return 0 if !defined($usage->{state}) || ref($usage->{state})
         || $usage->{state} !~ /\A(?:fresh|stale|unknown)\z/;
     for my $field (qw(connected_clients client_limit memory_limit_bytes memory_used_bytes sampled_at)) {
@@ -1341,7 +1634,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|maintenance\.scan|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 
@@ -1350,7 +1643,7 @@ sub audit_rate_limited {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'recovery.scan' if !defined($action) || ref($action)
-        || $action !~ /\A(?:auth\.rotate|cli\.execute|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:auth\.rotate|cli\.execute|maintenance\.scan|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'rate_limited', 'unavailable');
 }
 

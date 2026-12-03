@@ -43,6 +43,7 @@ jobs:
           php tests/account-remove-hook.php
           php tests/hook-delivery-unconfirmed.php
           php tests/backend-discovery.php
+          php tests/backend-policy-store.php
           php tests/cpanel-account-context.php
           php tests/cpanel-application-discovery.php
           php tests/cpanel-broker-client.php
@@ -57,6 +58,7 @@ jobs:
           php tests/cpanel-podman-metrics.php
           php tests/fleet-ui.php
           php tests/fleet-page-render.php
+          php tests/whm-fleet-maintenance.php
           php tests/provider-policy-store.php
           php tests/provider-policy-ui.php
           php tests/release-apply-job.php
@@ -205,6 +207,8 @@ jobs:
         run: php tests/whmcs-adapter.php && php tests/whmcs-adapter-module.php
       - name: Render WHM fleet search navigation
         run: php tests/fleet-page-render.php
+      - name: Check WHM fleet maintenance client contract
+        run: php tests/whm-fleet-maintenance.php
       - name: Check WHM report-only security findings and throttling
         run: php tests/whm-security-report.php
       - name: Check WHM support diagnostics export
@@ -223,6 +227,8 @@ jobs:
         run: php tests/cpanel-application-discovery.php
       - name: Check native backend detection readiness
         run: php tests/backend-discovery.php
+      - name: Check versioned backend policy modes
+        run: php tests/backend-policy-store.php
       - name: Check cPanel first-run setup policy
         run: php tests/cpanel-first-run-setup-policy.php
       - name: Check live populated-data uninstall guard CLI

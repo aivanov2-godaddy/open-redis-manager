@@ -23,6 +23,9 @@ sub parse_request {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.backup.plan', version => 1 };
     }
+    if ($frame =~ /\A\{"operation":"fleet\.transport\.status","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        return { operation => 'fleet.transport.status', username => $1, version => 1 };
+    }
     if ($frame =~ /\A\{"offset":(0|[1-9][0-9]{0,4}),"operation":"fleet\.search","query":"([a-zA-Z0-9_-]{0,16})","state":"(all|running|starting|stopping|stopped|failed|unhealthy)","version":1\}\n\z/) {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.search', query => $2, state => $3, version => 1 };
@@ -38,6 +41,12 @@ sub parse_request {
     }
     if ($frame =~ /\A\{"operation":"fleet\.history","range":"(24h|7d)","version":1\}\n\z/) {
         return { operation => 'fleet.history', range => $1, version => 1 };
+    }
+    if ($frame eq "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n") {
+        return { operation => 'fleet.maintenance.start', version => 1 };
+    }
+    if ($frame =~ /\A\{"job_id":"([a-f0-9]{32})","operation":"fleet\.maintenance\.(next|cancel)","version":1\}\n\z/) {
+        return { job_id => $1, operation => 'fleet.maintenance.' . $2, version => 1 };
     }
     if ($frame =~ /\A\{"operation":"fleet\.auto_provision","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.auto_provision', username => $1, version => 1 };
@@ -94,6 +103,20 @@ sub parse_request {
     }
     if ($frame =~ /\A\{"action":"(start|stop|restart)","operation":"fleet\.control","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { action => $1, operation => 'fleet.control', username => $2, version => 1 };
+    }
+    if ($frame =~ /\A\{"operation":"fleet\.settings\.preview","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        return { operation => 'fleet.settings.preview', username => $1, version => 1 };
+    }
+    if ($frame =~ /\A\{"confirmed":true,"maxclients":([1-9][0-9]{0,2}),"maxmemory_policy":"(allkeys-lru|allkeys-lfu|allkeys-random|volatile-lru|volatile-lfu|volatile-random|volatile-ttl|noeviction)","memory_mib":([1-9][0-9]{0,2}),"operation":"fleet\.settings\.apply","revision":"([a-f0-9]{64})","timeout":(0|[1-9][0-9]{0,2}),"username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        my ($maxclients, $policy, $memory_mib, $revision, $timeout, $username)
+            = (0 + $1, $2, 0 + $3, $4, 0 + $5, $6);
+        return undef if $maxclients < 10 || $maxclients > 100
+            || $memory_mib < 8 || $memory_mib > 64 || $timeout > 300;
+        return {
+            confirmed => 1, maxclients => $maxclients, maxmemory_policy => $policy,
+            memory_mib => $memory_mib, operation => 'fleet.settings.apply',
+            revision => $revision, timeout => $timeout, username => $username, version => 1,
+        };
     }
     if ($frame =~ /\A\{"operation":"fleet\.backup\.create","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.backup.create', username => $1, version => 1 };

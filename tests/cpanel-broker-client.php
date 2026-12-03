@@ -320,6 +320,12 @@ $assert($badMetrics->request('instance.metrics') === null, 'Reject negative metr
 $staleMetricResponse = "{\"commands_per_second\":12,\"connected_clients\":3,\"keyspace_hits\":90,\"keyspace_misses\":10,\"memory_peak_bytes\":2097152,\"memory_used_bytes\":1048576,\"retained\":true,\"sampled_at\":1794760000,\"stale\":true,\"success\":true,\"uptime_seconds\":3600,\"version\":1}\n";
 $staleMetrics = new BrokerClient(static fn (string $request): string => $staleMetricResponse);
 $assert($staleMetrics->request('instance.metrics')['stale'] === true, 'Accept an exact validated stale metrics response.');
+$leakyStaleMetrics = new BrokerClient(static fn (string $request): string =>
+    str_replace('"stale":true', '"config_generation":"' . str_repeat('a', 64)
+        . '","process_generation":"' . str_repeat('b', 32) . '","stale":true', $staleMetricResponse)
+);
+$assert($leakyStaleMetrics->request('instance.metrics') === null,
+    'Reject private generation tokens in a stale metrics broker response.');
 $notRetainedStale = new BrokerClient(static fn (string $request): string =>
     str_replace('"retained":true', '"retained":false', $staleMetricResponse)
 );
@@ -454,6 +460,14 @@ $assert($failed->request('instance.provision') === [
     'error' => 'backend_policy_required',
     'version' => 1,
 ], 'Parse a known failure response.');
+$autoBlocked = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"backend_auto_unsupported\",\"success\":false,\"version\":1}\n"
+);
+$assert($autoBlocked->request('instance.provision') === [
+    'success' => false,
+    'error' => 'backend_auto_unsupported',
+    'version' => 1,
+], 'Surface a fixed Auto-detect refusal without raw discovery evidence.');
 $providerPolicyDenied = new BrokerClient(static fn (string $request): string =>
     "{\"error\":\"provider_policy_denied\",\"success\":false,\"version\":1}\n"
 );
@@ -492,7 +506,7 @@ $multiFrame = new BrokerClient(static fn (string $request): string =>
 $assert($multiFrame->request('instance.status') === null, 'Reject multiple response frames.');
 
 $fleetRequests = [];
-$fleetUsage = '"usage":{"connected_clients":3,"client_limit":100,"memory_limit_bytes":67108864,"memory_used_bytes":1048576,"sampled_at":1794760000,"state":"fresh"}';
+$fleetUsage = '"usage":{"connected_clients":3,"client_limit":100,"generation":"verified","memory_limit_bytes":67108864,"memory_used_bytes":1048576,"sampled_at":1794760000,"state":"fresh"}';
 $fleet = new BrokerClient(static function (string $request) use (&$fleetRequests, $fleetUsage): string {
     $fleetRequests[] = $request;
     return "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\",\"package_policy\":{\"backup_retention\":2,\"enabled\":true,\"max_clients\":40,\"max_databases\":6,\"max_memory_mib\":32,\"package_name\":\"starter\",\"source\":\"package\"}," . $fleetUsage . "}],\"offset\":30,\"success\":true,\"total\":31,\"version\":1}\n";
@@ -502,12 +516,19 @@ $assert($fleetRequests[0] === "{\"offset\":30,\"operation\":\"fleet.list\",\"ver
     'Send only the fixed fleet operation and bounded offset.');
 $assert($fleetPage['total'] === 31 && $fleetPage['entries'][0]['username'] === 'demo'
     && $fleetPage['entries'][0]['usage']['memory_used_bytes'] === 1048576
+    && $fleetPage['entries'][0]['usage']['generation'] === 'verified'
     && $fleetPage['entries'][0]['package_policy']['max_clients'] === 40,
     'Parse a fleet page with validated usage and package-policy context.');
+$legacyFleetUsage = str_replace('"generation":"verified",', '', $fleetUsage);
 $legacyFleet = new BrokerClient(static fn (string $request): string =>
-    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $fleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $legacyFleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
 );
-$assert($legacyFleet->requestFleetPage(0) !== null, 'Accept a valid fleet page from an older broker without package context.');
+$assert($legacyFleet->requestFleetPage(0) !== null, 'Accept an older broker without generation or package context.');
+$badGeneration = str_replace('"generation":"verified"', '"generation":"forged"', $fleetUsage);
+$invalidGeneration = new BrokerClient(static fn (string $request): string =>
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $badGeneration . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+);
+$assert($invalidGeneration->requestFleetPage(0) === null, 'Reject an unrecognized generation status.');
 $assert($fleet->requestFleetPage(-1) === null, 'Reject negative fleet offsets before sending.');
 
 $planRequests = [];
@@ -619,6 +640,67 @@ $assert($controlClient->controlFleetAccount('../root', 'restart') === null
     && $controlClient->controlFleetAccount('demo', 'CONFIG') === null,
     'Reject unsafe target names and actions before broker I/O.');
 $assert(count($controlRequests) === 1, 'Do not send malformed fleet action requests.');
+$settingsRevision = str_repeat('a', 64);
+$settingsConfig = ['memory_mib' => 48, 'maxmemory_policy' => 'allkeys-lru', 'maxclients' => 50, 'timeout' => 0];
+$settingsPreviewPayload = [
+    'backend' => 'redis', 'config' => $settingsConfig,
+    'limits' => ['enabled' => true, 'max_clients' => 100, 'max_memory_mib' => 64, 'mode' => 'enforce'],
+    'preset' => 'generic', 'revision' => $settingsRevision, 'state' => 'running',
+    'success' => true, 'username' => 'demo', 'version' => 1,
+];
+$settingsPreviewRequests = [];
+$settingsPreviewClient = new BrokerClient(static function (string $request) use (&$settingsPreviewRequests, $settingsPreviewPayload): string {
+    $settingsPreviewRequests[] = $request;
+    return json_encode($settingsPreviewPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert($settingsPreviewClient->previewFleetSettings('demo') === $settingsPreviewPayload
+    && $settingsPreviewRequests === ["{\"operation\":\"fleet.settings.preview\",\"username\":\"demo\",\"version\":1}\n"],
+    'Preview one verified account with exact current config and package limits.');
+$assert($settingsPreviewClient->previewFleetSettings('../root') === null && count($settingsPreviewRequests) === 1,
+    'Reject unsafe WHM settings targets before broker I/O.');
+$settingsApplyRequests = [];
+$settingsApplyPayload = ['action' => 'instance.configure', 'audit_logged' => true,
+    'config' => $settingsConfig, 'state' => 'running', 'success' => true, 'username' => 'demo', 'version' => 1];
+$settingsApplyClient = new BrokerClient(static function (string $request) use (&$settingsApplyRequests, $settingsApplyPayload): string {
+    $settingsApplyRequests[] = $request;
+    return json_encode($settingsApplyPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert($settingsApplyClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig) === $settingsApplyPayload,
+    'Accept a verified WHM settings receipt for the selected account and exact submitted values.');
+$assert($settingsApplyRequests === ['{"confirmed":true,"maxclients":50,"maxmemory_policy":"allkeys-lru","memory_mib":48,"operation":"fleet.settings.apply","revision":"'
+    . $settingsRevision . '","timeout":0,"username":"demo","version":1}' . "\n"],
+    'Send only the confirmed fixed settings fields and preview revision.');
+$assert($settingsApplyClient->applyFleetSettings('demo', 'bad', $settingsConfig) === null
+    && $settingsApplyClient->applyFleetSettings('demo', $settingsRevision, [...$settingsConfig, 'databases' => 2]) === null
+    && count($settingsApplyRequests) === 1,
+    'Reject stale-shaped revisions and unsupported fields before broker I/O.');
+$changedSettingsReceipt = $settingsApplyPayload;
+$changedSettingsReceipt['config']['timeout'] = 30;
+$changedSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($changedSettingsReceipt, JSON_THROW_ON_ERROR) . "\n");
+$assert($changedSettingsClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig) === null,
+    'Reject an apply receipt that does not match the submitted settings.');
+$otherSettingsPreview = $settingsPreviewPayload;
+$otherSettingsPreview['username'] = 'other';
+$otherSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($otherSettingsPreview, JSON_THROW_ON_ERROR) . "\n");
+$assert($otherSettingsClient->previewFleetSettings('demo') === null,
+    'Reject a settings preview for a different account.');
+$badSettingsLimits = $settingsPreviewPayload;
+$badSettingsLimits['limits']['max_clients'] = '100';
+$badSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($badSettingsLimits, JSON_THROW_ON_ERROR) . "\n");
+$assert($badSettingsClient->previewFleetSettings('demo') === null,
+    'Reject malformed effective package limits.');
+$staleSettingsClient = new BrokerClient(static fn (string $request): string =>
+    "{\"action\":\"instance.configure\",\"audit_logged\":true,\"error\":\"stale_request\",\"success\":false,\"username\":\"demo\",\"version\":1}\n");
+$assert(($staleSettingsClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig)['error'] ?? null) === 'stale_request',
+    'Report a broker-rejected stale WHM form without claiming a successful change.');
+$olderSettingsBroker = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n");
+$assert(($olderSettingsBroker->previewFleetSettings('demo')['error'] ?? null) === 'invalid_request'
+    && ($olderSettingsBroker->applyFleetSettings('demo', $settingsRevision, $settingsConfig)['error'] ?? null) === 'invalid_request',
+    'Treat an older broker rejection as a verified failure without exposing an edit receipt.');
 $mismatchedControl = new BrokerClient(static fn (string $request): string =>
     "{\"action\":\"stop\",\"state\":\"stopped\",\"success\":true,\"username\":\"other\",\"version\":1}\n"
 );
@@ -1293,5 +1375,62 @@ $batchRestoreResult = $batchRestoreClient->backupFleetBatch('restore', [[
 $assert($batchRestoreRequests[0] === "{\"operation\":\"fleet.backup.batch.restore\",\"targets\":[{\"backup_id\":\"snapshot-1794760000-a1b2c3d4.rdb\",\"username\":\"demo\"}],\"version\":1}\n"
     && ($batchRestoreResult['results'][0]['safety_backup_id'] ?? null) === 'snapshot-1794760001-b2c3d4e5.rdb',
     'Validate that a batch restore is account-scoped and returns its safety snapshot.');
+
+$transportReply = [
+    'backend' => 'redis', 'config_auth' => 'disabled', 'config_socket' => 'private_unix',
+    'config_plaintext_port' => 'disabled', 'live_auth' => 'disabled', 'live_socket' => 'responding',
+    'live_plaintext_port' => 'disabled', 'sampled_at' => time(), 'service_state' => 'running',
+    'success' => true, 'username' => 'demo', 'version' => 1,
+];
+$transportRequests = [];
+$transportClient = new BrokerClient(static function (string $request) use (&$transportReply, &$transportRequests): string {
+    $transportRequests[] = $request;
+    return json_encode($transportReply, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert(($transportClient->requestFleetTransportStatus('demo')['live_plaintext_port'] ?? null) === 'disabled'
+    && $transportRequests === ["{\"operation\":\"fleet.transport.status\",\"username\":\"demo\",\"version\":1}\n"],
+    'Accept a fixed, path-free direct-instance transport response for one account.');
+$transportReply['live_tcp'] = 'disabled';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject a broad TCP field that could be mistaken for TLS or all host listeners.');
+unset($transportReply['live_tcp']);
+$transportReply['live_plaintext_port'] = 'unexpected';
+$assert(($transportClient->requestFleetTransportStatus('demo')['live_plaintext_port'] ?? null) === 'unexpected',
+    'Preserve an unexpected live plaintext port instead of claiming isolation.');
+$transportReply['backend'] = 'valkey';
+$assert(($transportClient->requestFleetTransportStatus('demo')['backend'] ?? null) === 'valkey',
+    'Accept the same bounded live transport contract for Valkey.');
+$transportReply['service_state'] = 'stopped';
+$transportReply['live_plaintext_port'] = 'unknown';
+$transportReply['live_socket'] = 'unknown';
+$transportReply['live_auth'] = 'unknown';
+$assert(($transportClient->requestFleetTransportStatus('demo')['backend'] ?? null) === 'valkey',
+    'Accept a stopped Valkey instance only with unknown live observations.');
+$transportReply['live_plaintext_port'] = 'disabled';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject invented live TCP evidence for a stopped service.');
+$transportReply['live_plaintext_port'] = 'unknown';
+$transportReply['sampled_at'] = time() - 61;
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject stale transport evidence instead of presenting it as current.');
+$transportReply['sampled_at'] = time();
+$transportReply['socket_path'] = '/private/account/redis.sock';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject any private socket path in a status response.');
+unset($transportReply['socket_path']);
+$transportReply['secret'] = str_repeat('s', 43);
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject credential material in a status response.');
+unset($transportReply['secret']);
+$transportReply['live_auth'] = 'maybe';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject an unknown AUTH classification.');
+$assert($transportClient->requestFleetTransportStatus('../root') === null,
+    'Reject path-like account selectors before exchange.');
+$oldTransportClient = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n"
+);
+$assert(($oldTransportClient->requestFleetTransportStatus('demo')['error'] ?? null) === 'invalid_request',
+    'Keep an older broker rejection explicit rather than using saved defaults.');
 
 fwrite(STDOUT, "cPanel broker client checks passed: {$checks}\n");

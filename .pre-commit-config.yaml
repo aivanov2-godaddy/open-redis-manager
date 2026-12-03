@@ -41,6 +41,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-backend-policy-store
+        name: Versioned backend policy checks
+        entry: php tests/backend-policy-store.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-application-discovery
         name: cPanel application discovery checks
         entry: php tests/cpanel-application-discovery.php
@@ -92,6 +98,12 @@ repos:
       - id: php-whm-audit-log
         name: WHM audit log checks
         entry: php tests/whm-audit-log.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-whm-fleet-maintenance
+        name: WHM fleet maintenance client checks
+        entry: php tests/whm-fleet-maintenance.php
         language: system
         pass_filenames: false
         always_run: true

@@ -121,6 +121,17 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.transport.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $transport = eval { $fleet_inventory->transport_status($request->{username}) };
+                $response = ref($transport) eq 'HASH' ? $transport
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.search') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
@@ -151,6 +162,22 @@ sub handle_frame {
             } else {
                 my $history = eval { $fleet_inventory->history($request->{range}) };
                 $response = ref($history) eq 'HASH' ? $history
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, 'global', 'maintenance.scan') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
+                    : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
+                    : 'maintenance_cancel';
+                my $result = eval { $fleet_inventory->$method($request->{job_id}) };
+                $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
@@ -269,6 +296,28 @@ sub handle_frame {
                     $fleet_inventory->control($request->{username}, $request->{action})
                 };
                 $response = ref($control_response) eq 'HASH' ? $control_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} eq 'fleet.settings.preview'
+            || $request->{operation} eq 'fleet.settings.apply') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'instance.configure') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $settings_response = eval {
+                    $request->{operation} eq 'fleet.settings.preview'
+                        ? $fleet_inventory->settings_preview($request->{username})
+                        : $fleet_inventory->settings_apply($request->{username}, $request->{revision}, {
+                            memory_mib => $request->{memory_mib},
+                            maxmemory_policy => $request->{maxmemory_policy},
+                            maxclients => $request->{maxclients}, timeout => $request->{timeout},
+                        })
+                };
+                $response = ref($settings_response) eq 'HASH' ? $settings_response
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }

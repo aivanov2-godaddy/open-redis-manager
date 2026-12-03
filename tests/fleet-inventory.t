@@ -59,6 +59,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
 
     package Local::FleetManager;
     our @STATUS_CALLS;
+    our @TRANSPORT_CALLS;
     our @USAGE_CALLS;
     our @METRICS_CALLS;
     our @CONTROL_CALLS;
@@ -90,6 +91,21 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
         return { success => 1, state => 'not_configured' } if $account->{name} eq 'acct32';
         return { success => 1, state => 'running' } if $account->{name} eq 'acct01';
         return { success => 1, state => 'stopped' };
+    }
+    sub transport_status {
+        my ($self, $account) = @_;
+        push @TRANSPORT_CALLS, $account->{name};
+        return { error => 'instance_unavailable', success => JSON::PP::false, version => 1 }
+            if $account->{name} eq 'acct31';
+        return {
+            backend => $account->{name} eq 'acct02' ? 'valkey' : 'redis',
+            config_auth => 'disabled', config_socket => 'private_unix', config_plaintext_port => 'disabled',
+            live_auth => $account->{name} eq 'acct01' ? 'disabled' : 'unknown',
+            live_socket => $account->{name} eq 'acct01' ? 'responding' : 'unknown',
+            live_plaintext_port => $account->{name} eq 'acct01' ? 'disabled' : 'unknown',
+            sampled_at => time, service_state => $account->{name} eq 'acct01' ? 'running' : 'stopped',
+            success => JSON::PP::true, version => 1,
+        };
     }
     sub start { return _control($_[0], $_[1], 'start', 'running'); }
     sub stop { return _control($_[0], $_[1], 'stop', 'stopped'); }
@@ -167,6 +183,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             memory_used_bytes => $account->{name} eq 'acct01' ? 1048576 : undef,
             sampled_at => $account->{name} eq 'acct01' ? time : undef,
             state => $account->{name} eq 'acct01' ? 'fresh' : 'unknown',
+            ($account->{name} eq 'acct01' ? (generation => 'verified') : ()),
         };
     }
     sub metrics { push @METRICS_CALLS, $_[1]->{name}; die 'live metrics probe must not run from fleet inventory'; }
@@ -289,6 +306,37 @@ my $inventory = Orm::Broker::FleetInventory->new(
 );
 
 my $first = $inventory->page(0);
+my $transport_frame = JSON::PP->new->canonical(1)->encode({
+    operation => 'fleet.transport.status', username => 'acct01', version => 1,
+}) . "\n";
+is(parse_request($transport_frame)->{username}, 'acct01', 'parse the fixed transport-status request');
+ok(!parse_request("{\"operation\":\"fleet.transport.status\",\"username\":\"../root\",\"version\":1}\n"),
+    'reject a path-like transport target');
+my $transport = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $transport_frame, 0, undef, undef, $inventory,
+));
+ok($transport->{success} && $transport->{username} eq 'acct01'
+    && $transport->{live_plaintext_port} eq 'disabled' && $transport->{live_socket} eq 'responding',
+    'root reads one verified direct-instance transport observation');
+is_deeply(\@Local::FleetManager::TRANSPORT_CALLS, ['acct01'],
+    'inspect only the requested account');
+my $transport_denied = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $transport_frame, 10001, undef, undef, $inventory,
+));
+ok(!$transport_denied->{success} && $transport_denied->{error} eq 'not_authorized'
+    && @Local::FleetManager::TRANSPORT_CALLS == 1,
+    'non-root peers cannot inspect another account or invoke the manager');
+my $valkey_transport = $inventory->transport_status('acct02');
+ok($valkey_transport->{success} && $valkey_transport->{backend} eq 'valkey'
+    && $valkey_transport->{service_state} eq 'stopped'
+    && $valkey_transport->{live_plaintext_port} eq 'unknown',
+    'keep stopped Valkey runtime exposure unknown');
+my $unsupported_transport = $inventory->transport_status('acct31');
+ok(!$unsupported_transport->{success} && $unsupported_transport->{error} eq 'instance_unavailable',
+    'an unsupported or unverifiable direct-instance layout yields no transport claim');
+is(Orm::Broker::Server::_rate_bucket_for({
+    operation => 'fleet.transport.status', username => 'acct01',
+}, 5), 'fleet.transport.status:acct01', 'rate-limit transport probes per account');
 ok($first->{success}, 'return a successful fleet page');
 is(scalar @Local::FleetManager::STATUS_CALLS, 4, 'query service state only for the bounded page');
 SKIP: {
@@ -312,6 +360,8 @@ is(Orm::Broker::FleetInventory::_package_policy_context(
 ok($first->{entries}[0]->{backups_available} && @{$first->{entries}[0]->{backups}} == 0,
     'report an available empty per-account snapshot list');
 is($first->{entries}[0]->{usage}->{state}, 'fresh', 'include fixed per-account usage state in each fleet row');
+is($first->{entries}[0]->{usage}->{generation}, 'verified',
+    'retain only the bounded verification state, not the process or config generation token');
 is($first->{entries}[0]->{usage}->{memory_limit_bytes}, 64 * 1024 * 1024,
     'include validated configured memory limits in fleet rows');
 is($first->{entries}[1]->{usage}->{state}, 'unknown', 'leave absent account metrics explicitly unknown');
