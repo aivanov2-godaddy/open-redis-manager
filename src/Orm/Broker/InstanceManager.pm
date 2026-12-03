@@ -3478,11 +3478,13 @@ sub _ping_latency_us {
     my $completed;
     {
         local $SIG{ALRM} = sub { die "latency probe timeout\n" };
+        local $SIG{PIPE} = 'IGNORE';
         $completed = eval {
             Time::HiRes::ualarm($MAX_PING_LATENCY_US);
             $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
             die "latency socket unavailable\n" if !$client;
             binmode($client);
+            $client->autoflush(1);
             if (defined($auth_secret)) {
                 die "latency authentication write failed\n" if !print {$client} _redis_resp_command('AUTH', $auth_secret);
                 die "latency authentication failed\n" if !Orm::Broker::SlowLogReader->expect_simple_ok($client);

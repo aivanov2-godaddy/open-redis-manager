@@ -68,6 +68,74 @@ sub probe_case {
     return ($result, $exit_code);
 }
 
+# The broker must survive a peer that closes after connect but before AUTH or
+# PING is written. A parent/child pipe releases the write only after close.
+sub early_close_case {
+    my ($auth_secret) = @_;
+    my $listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket, Listen => 1)
+        or die "create early-close socket fixture: $!";
+    pipe(my $release_read, my $release_write) or die "create early-close release pipe: $!";
+    pipe(my $attempt_read, my $attempt_write) or die "create early-close attempt pipe: $!";
+    pipe(my $alive_read, my $alive_write) or die "create early-close result pipe: $!";
+    my $pid = fork();
+    die 'fork early-close broker fixture' if !defined($pid);
+    if ($pid == 0) {
+        close($listener);
+        close($release_write);
+        close($attempt_read);
+        close($alive_read);
+        $SIG{PIPE} = sub { POSIX::_exit(13) };
+        my $original_socket_new = IO::Socket::UNIX->can('new');
+        my $original_command = \&Orm::Broker::InstanceManager::_redis_resp_command;
+        {
+            no warnings 'redefine';
+            local *IO::Socket::UNIX::new = sub {
+                my $connected = $original_socket_new->(@_);
+                POSIX::_exit(2) if !$connected;
+                my $released = read_exact($release_read, 1);
+                POSIX::_exit(3) if !defined($released) || $released ne '1';
+                return $connected;
+            };
+            local *Orm::Broker::InstanceManager::_auth_secret_for_socket = sub { return (1, $auth_secret) };
+            local *Orm::Broker::InstanceManager::_redis_resp_command = sub {
+                POSIX::_exit(4) if syswrite($attempt_write, '1', 1) != 1;
+                return $original_command->(@_);
+            };
+            my $result = $manager->_ping_latency_us($account, { backend => 'redis', socket => $socket });
+            POSIX::_exit(5) if defined($result);
+            POSIX::_exit(6) if syswrite($alive_write, '1', 1) != 1;
+        }
+        POSIX::_exit(0);
+    }
+    close($release_read);
+    close($attempt_write);
+    close($alive_write);
+    my $peer = $listener->accept() or die "accept early-close fixture: $!";
+    shutdown($peer, 2);
+    close($peer);
+    syswrite($release_write, '1', 1) == 1 or die 'release early-close broker fixture';
+    close($release_write);
+    my $deadline = Time::HiRes::time() + 3;
+    my $waited = 0;
+    while (Time::HiRes::time() < $deadline) {
+        $waited = waitpid($pid, POSIX::WNOHANG());
+        last if $waited != 0;
+        sleep(0.01);
+    }
+    if ($waited == 0) {
+        kill('KILL', $pid);
+        waitpid($pid, 0);
+    }
+    my $status = $?;
+    my $attempted = read_exact($attempt_read, 1);
+    my $alive = read_exact($alive_read, 1);
+    close($attempt_read);
+    close($alive_read);
+    close($listener);
+    unlink($socket) or die "remove early-close socket fixture: $!";
+    return ($status, $attempted, $alive);
+}
+
 my ($redis_us, $redis_server_exit) = probe_case('redis', "+PONG\r\n", undef, 0);
 ok(defined($redis_us) && $redis_us >= 1 && $redis_us <= 250_000,
     'measure a bounded Redis Unix-socket PING round trip');
@@ -90,6 +158,14 @@ is($bad_server_exit, 0, 'malformed-response fixture completed');
 my ($timed_out, $slow_server_exit) = probe_case('redis', "+PONG\r\n", undef, 0.35);
 ok(!defined($timed_out), 'report a PING that exceeds the 250 ms deadline as unavailable');
 is($slow_server_exit, 0, 'slow fixture completed without a lingering process');
+
+for my $auth_secret (undef, 'fixture-only-secret') {
+    my ($status, $attempted, $alive) = early_close_case($auth_secret);
+    my $operation = defined($auth_secret) ? 'AUTH' : 'PING';
+    is($attempted, '1', "reach the $operation write after the peer closes");
+    is($status, 0, "broker process survives a closed peer during $operation");
+    is($alive, '1', "broker continues after unavailable $operation latency");
+}
 
 ok(!defined($manager->_ping_latency_us($account, { backend => 'other', socket => $socket })),
     'reject a backend outside the fixed Redis/Valkey set before opening a socket');
