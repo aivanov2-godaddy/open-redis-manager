@@ -74,7 +74,7 @@ The recovery tool checks the durable journal, exact installed manifest and file 
 
 After recovery reports completion, return to WHM and submit **Check update status** for the same job ID. ORM verifies the completed journal against the job's release identity, validates the installed manifest and managed-file inventory, confirms no transaction workspace or active or pending apply unit remains, and checks that broker/timer state matches the journal. A verified candidate is recorded as succeeded; a verified rollback is recorded as failed. The job record and maintenance journal remain available for audit. If any evidence is missing, malformed, or mismatched, the job stays recovery-required and blocks another update; preserve the evidence and ask an administrator to review it. If the installed coordinator or recovery tool is missing, use the exact reviewed source revision that created the journal. This path has isolated fixture coverage but still requires validation on a live disposable cPanel host.
 
-On a disposable cPanel host, check the authenticated reconciliation path against a completed maintenance job with:
+From a repository checkout on the disposable cPanel host, run this command from a root shell or with sudo:
 
     sudo php tests/whm-live-update-reconciliation.php --job-id=JOB_ID --confirm-live-reconciliation
 
