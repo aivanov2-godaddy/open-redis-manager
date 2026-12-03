@@ -6,6 +6,7 @@ import fcntl
 import json
 import multiprocessing
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -188,9 +189,7 @@ def check_state_directory_durability():
         assert (state_parent_info.st_dev, state_parent_info.st_ino) in synced, 'persist the new journal-directory entry'
 
 
-def main():
-    if os.geteuid() != 0:
-        raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+def run_fixture_checks(boundary_paths):
     check_state_directory_durability()
     for method in ('spawn', 'forkserver'):
         if method in multiprocessing.get_all_start_methods():
@@ -204,7 +203,8 @@ def main():
                 patch.object(cli, '_fixed_platform', return_value=True), \
                 patch.object(cli, '_rpm_query', return_value=False), \
                 patch.object(cli, '_no_retained_update_transaction', return_value=True), \
-                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext):
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                patch.object(cli.subprocess, 'run') as launch:
             assert cli.status() == {'state': 'running_or_unknown'}, 'a journal without its lock is unknown'
             try:
                 cli.submit()
@@ -212,6 +212,7 @@ def main():
             except JournalError:
                 pass
             assert os.listdir(state) == [], 'unknown status or blocked submit created a lock'
+            launch.assert_not_called()
 
     with tempfile.TemporaryDirectory(prefix='orm-native-missing-state-', dir='/root') as root:
         state = os.path.join(root, 'native-install')
@@ -281,7 +282,8 @@ def main():
                 patch.object(cli, '_fixed_platform', return_value=True), \
                 patch.object(cli, '_rpm_query', side_effect=cli.WorkerError('unknown package state')), \
                 patch.object(cli, '_no_retained_update_transaction', return_value=True), \
-                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext):
+                patch.object(cli, '_lifecycle_lock', side_effect=contextlib.nullcontext), \
+                patch.object(cli.subprocess, 'run') as launch:
             assert cli.status() == {'state': 'running_or_unknown'}, 'unknown RPM query fails closed'
             try:
                 cli.submit()
@@ -289,14 +291,20 @@ def main():
             except JournalError:
                 pass
             assert not os.path.exists(state), 'unknown package state must not create a durable job'
+            launch.assert_not_called()
 
     with tempfile.TemporaryDirectory(prefix='orm-native-unsupported-', dir='/root') as root:
         state = os.path.join(root, 'native-install')
         with patch.object(cli, 'STATE_PARENT', root), patch.object(cli, 'STATE_DIR', state), \
-                patch.object(cli, '_fixed_platform', return_value=False):
+                patch.object(cli, '_fixed_platform', return_value=False), \
+                patch.object(cli.subprocess, 'run') as launch:
+            assert cli.LIFECYCLE_LOCK == boundary_paths['LIFECYCLE_LOCK'] \
+                and cli.UPDATE_DIR == boundary_paths['UPDATE_DIR'], \
+                'unsupported-host case escaped the private lock or update root'
             assert cli.status() == {'state': 'unavailable'}, 'unsupported hosts cannot be offered this installer'
             assert cli.submit() == {'state': 'unavailable'}, 'unsupported hosts cannot create a package job'
             assert not os.path.exists(state), 'unsupported host must not create a durable job'
+            launch.assert_not_called()
 
     for fail in (False, True):
         with tempfile.TemporaryDirectory(prefix='orm-native-queue-', dir='/root') as root:
@@ -338,6 +346,44 @@ def main():
         assert cli.main(['worker', 'a' * 32]) == 1, 'failed worker must exit nonzero'
 
     print('Native package queue persistence and ambiguous-launch checks passed.')
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+    parent = os.lstat('/root')
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o700:
+        raise SystemExit('This fixture requires a private root directory.')
+
+    # Every unpatched CLI default is fixture-local. A failed assertion must not
+    # fall through to the host lock, update journal, package manager or worker.
+    with tempfile.TemporaryDirectory(prefix='orm-native-boundary-', dir='/root') as boundary:
+        info = os.lstat(boundary)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise SystemExit('Native fixture boundary is not private.')
+        paths = {
+            'LIFECYCLE_LOCK': os.path.join(boundary, 'lifecycle.lock'),
+            'STATE_PARENT': os.path.join(boundary, 'state'),
+            'STATE_DIR': os.path.join(boundary, 'state', 'native-install'),
+            'UPDATE_DIR': os.path.join(boundary, 'updates'),
+        }
+
+        def deny_external_command(*_args, **_kwargs):
+            raise AssertionError('Native fixture attempted an unmocked external command.')
+
+        with patch.object(cli, 'LIFECYCLE_LOCK', paths['LIFECYCLE_LOCK']), \
+                patch.object(cli, 'STATE_PARENT', paths['STATE_PARENT']), \
+                patch.object(cli, 'STATE_DIR', paths['STATE_DIR']), \
+                patch.object(cli, 'UPDATE_DIR', paths['UPDATE_DIR']), \
+                patch.object(cli, '_rpm_query', side_effect=deny_external_command), \
+                patch.object(cli, 'run_prepared', side_effect=deny_external_command), \
+                patch.object(cli, 'reconcile_recovery', side_effect=deny_external_command), \
+                patch.object(cli.subprocess, 'run', side_effect=deny_external_command):
+            assert all(getattr(cli, name) == path and path.startswith(boundary + os.sep)
+                       for name, path in paths.items()), 'native fixture defaults escaped their private root'
+            run_fixture_checks(paths)
+            assert all(getattr(cli, name) == path for name, path in paths.items()), \
+                'native fixture did not restore its private defaults'
 
 
 if __name__ == '__main__':
