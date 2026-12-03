@@ -565,6 +565,86 @@ if ($controlRequest) {
         ];
     }
 }
+$fleetSettingsPreview = null;
+$fleetSettingsMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && in_array($_POST['orm_action'] ?? null, ['fleet.settings.preview', 'fleet.settings.apply'], true)) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    $username = $_POST['username'] ?? null;
+    $settingsAction = $_POST['orm_action'];
+    $accountOnPage = false;
+    if (is_string($username) && is_array($fleetPage)) {
+        foreach ($fleetPage['entries'] as $entry) {
+            if ($entry['username'] === $username
+                && in_array($entry['backend'], ['redis', 'valkey'], true)
+                && in_array($entry['state'], ['running', 'stopped', 'failed'], true)) {
+                $accountOnPage = true;
+                break;
+            }
+        }
+    }
+    if (!is_string($username) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+        $fleetSettingsMessage = ['type' => 'error', 'text' => 'Choose a valid account before editing settings.'];
+    } elseif (!$accountOnPage) {
+        $fleetSettingsMessage = ['type' => 'error', 'text' => 'The selected account is no longer on this verified fleet page. Refresh and inspect again.'];
+    } elseif ($settingsAction === 'fleet.settings.preview') {
+        $fleetSettingsPreview = $fleetClient->previewFleetSettings($username);
+        if ($fleetSettingsPreview === null || !$fleetSettingsPreview['success']) {
+            $fleetSettingsPreview = null;
+            $fleetSettingsMessage = ['type' => 'error', 'text' => 'This account has no verified editable ORM instance, or the broker is unavailable. Refresh and try again.'];
+        }
+    } else {
+        $revision = $_POST['revision'] ?? null;
+        $confirmed = $_POST['confirm_settings'] ?? null;
+        $memoryRaw = $_POST['memory_mib'] ?? null;
+        $policyRaw = $_POST['maxmemory_policy'] ?? null;
+        $clientsRaw = $_POST['maxclients'] ?? null;
+        $timeoutRaw = $_POST['timeout'] ?? null;
+        $validNumbers = is_string($memoryRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $memoryRaw) === 1
+            && is_string($clientsRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $clientsRaw) === 1
+            && is_string($timeoutRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $timeoutRaw) === 1;
+        if (!is_string($revision) || preg_match('/\A[a-f0-9]{64}\z/', $revision) !== 1
+            || $confirmed !== '1' || !$validNumbers || !is_string($policyRaw)
+            || !in_array($policyRaw, ['allkeys-lru', 'allkeys-lfu', 'allkeys-random',
+                'volatile-lru', 'volatile-lfu', 'volatile-random', 'volatile-ttl', 'noeviction'], true)) {
+            $fleetSettingsMessage = ['type' => 'error', 'text' => 'Review the settings and confirm the change before submitting.'];
+        } else {
+            $settings = [
+                'memory_mib' => (int) $memoryRaw, 'maxmemory_policy' => $policyRaw,
+                'maxclients' => (int) $clientsRaw, 'timeout' => (int) $timeoutRaw,
+            ];
+            $result = $fleetClient->applyFleetSettings($username, $revision, $settings);
+            if ($result === null) {
+                $fleetSettingsMessage = ['type' => 'error', 'text' => 'The settings response could not be verified. Check live and saved values before retrying.'];
+            } elseif ($result['success']) {
+                $fleetSettingsMessage = [
+                    'type' => 'success',
+                    'text' => 'Settings for ' . $result['username'] . ' were verified and saved.'
+                        . ($result['state'] === 'running' ? ' Live Redis/Valkey values were read back.'
+                            : ' The service is ' . $result['state'] . '; the new values apply on its next start.')
+                        . ($result['audit_logged'] ? '' : ' The audit record could not be confirmed.'),
+                ];
+            } else {
+                $errors = [
+                    'stale_request' => 'Account settings, service state, or package limits changed. Inspect again before saving.',
+                    'provider_policy_denied' => 'The requested memory or client limit exceeds the current package ceiling.',
+                    'account_unavailable' => 'The selected cPanel account could not be verified.',
+                    'operation_in_progress' => 'Another operation is in progress for this account.',
+                    'provider_policy_unavailable' => 'The current package policy or live values could not be verified. No change was applied.',
+                    'instance_unavailable' => 'The instance state or manifest could not be verified. No change was applied.',
+                    'configuration_unavailable' => 'The saved or live configuration could not be verified. No change was applied.',
+                    'configuration_uncertain' => 'The live rollback could not be verified. Inspect the instance before any retry.',
+                    'configuration_failed' => 'The live change failed; previous values were read back.',
+                    'configuration_storage_unavailable' => 'The saved configuration could not be written. Previous live values were read back when running.',
+                ];
+                $fleetSettingsMessage = ['type' => 'error',
+                    'text' => $errors[$result['error']] ?? 'The settings change was rejected. Inspect the account before retrying.'];
+            }
+        }
+    }
+}
 $fleetBackupRequest = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.backup';
 if ($fleetBackupRequest) {
@@ -1041,6 +1121,18 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
+.orm-fleet-settings{width:min(340px,100%);margin-top:10px;padding:12px;border:1px solid #d6dee8;border-radius:9px;background:#f8fafc;color:#1f2937;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-settings summary{font-weight:700;cursor:pointer}
+.orm-fleet-settings p{margin:10px 0;color:#526071}
+.orm-fleet-settings form{display:grid;gap:10px;margin-top:12px}
+.orm-fleet-settings form>label:not(.orm-fleet-settings-confirm){display:grid;gap:4px;font-weight:650}
+.orm-fleet-settings input[type=number],.orm-fleet-settings select{width:100%;min-height:36px;padding:6px 9px;border:1px solid #b9c5d3;border-radius:6px;background:#fff;color:#172536;font:inherit}
+.orm-fleet-settings-confirm{display:flex;align-items:flex-start;gap:8px;font-weight:600}
+.orm-fleet-settings-confirm input{margin-top:3px}
+.orm-fleet-settings button{min-height:36px;padding:7px 11px;border:1px solid #b42318;border-radius:6px;background:#b42318;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.orm-fleet-settings button:disabled{opacity:.5;cursor:not-allowed}
+.orm-fleet-settings :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-settings-warning{padding:9px 10px;border-left:3px solid #b42318;background:#fff4f2}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-history *{box-sizing:border-box}
@@ -1233,6 +1325,9 @@ WHM::header('Open Redis Manager', 0, 0);
       <h2 id="orm-fleet-title">Managed ORM instances</h2>
       <?php if ($fleetControlMessage !== null): ?>
         <p role="<?= $fleetControlMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetControlMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
+      <?php if ($fleetSettingsMessage !== null): ?>
+        <p role="<?= $fleetSettingsMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetSettingsMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
       <?php if ($fleetBackupMessage !== null): ?>
         <p role="<?= $fleetBackupMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetBackupMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
@@ -1539,6 +1634,38 @@ WHM::header('Open Redis Manager', 0, 0);
                     <button type="submit" name="fleet_action" value="stop" onclick="return confirm('Stop the cache for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>? Connected applications may fail until it is started again.')"><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><rect x="4.5" y="4.5" width="11" height="11" rx="1" fill="currentColor"/></svg> Stop</button>
                     <button type="submit" name="fleet_action" value="restart" onclick="return confirm('Restart the cache for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>? Connected applications may briefly lose access.')"><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="M15.7 7.5A6 6 0 0 0 5.3 5.7L3.5 7.5M3.5 4v3.5H7M4.3 12.5a6 6 0 0 0 10.4 1.8l1.8-1.8m0 3.5v-3.5H13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Restart</button>
                   </form>
+                  <?php if (in_array($entry['backend'], ['redis', 'valkey'], true) && in_array($entry['state'], ['running', 'stopped', 'failed'], true)): ?>
+                  <details class="orm-fleet-settings"<?= $fleetSettingsPreview !== null && $fleetSettingsPreview['username'] === $entry['username'] ? ' open' : '' ?>>
+                    <summary>Account settings</summary>
+                    <form method="post" class="orm-fleet-actions">
+                      <input type="hidden" name="orm_action" value="fleet.settings.preview">
+                      <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <button type="submit">Inspect current settings</button>
+                    </form>
+                    <?php if ($fleetSettingsPreview !== null && $fleetSettingsPreview['username'] === $entry['username']): ?>
+                      <?php $accountSettings = $fleetSettingsPreview['config']; $accountLimits = $fleetSettingsPreview['limits']; ?>
+                      <p><strong><?= htmlspecialchars(ucfirst($fleetSettingsPreview['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> is <?= htmlspecialchars($fleetSettingsPreview['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Package ceiling: <?= (int) $accountLimits['max_memory_mib'] ?> MiB and <?= (int) $accountLimits['max_clients'] ?> clients (<?= htmlspecialchars($accountLimits['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> policy). <?= $accountLimits['enabled'] ? '' : 'New provisioning is disabled for this package; existing account settings remain subject to these ceilings.' ?></p>
+                      <form method="post" class="orm-fleet-actions">
+                        <input type="hidden" name="orm_action" value="fleet.settings.apply">
+                        <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <input type="hidden" name="revision" value="<?= htmlspecialchars($fleetSettingsPreview['revision'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <label>Memory (MiB) <input type="number" name="memory_mib" min="8" max="<?= (int) $accountLimits['max_memory_mib'] ?>" value="<?= (int) $accountSettings['memory_mib'] ?>" required></label>
+                        <label>Eviction policy <select name="maxmemory_policy" required>
+                          <?php foreach (['allkeys-lru','allkeys-lfu','allkeys-random','volatile-lru','volatile-lfu','volatile-random','volatile-ttl','noeviction'] as $evictionPolicy): ?>
+                            <option value="<?= $evictionPolicy ?>"<?= $accountSettings['maxmemory_policy'] === $evictionPolicy ? ' selected' : '' ?>><?= $evictionPolicy ?></option>
+                          <?php endforeach; ?>
+                        </select></label>
+                        <label>Client limit <input type="number" name="maxclients" min="10" max="<?= (int) $accountLimits['max_clients'] ?>" value="<?= (int) $accountSettings['maxclients'] ?>" required></label>
+                        <label>Idle timeout (seconds) <input type="number" name="timeout" min="0" max="300" value="<?= (int) $accountSettings['timeout'] ?>" required></label>
+                        <p class="orm-fleet-settings-warning"><?= $fleetSettingsPreview['state'] === 'running'
+                            ? 'Changes apply to the running service immediately. Reducing memory can evict cached keys; changing client or timeout settings can interrupt application work.'
+                            : 'The service is not running. Saved changes apply on its next start.' ?></p>
+                        <label class="orm-fleet-settings-confirm"><input type="checkbox" name="confirm_settings" value="1" required> I reviewed this account, its current values, and the effect of this change.</label>
+                        <button type="submit">Save verified settings</button>
+                      </form>
+                    <?php endif; ?>
+                  </details>
+                  <?php endif; ?>
                 </td>
                 <td>
                   <form method="post" class="orm-fleet-actions">

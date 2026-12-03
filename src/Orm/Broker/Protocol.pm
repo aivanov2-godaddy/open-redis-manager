@@ -95,6 +95,20 @@ sub parse_request {
     if ($frame =~ /\A\{"action":"(start|stop|restart)","operation":"fleet\.control","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { action => $1, operation => 'fleet.control', username => $2, version => 1 };
     }
+    if ($frame =~ /\A\{"operation":"fleet\.settings\.preview","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        return { operation => 'fleet.settings.preview', username => $1, version => 1 };
+    }
+    if ($frame =~ /\A\{"confirmed":true,"maxclients":([1-9][0-9]{0,2}),"maxmemory_policy":"(allkeys-lru|allkeys-lfu|allkeys-random|volatile-lru|volatile-lfu|volatile-random|volatile-ttl|noeviction)","memory_mib":([1-9][0-9]{0,2}),"operation":"fleet\.settings\.apply","revision":"([a-f0-9]{64})","timeout":(0|[1-9][0-9]{0,2}),"username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        my ($maxclients, $policy, $memory_mib, $revision, $timeout, $username)
+            = (0 + $1, $2, 0 + $3, $4, 0 + $5, $6);
+        return undef if $maxclients < 10 || $maxclients > 100
+            || $memory_mib < 8 || $memory_mib > 64 || $timeout > 300;
+        return {
+            confirmed => 1, maxclients => $maxclients, maxmemory_policy => $policy,
+            memory_mib => $memory_mib, operation => 'fleet.settings.apply',
+            revision => $revision, timeout => $timeout, username => $username, version => 1,
+        };
+    }
     if ($frame =~ /\A\{"operation":"fleet\.backup\.create","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.backup.create', username => $1, version => 1 };
     }

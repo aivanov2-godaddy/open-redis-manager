@@ -190,6 +190,22 @@ is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v2' }, 1)
     'share the rate limit between legacy and versioned fleet summaries');
 is(parse_request('{"operation":"fleet.summary.v3","version":1}' . "\n")->{operation},
     'fleet.summary.v3', 'accept the v3 summary request');
+my $fleet_settings_preview_frame = '{"operation":"fleet.settings.preview","username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_preview_frame)->{username}, 'ormtest',
+    'accept a root settings preview for one named account');
+my $fleet_settings_revision = 'a' x 64;
+my $fleet_settings_apply_frame = '{"confirmed":true,"maxclients":50,"maxmemory_policy":"allkeys-lru","memory_mib":48,"operation":"fleet.settings.apply","revision":"'
+    . $fleet_settings_revision . '","timeout":0,"username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_apply_frame)->{memory_mib}, 48,
+    'accept only a confirmed bounded settings change with a snapshot revision');
+ok(!parse_request($fleet_settings_apply_frame =~ s/"confirmed":true/"confirmed":false/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"memory_mib":48/"memory_mib":65/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"maxclients":50/"maxclients":101/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"revision":"[a-f0-9]{64}"/"revision":"stale"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"username":"ormtest"/"username":"..\/root"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"timeout":0/"timeout":301/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"version":1/"extra":1,"version":1/r),
+    'reject unconfirmed, unsafe, over-cap, and noncanonical WHM setting frames');
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v3' }, 1),
     Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1), 'share the v3 summary rate limit');
 my $auto_provision_frame = '{"operation":"fleet.auto_provision","username":"ormauto","version":1}' . "\n";
@@ -2456,6 +2472,23 @@ is($saved_config_after_identity_checks, $saved_config_before_identity_checks,
 my @identity_staged_configs = glob("$etc_instances/ormtest/redis.conf.tmp-*");
 is(scalar @identity_staged_configs, 0,
     'identity and changed policy rejection leave no staged config');
+my $first_settings_preview = $manager->settings_preview($account);
+ok($first_settings_preview->{success}
+    && $first_settings_preview->{backend} eq 'redis'
+    && $first_settings_preview->{state} eq 'running'
+    && $first_settings_preview->{revision} =~ /\A[a-f0-9]{64}\z/
+    && $first_settings_preview->{limits}->{max_memory_mib} == 64,
+    'preview trusted current settings, service state, and package ceiling');
+my $first_settings_revision = $first_settings_preview->{revision};
+is($manager->configure_with_revision($account, $settings, 'bad')->{error}, 'invalid_request',
+    'reject missing or malformed WHM settings revision');
+$runtime_settings{timeout} = 30;
+is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+    'refuse a settings preview when live values drift from the saved manifest');
+is($manager->configure_with_revision($account, $settings, $first_settings_revision)->{error},
+    'provider_policy_unavailable', 'refuse a stale live configuration before any mutation');
+$runtime_settings{timeout} = 0;
+is(scalar @config_calls, $config_calls_before_invalid, 'preview and rejected revisions issue no CONFIG SET');
 $unit_state = 'activating';
 is($manager->dispatch('instance.configure', $account, undef, $settings)->{error},
     'instance_unavailable', 'reject configuration while the service is changing state');
@@ -2482,7 +2515,124 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.c
     'audit successful cPanel configuration without recording submitted setting values');
 my $handler_settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lru', maxclients => 50, timeout => 0 };
 is_deeply(\%runtime_settings, $handler_settings, 'apply the canonical handler request values');
+my @whm_settings_audit;
+my $whm_settings_inventory = Orm::Broker::FleetInventory->new(
+    resolver => $configure_resolver, instance_manager => $manager, expected_owner_uid => $<,
+    audit => sub { push @whm_settings_audit, [@_]; return 1; },
+);
+my $whm_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_settings_preview->{success} && $whm_settings_preview->{username} eq 'ormtest'
+    && $whm_settings_preview->{config}->{maxmemory_policy} eq 'allkeys-lru'
+    && $whm_settings_preview->{revision} ne $first_settings_revision,
+    'root WHM preview reads one verified direct instance and refreshes the revision');
+my $denied_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_settings_preview->{error}, 'not_authorized', 'deny a non-root WHM settings preview');
+is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
+    'audit a denied WHM settings operation without config values');
+my $stale_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$first_settings_revision/r;
+my $calls_before_whm_apply = scalar @config_calls;
+my $stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $stale_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($stale_whm->{error}, 'stale_request', 'reject a WHM edit based on an older saved configuration');
+is(scalar @config_calls, $calls_before_whm_apply, 'stale WHM edit does not touch the live instance');
+open(my $whm_policy_file, '>', $configure_policy_path) or die "write changed WHM policy fixture: $!";
+print {$whm_policy_file} JSON::PP->new->canonical(1)->encode($restricted_configure_policy) . "\n";
+close($whm_policy_file) or die "close changed WHM policy fixture: $!";
+chmod(0600, $configure_policy_path) or die "chmod changed WHM policy fixture: $!";
+my $policy_stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r,
+    0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($policy_stale_whm->{error}, 'stale_request',
+    'reject WHM form data after the verified package policy changes');
+my $lower_ceiling_preview = $whm_settings_inventory->settings_preview('ormtest');
+ok($lower_ceiling_preview->{success} && $lower_ceiling_preview->{limits}->{max_memory_mib} == 32,
+    'show the new effective package ceiling on a fresh preview');
+is($whm_settings_inventory->settings_apply('ormtest', $lower_ceiling_preview->{revision}, $handler_settings)->{error},
+    'provider_policy_denied', 'reject a value above the refreshed package ceiling even in a valid frame');
+is(scalar @config_calls, $calls_before_whm_apply, 'package change and cap denial issue no CONFIG SET');
+unlink($configure_policy_path) or die "remove changed WHM policy fixture: $!";
+my $current_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r;
+my $whm_apply = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_apply->{success} && $whm_apply->{audit_logged}
+    && $whm_apply->{username} eq 'ormtest' && $whm_apply->{state} eq 'running'
+    && $whm_apply->{config}->{memory_mib} == 48,
+    'apply and verify one account-scoped root WHM settings change');
+is_deeply($whm_settings_audit[-1], [0, 'ormtest', 'instance.configure', 'success', 'running'],
+    'audit successful WHM settings changes with fixed metadata only');
+my $denied_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_whm->{error}, 'not_authorized', 'deny a non-root WHM settings apply');
+my $cross_account_whm = $whm_settings_inventory->settings_preview('ormother');
+is($cross_account_whm->{error}, 'account_unavailable',
+    'refuse a settings preview for a name without a matching trusted cPanel identity');
+my $identity_bound_preview = $whm_settings_inventory->settings_preview('ormtest');
+my $identity_bound_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_instance_lock = sub {
+        my $lock = $locked_acquire->(@_);
+        $configure_uid = $test_uid + 1 if defined($lock);
+        return $lock;
+    };
+    $identity_bound_result = $whm_settings_inventory->settings_apply(
+        'ormtest', $identity_bound_preview->{revision}, $handler_settings);
+}
+is($identity_bound_result->{error}, 'account_unavailable',
+    'reject WHM settings apply when the trusted UID changes during lock acquisition');
+$configure_uid = $test_uid;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_read_manifest = sub { return undef };
+    is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+        'refuse a malformed or unverified managed-instance manifest');
+}
+my %whm_settings_rates;
+ok(Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 100, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && !Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'other' }, 5)),
+    'rate-limit WHM settings applies per account without blocking another account');
+$unit_state = 'inactive';
+my $state_stale_whm = $whm_settings_inventory->settings_apply(
+    'ormtest', $whm_settings_preview->{revision}, $handler_settings);
+is($state_stale_whm->{error}, 'stale_request',
+    'reject a WHM edit when the service stopped after the running preview');
+my $stopped_whm_preview = $whm_settings_inventory->settings_preview('ormtest');
+is($stopped_whm_preview->{state}, 'stopped', 'show a freshly observed stopped service in the settings preview');
+my $config_calls_before_stopped_apply = scalar @config_calls;
+my $stopped_whm_apply = $whm_settings_inventory->settings_apply(
+    'ormtest', $stopped_whm_preview->{revision}, $handler_settings);
+ok($stopped_whm_apply->{success} && $stopped_whm_apply->{state} eq 'stopped'
+    && scalar(@config_calls) == $config_calls_before_stopped_apply,
+    'save stopped-account settings for the next start without sending live CONFIG SET');
+$unit_state = 'active';
 my $readback_settings = { memory_mib => 56, maxmemory_policy => 'allkeys-lfu', maxclients => 60, timeout => 90 };
+$ack_without_apply_once = ['timeout', 90];
+my $failed_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+my $failed_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $failed_whm_revision, $readback_settings);
+is($failed_whm_apply->{error}, 'configuration_failed',
+    'WHM settings apply does not claim success after a live readback mismatch');
+is_deeply(\%runtime_settings, $handler_settings,
+    'WHM settings apply restores prior live values after a rejected live change');
+my $uncertain_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+$fail_config_get_after_set_always = 1;
+my $uncertain_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $uncertain_whm_revision, $readback_settings);
+is($uncertain_whm_apply->{error}, 'configuration_uncertain',
+    'WHM settings apply reports an unverified rollback without claiming success');
+$fail_config_get_after_set_always = 0;
+undef $fail_config_get;
+%runtime_settings = %{$handler_settings};
 $ack_without_apply_once = ['timeout', 90];
 is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
     'configuration_failed', 'reject acknowledged CONFIG SET when the live readback does not match');
