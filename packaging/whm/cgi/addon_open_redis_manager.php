@@ -18,6 +18,7 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReportP
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
 
@@ -1040,6 +1041,11 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-entry h1{display:flex;align-items:center;gap:10px}
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-health{margin:12px 0;padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f8fafc}
+.orm-fleet-health p{margin:4px 0}
+.orm-fleet-health summary{cursor:pointer;font-weight:650}
+.orm-fleet-health summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-health ul{margin:8px 0 0;padding-left:20px}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -1478,7 +1484,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php if ($fleetPage['total'] > 0): ?>
         <?php if ($fleetPageCount > 0): ?>
         <p>Each row shows snapshots retained for that account. Migration is available for running Redis instances only. Stop all application writers before using it; service connections will be interrupted while the snapshot is validated and the backend is switched.</p>
-        <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes; older retained samples are stale. Missing or invalid samples are unknown and are never treated as zero.</p>
+        <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes; older retained samples are stale. Missing or invalid samples are unknown and are never treated as zero. Advisory health uses the same four checks and thresholds as cPanel, but these direct-instance snapshots do not include hit/miss counters; that check is unknown. EA Podman containers and application connectivity are not scored.</p>
         <?php endif; ?>
         <?php if ($fleetBatchMessage !== null): ?><p role="<?= $fleetBatchMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetBatchMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
         <?php if ($fleetPageCount > 0): ?>
@@ -1503,6 +1509,7 @@ WHM::header('Open Redis Manager', 0, 0);
               <tr><td colspan="9"><p role="status">No displayed accounts match the selected state on this scanned page. Check another page or change the filter.</p></td></tr>
             <?php endif; ?>
             <?php foreach ($fleetPage['entries'] as $entry): ?>
+              <?php $healthGuidance = \Orm\Cpanel\HealthGuidance::buildForFleetEntry($entry); ?>
               <tr data-account="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" data-state="<?= htmlspecialchars($entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                 <th scope="row"><label><input type="checkbox" name="accounts[]" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" form="orm-fleet-batch-create"<?= $entry['state'] === 'running' ? '' : ' disabled' ?>> <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> <span class="orm-visually-hidden">for batch snapshot</span></label><br><label><input type="checkbox" name="accounts[]" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" form="orm-fleet-batch-restore"<?= $entry['state'] === 'running' && $entry['backups_available'] && $entry['backups'] !== [] ? '' : ' disabled' ?>> Select for batch restore</label></th>
                 <td><?= htmlspecialchars(ucfirst($entry['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
@@ -1523,6 +1530,27 @@ WHM::header('Open Redis Manager', 0, 0);
                   <?php if ($entry['usage']['sampled_at'] !== null): ?>
                     <p>Sampled <time datetime="<?= gmdate('c', $entry['usage']['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $entry['usage']['sampled_at']) ?> UTC</time></p>
                   <?php endif; ?>
+                  <div class="orm-fleet-health">
+                    <p><strong>Recent-sample advisory:</strong>
+                      <?php if ($healthGuidance['score']['value'] !== null): ?>
+                        <?= (int) $healthGuidance['score']['value'] ?>/100 · <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks evaluated
+                      <?php else: ?>Unavailable — service or current metric evidence is insufficient<?php endif; ?>
+                    </p>
+                    <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
+                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'recent sample (&lt;15 min)' : 'stale or unavailable' ?>.
+                      Application connectivity: not checked.</p>
+                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
+                    <details><summary>Evidence: <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks
+                      <?php if ($healthGuidance['sample_age_seconds'] !== null): ?>· sample age <?= (int) $healthGuidance['sample_age_seconds'] ?> seconds<?php endif; ?>
+                    </summary>
+                      <ul>
+                        <?php foreach (['service' => 'Verified running service', 'memory' => 'Memory below 85% of configured limit', 'clients' => 'Clients below 85% of configured limit', 'hit_ratio' => 'Cumulative hit ratio at least 50% after 100 lookups'] as $checkKey => $checkLabel): ?>
+                          <li><?= htmlspecialchars($checkLabel, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>: <?= htmlspecialchars($healthGuidance['checks'][$checkKey], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li>
+                        <?php endforeach; ?>
+                      </ul>
+                      <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
+                    </details>
+                  </div>
                   <?php $packagePolicy = $entry['package_policy'] ?? null; ?>
                   <?php if (!is_array($packagePolicy)): ?>
                     <p><strong>Package policy:</strong> Unknown; the root-owned policy could not be verified.</p>

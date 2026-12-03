@@ -51,6 +51,7 @@ jobs:
           php tests/cpanel-diagnostic-report.php
           php tests/cpanel-first-run-setup-policy.php
           php tests/cpanel-health-guidance.php
+          php tests/whm-health-guidance.php
           php tests/cpanel-podman-cache-discovery.php
           php tests/cpanel-podman-lifecycle.php
           php tests/cpanel-podman-metrics.php
@@ -216,6 +217,8 @@ jobs:
         run: php tests/cpanel-diagnostic-report.php
       - name: Check cPanel health guidance
         run: php tests/cpanel-health-guidance.php
+      - name: Check WHM health guidance
+        run: php tests/whm-health-guidance.php
       - name: Check cPanel application discovery
         run: php tests/cpanel-application-discovery.php
       - name: Check native backend detection readiness
