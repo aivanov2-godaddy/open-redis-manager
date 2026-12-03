@@ -33,9 +33,11 @@ The cPanel plugin page executes with cPanel's internal PHP runtime. EasyApache P
 |---|---|---|
 | cPanel internal PHP | cPanel & WHM 130 and later currently include internal PHP 8.4. Older cPanel releases use their release-specific internal runtime. | GitHub CI runs PHP syntax checks and deterministic PHP contract tests on CLI PHP 8.1 and 8.4. On one cPanel 138.0 build 29 host, the source-matched report-engine and policy-store fixture suites also passed under bundled PHP 8.4.28 (36 and 12 checks, respectively), including POSIX file-safety checks. See the [runtime contract record](records/2026-11-30-cpanel-php84-report-contract.md). This is selected runtime evidence only; no cPanel runtime release matrix is established. |
 | EasyApache 4 domain PHP | cPanel currently documents PHP 7.4 and PHP 8.1–8.5. | Not validated across versions, extensions, handlers, or socket visibility. These versions are application runtimes, not the ORM page runtime. |
-| CloudLinux Alt-PHP / PHP Selector | Versions vary by CloudLinux release. PHP Selector requires CageFS, Alt-PHP, initialized/enabled CageFS, and a compatible handler; consult the current CloudLinux compatibility matrix. | Not validated. ORM socket visibility and client-extension behavior under CageFS/PHP Selector have not been exercised. |
+| CloudLinux Alt-PHP / PHP Selector | Versions vary by CloudLinux release. Normal PHP Selector use requires Alt-PHP, initialized/enabled CageFS, and a compatible handler. CloudLinux also documents a special single-user setup without CageFS that changes host security behavior; it is a separate validation target, not an ORM support claim. | Not validated. ORM socket visibility and client-extension behavior under CageFS/PHP Selector have not been exercised. |
 
 Sources: [cPanel internal PHP](https://docs.cpanel.net/knowledge-base/general-systems-administration/cpanel-php/), [EasyApache PHP versions](https://docs.cpanel.net/ea4/php/about-php/), [CloudLinux PHP Selector requirements](https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/).
+
+See the [CloudLinux/CageFS disposable validation plan](cloudlinux-cagefs-plan.md) for the separate domain-runtime and socket checks. cPanel's [EA4 container support page](https://docs.cpanel.net/ea4/containers/easyapache-4-containers/) still excludes CloudLinux from its supported Podman host set; CageFS/Alt-PHP direct-instance tests do not establish EA Podman support.
 
 ## cPanel theme integration
 

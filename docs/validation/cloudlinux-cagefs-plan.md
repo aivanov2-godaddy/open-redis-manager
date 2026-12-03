@@ -1,0 +1,49 @@
+# CloudLinux and CageFS disposable validation plan
+
+**Status:** planning only. No CloudLinux, CageFS, Alt-PHP, PHP Selector, or CloudLinux EA Podman combination is supported by ORM yet. This plan tracks [issue #450](https://github.com/aivanov2-godaddy/open-redis-manager/issues/450); it is not an installed test record.
+
+Run the matrix only on a snapshotted, dedicated CloudLinux/cPanel clone with two newly created disposable accounts. Verify their exact identity and paths before every test and cleanup. The shared cPanel host and all existing accounts are outside this plan. Keep account names, domains, socket paths, credentials, and raw logs in a private test record; publish only sanitized versions and outcomes.
+
+## Separate runtimes and transport
+
+The ORM cPanel page runs under cPanel's internal PHP. A website runs under its **domain-selected** EasyApache PHP or CloudLinux Alt-PHP and handler. A successful ORM page or account-shell PHP CLI check does not prove that the website handler can load `redis` or see the account-private Unix socket. Check all three contexts separately. [cPanel's MultiPHP Manager](https://docs.cpanel.net/whm/software/multiphp-manager-for-whm/) identifies domain PHP and PHP-FPM settings; [CloudLinux's PHP Selector requirements](https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/) identify Alt-PHP, CageFS, and compatible-handler prerequisites.
+
+Use only ORM-managed **direct** Redis/Valkey instances for the CloudLinux socket matrix. [cPanel's EA4 container documentation](https://docs.cpanel.net/ea4/containers/easyapache-4-containers/) currently excludes CloudLinux from its supported Podman host set. A CageFS/direct-instance result cannot be reused as EA Podman evidence.
+
+## Candidate rows
+
+Every row is **not run**. Pin the exact CloudLinux, cPanel, CageFS, Alt-PHP, PHP extension, handler, Redis/Valkey, and ORM commit/package versions in the eventual record.
+
+| Fixture and runtime state | Expected evidence before a support claim |
+|---|---|
+| CageFS enabled for both disposable accounts; compatible handler; selected Alt-PHP with Redis extension enabled; direct Redis | Exact account and domain runtime identity, extension loaded under both CageFS CLI and actual website handler, account A socket visible and PING succeeds, account B socket inaccessible from A, ORM service lifecycle unchanged by probes. |
+| Same layout with direct Valkey | Same observations; independently verify the Redis-compatible PHP client can PING that Valkey instance. Do not infer this from the Redis row. |
+| Extension absent or disabled for the selected Alt-PHP version | Website handler reports extension unavailable and no successful application connection; ORM service remains available to its owner. |
+| Extension enabled but CageFS view stale | On the disposable clone only, capture the failed pre-refresh probe, perform a separately approved and reviewed CageFS refresh, then capture the post-refresh probe and service impact. No refresh is part of ORM's current installer. |
+| CageFS disabled for the disposable account; domain uses a selected EasyApache PHP version | Test that specific PHP package/handler and direct socket independently. This is not a PHP Selector/CageFS result. |
+| CloudLinux's special single-user PHP Selector mode without CageFS | Separate clone only. CloudLinux documents changes to link traversal protection and CageFS service state for this mode; do not activate it on a shared host or treat it as normal Selector support. |
+| EA Podman Redis/Valkey on CloudLinux | No ORM support row while cPanel's EA4 container support page excludes CloudLinux. Record vendor status separately from direct-instance tests. |
+
+## Read-only inventory and probes
+
+Replace `FIXTURE` only after confirming it names the newly created disposable account. These commands read platform state; an unavailable command or package is an explicit result, not a reason to run an installer. CloudLinux documents the `cagefsctl` and `selectorctl` query forms in its [CLI reference](https://docs.cloudlinux.com/cloudlinuxos/command-line_tools/).
+
+```sh
+cat /etc/os-release
+/usr/local/cpanel/cpanel -V
+rpm -q cagefs lvemanager
+/usr/sbin/cagefsctl --cagefs-status
+/usr/sbin/cagefsctl --user-status FIXTURE
+/usr/bin/selectorctl --user-current --user=FIXTURE
+/usr/bin/selectorctl --list-user-extensions --user=FIXTURE --version=8.3
+```
+
+Also record the fixture domain's selected PHP version and handler in WHM MultiPHP Manager. Confirm the extension package for **that** PHP runtime from the vendor package inventory, then test `extension_loaded('redis')` in a CageFS account command **and** a private fixture-only website request. For a direct-instance socket probe, run the selected PHP binary as the fixture user inside CageFS, supply only that fixture's ORM-displayed socket path to `Redis::connect(socket, 0, 1.0)`, and call `PING`. CloudLinux documents `/sbin/cagefs_enter_user FIXTURE command` for this account context; do not use its `--root` option. Repeat from the actual domain handler. Return only fixed booleans/status codes, not the socket path, configuration, or credentials. Verify the cross-account socket connection fails.
+
+The website probe must be restricted to the disposable fixture, removed afterward, and never expose its details publicly. A CLI-only result is insufficient because the domain's handler and PHP extension selection may differ. Test lifecycle separately with a fresh cPanel session and verified fixture identity; record before/after state and account-private file ownership without Redis keys or values.
+
+## Refresh and release gate
+
+CloudLinux says `cagefsctl --update` updates the CageFS skeleton after PHP configuration or software changes. It is a host-wide operation, so ORM must not run it automatically or present a per-account refresh as harmless. Any future administrator-controlled flow needs a clone snapshot, exact package/selector/CageFS preflight, service-impact review, bounded execution, post-refresh verification, and rollback plan before implementation. [CloudLinux's CageFS documentation](https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/) and [CLI reference](https://docs.cloudlinux.com/cloudlinuxos/command-line_tools/) are the source for that operation.
+
+For each candidate, record exact source commit and installed-file match, version tuple, read-only inventory results, CLI and HTTP handler results, socket visibility/ownership, negative isolation test, lifecycle results, any refresh impact, and cleanup. Use the [sanitized record template](record-template.md). Only a reviewed, source-matched record plus an explicit compatibility-matrix update can promote a row from **not run** to supported.
