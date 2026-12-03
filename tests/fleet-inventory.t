@@ -99,10 +99,10 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
             if $account->{name} eq 'acct31';
         return {
             backend => $account->{name} eq 'acct02' ? 'valkey' : 'redis',
-            config_auth => 'disabled', config_socket => 'private_unix', config_tcp => 'disabled',
+            config_auth => 'disabled', config_socket => 'private_unix', config_plaintext_port => 'disabled',
             live_auth => $account->{name} eq 'acct01' ? 'disabled' : 'unknown',
             live_socket => $account->{name} eq 'acct01' ? 'responding' : 'unknown',
-            live_tcp => $account->{name} eq 'acct01' ? 'disabled' : 'unknown',
+            live_plaintext_port => $account->{name} eq 'acct01' ? 'disabled' : 'unknown',
             sampled_at => time, service_state => $account->{name} eq 'acct01' ? 'running' : 'stopped',
             success => JSON::PP::true, version => 1,
         };
@@ -315,7 +315,7 @@ my $transport = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $transport_frame, 0, undef, undef, $inventory,
 ));
 ok($transport->{success} && $transport->{username} eq 'acct01'
-    && $transport->{live_tcp} eq 'disabled' && $transport->{live_socket} eq 'responding',
+    && $transport->{live_plaintext_port} eq 'disabled' && $transport->{live_socket} eq 'responding',
     'root reads one verified direct-instance transport observation');
 is_deeply(\@Local::FleetManager::TRANSPORT_CALLS, ['acct01'],
     'inspect only the requested account');
@@ -328,7 +328,7 @@ ok(!$transport_denied->{success} && $transport_denied->{error} eq 'not_authorize
 my $valkey_transport = $inventory->transport_status('acct02');
 ok($valkey_transport->{success} && $valkey_transport->{backend} eq 'valkey'
     && $valkey_transport->{service_state} eq 'stopped'
-    && $valkey_transport->{live_tcp} eq 'unknown',
+    && $valkey_transport->{live_plaintext_port} eq 'unknown',
     'keep stopped Valkey runtime exposure unknown');
 my $unsupported_transport = $inventory->transport_status('acct31');
 ok(!$unsupported_transport->{success} && $unsupported_transport->{error} eq 'instance_unavailable',

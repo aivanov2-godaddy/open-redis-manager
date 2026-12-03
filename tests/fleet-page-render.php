@@ -82,9 +82,9 @@ namespace Orm\Cpanel {
             self::$transportCalls[] = $username;
             return [
                 'backend' => 'valkey', 'config_auth' => 'enabled',
-                'config_socket' => 'private_unix', 'config_tcp' => 'disabled',
+                'config_socket' => 'private_unix', 'config_plaintext_port' => 'disabled',
                 'live_auth' => 'enabled', 'live_socket' => 'responding',
-                'live_tcp' => 'disabled', 'sampled_at' => time() - self::$transportSampleAge,
+                'live_plaintext_port' => 'disabled', 'sampled_at' => time() - self::$transportSampleAge,
                 'service_state' => 'running', 'success' => true,
                 'username' => $username, 'version' => 1,
             ];
@@ -273,7 +273,9 @@ namespace {
     $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture']
         && str_contains($transport, 'Direct-instance transport and AUTH status')
         && str_contains($transport, 'Valkey')
-        && str_contains($transport, 'The verified account socket responds and reports port 0')
+        && str_contains($transport, 'The verified account socket responds and reports plaintext port 0')
+        && str_contains($transport, 'TLS TCP port</th><td>Not assessed</td><td>Unknown</td>')
+        && !str_contains($transport, 'No CSF or host firewall change')
         && str_contains($transport, 'EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong>'),
         'render one root-only direct-instance status with separate EA Podman coverage');
     $assert(!str_contains($transport, 'redis.sock') && !str_contains($transport, 'requirepass')

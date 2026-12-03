@@ -1382,7 +1382,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php endif; ?>
         <section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
           <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
-          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check does not scan host firewall rules, customer applications, or other processes.</p>
+          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
           <form method="post">
             <input type="hidden" name="orm_action" value="fleet.transport.status">
             <label for="orm-transport-account">cPanel account
@@ -1404,25 +1404,26 @@ WHM::header('Open Redis Manager', 0, 0);
                   'unexpected' => 'Unexpected path, type, owner, or mode',
                   default => 'Unknown',
               } ?></td></tr>
-              <tr><th scope="row">Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td><?= match ($transportStatus['live_tcp']) {
+              <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td><?= match ($transportStatus['live_plaintext_port']) {
                   'disabled' => 'Socket endpoint reports port 0',
                   'unexpected' => 'Socket endpoint reports a nonzero port',
                   default => 'Unknown',
               } ?></td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
               <tr><th scope="row">AUTH</th><td><?= htmlspecialchars($transportStatus['config_auth'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= match ($transportStatus['live_auth']) {
                   'enabled' => 'Unauthenticated PING requires AUTH',
                   'disabled' => 'Unauthenticated PING accepted',
                   default => 'Unknown',
               } ?></td></tr>
             </tbody></table>
-            <?php if ($transportStatus['live_tcp'] === 'unexpected' || $transportStatus['live_socket'] === 'unexpected'
+            <?php if ($transportStatus['live_plaintext_port'] === 'unexpected' || $transportStatus['live_socket'] === 'unexpected'
                 || ($transportStatus['live_auth'] !== 'unknown' && $transportStatus['live_auth'] !== $transportStatus['config_auth'])): ?>
               <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any firewall policy or restarting it. ORM made no repair.</p>
-            <?php elseif ($transportStatus['service_state'] !== 'running' || $transportStatus['live_tcp'] === 'unknown'
+            <?php elseif ($transportStatus['service_state'] !== 'running' || $transportStatus['live_plaintext_port'] === 'unknown'
                 || $transportStatus['live_socket'] !== 'responding' || $transportStatus['live_auth'] === 'unknown'): ?>
-              <p role="status">Live transport or AUTH coverage is incomplete. Check the service and retry; do not infer TCP exposure or protection from saved configuration alone.</p>
+              <p role="status">Live plaintext transport or AUTH coverage is incomplete. Check the service and retry; do not infer TCP exposure or protection from saved configuration alone.</p>
             <?php else: ?>
-              <p role="status">The verified account socket responds and reports port 0. No CSF or host firewall change is indicated by this direct-instance observation. Host firewall policy remains the server administrator's responsibility.</p>
+              <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
             <?php endif; ?>
           <?php endif; ?>
           <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>

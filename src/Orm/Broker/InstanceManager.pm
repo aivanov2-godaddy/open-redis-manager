@@ -558,19 +558,22 @@ sub transport_status {
     return _failure('invalid_request') if !_valid_account($account);
     my $status = $self->status($account);
     return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
-    return _failure('not_configured') if $status->{state} eq 'not_configured';
+    return _failure('not_configured') if defined($status->{state}) && !ref($status->{state})
+        && $status->{state} eq 'not_configured';
+    return _failure('instance_unavailable') if !defined($status->{state}) || ref($status->{state})
+        || $status->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
     my $manifest = $self->_read_manifest($account);
     return _failure('instance_unavailable') if ref($manifest) ne 'HASH';
     my ($auth_valid, $secret) = $self->_read_auth_secret($account, $manifest);
     return _failure('configuration_unavailable') if !$auth_valid;
     my $saved_auth = defined($secret) ? 'enabled' : 'disabled';
     my $sampled_at = time;
-    my %live = (socket => 'unknown', tcp => 'unknown', auth => 'unknown');
+    my %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown');
     if ($status->{state} eq 'running') {
         my $socket_posture = $self->_transport_socket_posture($account, $manifest->{socket});
         if ($socket_posture eq 'verified') {
             my $port = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'port');
-            $live{tcp} = $1 eq '0' ? 'disabled' : 'unexpected'
+            $live{plaintext_port} = $1 eq '0' ? 'disabled' : 'unexpected'
                 if defined($port) && $port =~ /\Aport\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/
                     && $1 <= 65535;
             my $socket = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'unixsocket');
@@ -582,20 +585,30 @@ sub transport_status {
         } elsif ($socket_posture eq 'unexpected') {
             $live{socket} = 'unexpected';
         }
-        my $after = $self->status($account);
-        if (ref($after) ne 'HASH' || !$after->{success} || $after->{state} ne 'running') {
-            $status = ref($after) eq 'HASH' && $after->{success} ? $after : { state => 'unknown' };
-            %live = (socket => 'unknown', tcp => 'unknown', auth => 'unknown');
-        }
     }
+    my $after = $self->status($account);
+    return _failure('instance_unavailable') if ref($after) ne 'HASH' || !$after->{success}
+        || !defined($after->{state}) || ref($after->{state})
+        || $after->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
+    my $current_manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($current_manifest) ne 'HASH';
+    my ($current_auth_valid, $current_secret) = $self->_read_auth_secret($account, $current_manifest);
+    return _failure('configuration_unavailable') if !$current_auth_valid;
+    return _failure('instance_unavailable') if JSON::PP->new->canonical(1)->encode($manifest)
+        ne JSON::PP->new->canonical(1)->encode($current_manifest)
+        || defined($secret) != defined($current_secret)
+        || (defined($secret) && $secret ne $current_secret);
+    %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown')
+        if $status->{state} ne 'running' || $after->{state} ne 'running';
+    $status = $after;
     return {
         backend => $manifest->{backend},
         config_auth => $saved_auth,
         config_socket => 'private_unix',
-        config_tcp => 'disabled',
+        config_plaintext_port => 'disabled',
         live_auth => $live{auth},
         live_socket => $live{socket},
-        live_tcp => $live{tcp},
+        live_plaintext_port => $live{plaintext_port},
         sampled_at => $sampled_at,
         service_state => $status->{state},
         success => JSON::PP::true, version => 1,
