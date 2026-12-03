@@ -114,6 +114,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/packaging/release-required-files.txt
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
+        /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
         /var/cpanel/apps/open_redis_manager.conf
     );
     return exists $allowed{$path};

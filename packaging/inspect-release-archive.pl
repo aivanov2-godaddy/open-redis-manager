@@ -75,7 +75,7 @@ my %optional = map { $_ => 1 } qw(
     bin/native_package_worker.py
     bin/native_package_online_worker.py
 );
-for my $core_file (qw(VERSION README.md packaging/lib.sh packaging/install.sh packaging/upgrade.sh packaging/release-lib.sh packaging/inspect-release-archive.pl packaging/preview-release.sh packaging/apply-release.sh packaging/adopt-install-manifest.sh packaging/release-install-map.txt packaging/compare-release-preview.pl packaging/release-required-files.txt bin/orm-update-worker.pl src/Orm/Update/ReleaseApplyJob.php)) {
+for my $core_file (qw(VERSION README.md packaging/lib.sh packaging/install.sh packaging/upgrade.sh packaging/release-lib.sh packaging/inspect-release-archive.pl packaging/preview-release.sh packaging/apply-release.sh packaging/adopt-install-manifest.sh packaging/release-install-map.txt packaging/compare-release-preview.pl packaging/release-required-files.txt bin/orm-update-worker.pl src/Orm/Update/ReleaseApplyJob.php src/Orm/Update/SignedReleaseIndex.php)) {
     exists($required{$core_file})
         or die "ORM release archive: required-file manifest omits a core package file.\n";
 }
@@ -273,6 +273,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/packaging/release-required-files.txt
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
     /var/cpanel/apps/open_redis_manager.conf
 );
 for my $file (@inventory) {

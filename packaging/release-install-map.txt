@@ -77,4 +77,5 @@ release_install_map|packaging/release-install-map.txt|/usr/local/cpanel/3rdparty
 release_required_files|packaging/release-required-files.txt|/usr/local/cpanel/3rdparty/orm/packaging/release-required-files.txt|644
 release_preview_ui|src/Orm/Update/ReleasePreview.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php|644
 release_apply_ui|src/Orm/Update/ReleaseApplyJob.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php|644
+release_signed_index|src/Orm/Update/SignedReleaseIndex.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php|644
 whm_appconfig|packaging/whm/open_redis_manager.conf|/var/cpanel/apps/open_redis_manager.conf|600

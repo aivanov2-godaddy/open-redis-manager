@@ -82,4 +82,5 @@ src/Orm/Backend/ProviderPolicyStore.php
 src/Orm/Broker/ProviderPolicy.pm
 src/Orm/Update/ReleasePreview.php
 src/Orm/Update/ReleaseApplyJob.php
+src/Orm/Update/SignedReleaseIndex.php
 packaging/whm/open_redis_manager.conf

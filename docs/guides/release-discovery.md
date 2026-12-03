@@ -1,0 +1,32 @@
+# Signed release discovery contract (preparatory)
+
+ORM currently previews and applies only a manually staged, separately signed release bundle. `SignedReleaseIndex` adds an **offline verifier and selector** for a future public release index. It does not fetch from a network, write a staging directory, update protected index state, display an update in WHM, or apply a release. No public release origin or production signing-key custodian has been approved. See [issue #431](https://github.com/aivanov2-godaddy/open-redis-manager/issues/431) for the remaining work.
+
+## Index format and trust boundary
+
+The exact signed bytes are printable ASCII lines with LF endings and a final LF. Fields have fixed order; duplicate, missing, reordered, extra, or CRLF lines fail validation. The maximum index is 16 KiB with 1–32 releases. The format is:
+
+```text
+orm-release-index-v1
+product|orm
+key_id|INDEX_SIGNING_KEY_ID
+generation|POSITIVE_INTEGER
+created_at|YYYY-MM-DDTHH:MM:SSZ
+expires_at|YYYY-MM-DDTHH:MM:SSZ
+release_count|POSITIVE_INTEGER
+release|VERSION|CHANNEL|RELEASE_KEY_ID|SOURCE_COMMIT|none|METADATA_SHA256|SIGNATURE_SHA256|ARTIFACT_SHA256|ARTIFACT_SIZE|MIN_FROM_VERSION|MAX_FROM_VERSION
+```
+
+Rows are strictly increasing by SemVer precedence. A version with only different build metadata does not create another row. The release key IDs must already be in the trusted-key set and use RSA keys of at least 3072 bits. Each candidate version must be newer than its maximum compatible installed version; a stable row cannot contain a prerelease version. Artifact size is capped by the existing 128 MiB release limit. Index validity lasts no more than seven days, and future creation time is allowed at most five minutes of clock skew.
+
+`SignedReleaseIndex::verify()` accepts the index bytes, detached RSA/SHA-256 signature, pinned public PEMs by key ID, installed version and **verified v3 install-manifest schema**, the previously accepted generation and SHA-256 digest, and the trusted current time. It requires an RSA public key of at least 3072 bits and verifies the exact index bytes. Older generations and a different digest at the same generation are rejected; an unchanged generation and digest may be read repeatedly. The caller must load the public keys and previous state from protected root-owned storage. The class does not validate filesystem ownership or persist the new generation itself, so no live caller may treat an unprotected input as trusted.
+
+The result names its selected row `latestAdvertisedCompatible`. Stable releases are selected by default; preview releases require an explicit selector opt-in. It explicitly reports `bundleVerified: false`. A signed index is an advertisement, **not** proof that a release bundle exists or matches its signed metadata. A future staging component must compare the downloaded metadata and signature SHA-256 digests with the row, verify the release metadata using the pinned release key, check its version/channel/source commit/compatibility/no-migration declaration against the row, and then verify the archive size, SHA-256, structure, and installed-file plan through the existing release verifier. Missing, stale, untrusted, or incompatible data must be shown as unavailable or unverified rather than “up to date.”
+
+## Publication and staging gates
+
+Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
+
+A later root-only, separate networked worker needs a fixed HTTPS origin, no redirects, bounded DNS/address and TLS handling, connect/total timeouts, byte limits, atomic private staging, protected monotonically recorded index generation/digest, and concurrent staging/apply exclusion. The WHM page needs root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
+
+The generation/expiry checks address part of the rollback and freeze threat described by [The Update Framework](https://theupdateframework.io/specification/latest/). This small format is **not a TUF implementation** and does not provide TUF's delegated roles or threshold signatures. Key distribution, revocation, release publication, network staging, and source-matched disposable-host validation are still required before operational support.
