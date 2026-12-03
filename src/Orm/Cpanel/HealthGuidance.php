@@ -8,8 +8,9 @@ final class HealthGuidance
 {
     private const STATES = ['not_configured', 'stopped', 'starting', 'running', 'stopping', 'failed'];
     private const SCORE_CHECKS = 4;
+    private const FLEET_FRESH_SECONDS = 900;
 
-    /** @return array{state:string,score:array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string},findings:list<array{severity:string,title:string,detail:string,recommendation:string}>} */
+    /** @return array{state:string,score:array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string},checks:array<string,string>,findings:list<array{severity:string,title:string,detail:string,recommendation:string}>} */
     public static function build(?array $instanceStatus, ?array $metrics): array
     {
         $findings = [];
@@ -77,6 +78,8 @@ final class HealthGuidance
             && $configuration['memory_mib'] >= 8 && $configuration['memory_mib'] <= 64
             ? $configuration['memory_mib'] * 1024 * 1024
             : null;
+        $checks = self::unknownChecks();
+        $checks['service'] = 'pass';
         $evaluatedChecks = 1;
         $earnedChecks = 1; // A running state is verified by the account-scoped broker.
         if ($memoryLimitBytes !== null && is_int($metrics['memory_used_bytes'] ?? null)
@@ -84,14 +87,16 @@ final class HealthGuidance
             ++$evaluatedChecks;
             $memoryPercent = ($metrics['memory_used_bytes'] / $memoryLimitBytes) * 100;
             if ($memoryPercent >= 85) {
+                $checks['memory'] = 'fail';
                 $shownPercent = (string) (int) round($memoryPercent);
                 $findings[] = [
                     'severity' => 'warning',
                     'title' => 'Memory use is approaching the configured limit',
-                    'detail' => 'The current Redis used-memory counter is about ' . $shownPercent . '% of the configured memory ceiling.',
+                    'detail' => 'The current cache used-memory counter is about ' . $shownPercent . '% of the configured memory ceiling.',
                     'recommendation' => 'Review cache growth and eviction behavior. If the workload needs more capacity, ask your provider about the package limit before raising the setting.',
                 ];
             } else {
+                $checks['memory'] = 'pass';
                 ++$earnedChecks;
             }
         }
@@ -104,6 +109,7 @@ final class HealthGuidance
             && $metrics['connected_clients'] >= 0) {
             ++$evaluatedChecks;
             if (($metrics['connected_clients'] / $clientLimit) >= 0.85) {
+                $checks['clients'] = 'fail';
                 $findings[] = [
                     'severity' => 'warning',
                     'title' => 'Connected clients are near the configured limit',
@@ -111,6 +117,7 @@ final class HealthGuidance
                     'recommendation' => 'Review application connection pooling and ask your provider before increasing the client ceiling.',
                 ];
             } else {
+                $checks['clients'] = 'pass';
                 ++$earnedChecks;
             }
         }
@@ -121,6 +128,7 @@ final class HealthGuidance
             ++$evaluatedChecks;
             $hitRatio = $hits / ($hits + $misses);
             if ($hitRatio < 0.5) {
+                $checks['hit_ratio'] = 'fail';
                 $findings[] = [
                     'severity' => 'review',
                     'title' => 'The cumulative cache hit ratio is below 50%',
@@ -128,6 +136,7 @@ final class HealthGuidance
                     'recommendation' => 'Review whether the application is storing and reusing the intended cache entries. This cumulative ratio can change with workload and resets when the service restarts.',
                 ];
             } else {
+                $checks['hit_ratio'] = 'pass';
                 ++$earnedChecks;
             }
         }
@@ -141,7 +150,7 @@ final class HealthGuidance
                     'title' => 'There is not enough current data to score the cache',
                     'detail' => 'Fewer than three of the four account-scoped health checks could be verified from current metrics and settings.',
                     'recommendation' => 'Refresh after a current metrics sample is available. Ask your provider if settings or metrics remain unavailable.',
-                ]], $score);
+                ]], $score, $checks);
             }
             $findings[] = [
                 'severity' => 'info',
@@ -149,19 +158,78 @@ final class HealthGuidance
                 'detail' => 'This check covers configured memory, connected clients, and the cumulative hit ratio when enough lookups are available.',
                 'recommendation' => 'Continue to review metrics over time. This result does not verify application connectivity or guarantee performance.',
             ];
-            return self::result('clear', $findings, $score);
+            return self::result('clear', $findings, $score, $checks);
         }
 
-        return self::result('review', $findings, $score);
+        return self::result('review', $findings, $score, $checks);
+    }
+
+    /**
+     * Adapt a broker-validated WHM direct-instance row to the same four-check
+     * heuristic as cPanel. The fleet snapshot has no hit/miss counters, so that
+     * check stays unknown; no extra per-row Redis probe is made.
+     *
+     * @return array{state:string,score:array<string,int|string|null>,checks:array<string,string>,findings:list<array<string,string>>,sample_age_seconds:?int}
+     */
+    public static function buildForFleetEntry(array $entry, ?int $now = null): array
+    {
+        $now ??= time();
+        $backend = $entry['backend'] ?? null;
+        $state = $entry['state'] ?? null;
+        if (!in_array($backend, ['redis', 'valkey'], true)
+            || !is_string($state) || !in_array($state, self::STATES, true)) {
+            return self::result('unavailable', [[
+                'severity' => 'info', 'title' => 'Cache state could not be verified',
+                'detail' => 'This row does not identify a verified ORM-managed direct instance.',
+                'recommendation' => 'Review the account inventory before relying on health guidance.',
+            ]]) + ['sample_age_seconds' => null];
+        }
+
+        $usage = $entry['usage'] ?? null;
+        $usage = is_array($usage) ? $usage : [];
+        $sampledAt = $usage['sampled_at'] ?? null;
+        $age = is_int($sampledAt) && $sampledAt > 0 && $sampledAt <= $now
+            ? $now - $sampledAt : null;
+        $memoryLimit = $usage['memory_limit_bytes'] ?? null;
+        $memoryMib = is_int($memoryLimit) && $memoryLimit >= 8 * 1048576
+            && $memoryLimit <= 64 * 1048576 && $memoryLimit % 1048576 === 0
+            ? intdiv($memoryLimit, 1048576) : null;
+        $clientLimit = $usage['client_limit'] ?? null;
+        $clientLimit = is_int($clientLimit) && $clientLimit >= 10 && $clientLimit <= 100
+            ? $clientLimit : null;
+        $metricState = $usage['state'] ?? null;
+        $metricsAvailable = in_array($metricState, ['fresh', 'stale'], true)
+            && $age !== null && is_int($usage['memory_used_bytes'] ?? null)
+            && $usage['memory_used_bytes'] >= 0 && is_int($usage['connected_clients'] ?? null)
+            && $usage['connected_clients'] >= 0;
+        $fresh = $metricState === 'fresh' && $age !== null && $age <= self::FLEET_FRESH_SECONDS;
+        $guidance = self::build(
+            ['success' => true, 'state' => $state,
+                'config' => ['memory_mib' => $memoryMib, 'maxclients' => $clientLimit]],
+            ['success' => $metricsAvailable, 'stale' => !$fresh,
+                'memory_used_bytes' => $usage['memory_used_bytes'] ?? null,
+                'connected_clients' => $usage['connected_clients'] ?? null]
+        );
+        $guidance['sample_age_seconds'] = $age;
+        return $guidance;
     }
 
     /** @param list<array{severity:string,title:string,detail:string,recommendation:string}> $findings
      *  @param array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string}|null $score
-     *  @return array{state:string,score:array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string},findings:list<array{severity:string,title:string,detail:string,recommendation:string}>}
+     *  @param array<string,string>|null $checks
+     *  @return array{state:string,score:array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string},checks:array<string,string>,findings:list<array{severity:string,title:string,detail:string,recommendation:string}>}
      */
-    private static function result(string $state, array $findings, ?array $score = null): array
+    private static function result(string $state, array $findings, ?array $score = null, ?array $checks = null): array
     {
-        return ['state' => $state, 'score' => $score ?? self::score(0, 0), 'findings' => $findings];
+        return ['state' => $state, 'score' => $score ?? self::score(0, 0),
+            'checks' => $checks ?? self::unknownChecks(), 'findings' => $findings];
+    }
+
+    /** @return array{service:string,memory:string,clients:string,hit_ratio:string} */
+    private static function unknownChecks(): array
+    {
+        return ['service' => 'unknown', 'memory' => 'unknown',
+            'clients' => 'unknown', 'hit_ratio' => 'unknown'];
     }
 
     /** @return array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string} */

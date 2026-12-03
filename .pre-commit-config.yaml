@@ -59,6 +59,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-whm-health-guidance
+        name: WHM health guidance checks
+        entry: php tests/whm-health-guidance.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-podman-lifecycle
         name: cPanel EA Podman lifecycle checks
         entry: php tests/cpanel-podman-lifecycle.php

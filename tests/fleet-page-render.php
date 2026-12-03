@@ -24,8 +24,25 @@ namespace Orm\Cpanel {
         public static bool $historyAvailable = true;
         public static array $supportCalls = [];
         public static bool $supportPreviewEntry = false;
+        public static bool $healthPreview = false;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
+            if (self::$healthPreview) {
+                $sampledAt = time() - 75;
+                $usage = static fn(int $memory, int $clients): array => [
+                    'state' => 'fresh', 'sampled_at' => $sampledAt,
+                    'memory_limit_bytes' => 16 * 1048576, 'memory_used_bytes' => $memory,
+                    'client_limit' => 40, 'connected_clients' => $clients,
+                ];
+                return ['entries' => [
+                    ['username' => 'ormsample1', 'backend' => 'redis', 'state' => 'running',
+                        'usage' => $usage(8 * 1048576, 12), 'backups_available' => false,
+                        'backups' => [], 'package_policy' => null],
+                    ['username' => 'ormsample2', 'backend' => 'valkey', 'state' => 'running',
+                        'usage' => $usage(15 * 1048576, 36), 'backups_available' => false,
+                        'backups' => [], 'package_policy' => null],
+                ], 'offset' => 0, 'total' => 2, 'success' => true, 'version' => 1];
+            }
             if (self::$supportPreviewEntry) {
                 return ['entries' => [[
                     'username' => 'ormfixture', 'backend' => 'redis', 'state' => 'unhealthy',
@@ -100,6 +117,7 @@ namespace Orm\Cpanel {
 }
 namespace {
     require dirname(__DIR__) . '/src/Orm/Security/WhmSupportReport.php';
+    require dirname(__DIR__) . '/src/Orm/Cpanel/HealthGuidance.php';
     final class WHM { public static function header(...$args): void {} public static function footer(): void {} }
     $source = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
     if (!is_string($source)) { throw new RuntimeException('Cannot read WHM page'); }
@@ -149,7 +167,30 @@ namespace {
         exit(0);
     }
 
+    if (($argv[1] ?? null) === '--health-preview') {
+        \Orm\Cpanel\BrokerClient::$healthPreview = true;
+        $page = $render([], 'root');
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match_all('/<div class="orm-fleet-health">.*?<\/details>\s*<\/div>/s', $page, $cards) !== 2) {
+            throw new RuntimeException('Cannot extract WHM health guidance preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM WHM health guidance synthetic preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-preview{max-width:980px;margin:auto}.orm-preview-label{font-size:12px;font-weight:700;color:#526071;letter-spacing:.06em;text-transform:uppercase}.orm-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.orm-preview-account{padding:18px;border:1px solid #dbe5f1;border-radius:10px;background:#fff}.orm-preview-account h2{margin:0 0 8px;font-size:20px}.orm-preview-account p{margin:5px 0}.orm-fleet-health{margin:0}@media(max-width:700px){.orm-preview-grid{grid-template-columns:1fr}}</style></head><body><main class="orm-preview">';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM account health preview</p><h1>Account health guidance</h1><p>Four-check advisory calculation · direct ORM-managed instances · application connectivity not tested</p><div class="orm-preview-grid">';
+        foreach (['Redis · ormsample1', 'Valkey · ormsample2'] as $index => $label) {
+            echo '<section class="orm-preview-account"><h2>', htmlspecialchars($label, ENT_QUOTES, 'UTF-8'), '</h2>',
+                str_replace('<details>', '<details open>', $cards[0][$index]), '</section>';
+        }
+        echo '</div><p>Hit ratio is unknown in WHM snapshots. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>', "\n";
+        exit(0);
+    }
+
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
+    $assert(str_contains($first, 'Advisory health:')
+        && str_contains($first, 'Application connectivity: not checked.')
+        && str_contains($first, 'Evidence: 0/4 checks'),
+        'render unknown health evidence without a fabricated score');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
     $assert(str_contains($first, '2 match or have an unverifiable state')
         && str_contains($first, 'data-account="ormfixture1" data-state="running"')
