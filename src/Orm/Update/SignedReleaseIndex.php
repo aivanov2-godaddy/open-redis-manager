@@ -166,6 +166,116 @@ final class SignedReleaseIndex
         ];
     }
 
+    /**
+     * Bind one advertised row to the exact signed release metadata. This remains
+     * offline and does not inspect or verify the archive, fetch, stage, or apply.
+     *
+     * @param array<string,string> $trustedPublicKeys Pinned index and release public PEMs.
+     * @return array<string,mixed>
+     */
+    public static function verifyCandidateMetadata(
+        string $indexBytes,
+        string $indexSignature,
+        string $metadataBytes,
+        string $metadataSignature,
+        array $trustedPublicKeys,
+        string $installedVersion,
+        int $installedManifestSchema,
+        int $previousGeneration = 0,
+        ?string $previousDigest = null,
+        ?int $now = null,
+        bool $includePreview = false
+    ): array {
+        $index = self::verify(
+            $indexBytes, $indexSignature, $trustedPublicKeys, $installedVersion,
+            $installedManifestSchema, $previousGeneration, $previousDigest, $now,
+            $includePreview
+        );
+        if (!$index['ok']) {
+            return $index;
+        }
+        $row = $index['latestAdvertisedCompatible'];
+        if ($row === null) {
+            return self::failure('no_compatible_release');
+        }
+        if (strlen($metadataBytes) === 0 || strlen($metadataBytes) > 8192
+            || strlen($metadataSignature) === 0 || strlen($metadataSignature) > 16384
+            || !preg_match('/\A(?:[\x20-\x7e]+\n)+\z/D', $metadataBytes)) {
+            return self::failure('invalid_release_metadata');
+        }
+        if (!hash_equals($row['metadataSha256'], hash('sha256', $metadataBytes))
+            || !hash_equals($row['signatureSha256'], hash('sha256', $metadataSignature))) {
+            return self::failure('index_release_digest_mismatch');
+        }
+        $lines = explode("\n", substr($metadataBytes, 0, -1));
+        $names = [
+            'product', 'key_id', 'version', 'channel', 'source_commit',
+            'state_migrations', 'artifact', 'artifact_size', 'artifact_sha256',
+            'min_from_version', 'max_from_version', 'created_at', 'expires_at',
+        ];
+        if (count($lines) !== 14 || $lines[0] !== 'orm-release-metadata-v2') {
+            return self::failure('invalid_release_metadata');
+        }
+        $fields = [];
+        foreach ($names as $offset => $name) {
+            $value = self::field($lines[$offset + 1], $name);
+            if ($value === null) {
+                return self::failure('invalid_release_metadata');
+            }
+            $fields[$name] = $value;
+        }
+        $expected = [
+            'product' => 'orm',
+            'key_id' => $row['keyId'],
+            'version' => $row['version'],
+            'channel' => $row['channel'],
+            'source_commit' => $row['sourceCommit'],
+            'state_migrations' => 'none',
+            'artifact' => 'orm-' . $row['version'] . '.tar.gz',
+            'artifact_size' => (string) $row['artifactSize'],
+            'artifact_sha256' => $row['artifactSha256'],
+            'min_from_version' => $row['minFromVersion'],
+            'max_from_version' => $row['maxFromVersion'],
+        ];
+        foreach ($expected as $name => $value) {
+            if ($fields[$name] !== $value) {
+                return self::failure('index_release_metadata_mismatch');
+            }
+        }
+        $created = self::timestamp($fields['created_at']);
+        $expires = self::timestamp($fields['expires_at']);
+        $current = $now ?? time();
+        if ($created === null || $expires === null || $current < 0
+            || $created > $current + self::CLOCK_SKEW_SECONDS
+            || $expires <= $current || $expires <= $created
+            || $expires - $created > 7776000) {
+            return self::failure('expired_or_invalid_release_metadata_time');
+        }
+        $publicKey = self::trustedRsaKey($trustedPublicKeys, $row['keyId']);
+        if ($publicKey === false
+            || @openssl_verify($metadataBytes, $metadataSignature, $publicKey, OPENSSL_ALGO_SHA256) !== 1) {
+            return self::failure('invalid_release_metadata_signature');
+        }
+        return [
+            'ok' => true,
+            'schema' => 'orm-release-metadata-binding-v1',
+            'indexSignatureVerified' => true,
+            'metadataSignatureVerified' => true,
+            'archiveVerified' => false,
+            'bundleVerified' => false,
+            'indexGeneration' => $index['generation'],
+            'indexSha256' => $index['indexSha256'],
+            'version' => $row['version'],
+            'channel' => $row['channel'],
+            'keyId' => $row['keyId'],
+            'sourceCommit' => $row['sourceCommit'],
+            'metadataSha256' => $row['metadataSha256'],
+            'signatureSha256' => $row['signatureSha256'],
+            'artifactSha256' => $row['artifactSha256'],
+            'artifactSize' => $row['artifactSize'],
+        ];
+    }
+
     /** @return array{ok:false,reason:string} */
     private static function failure(string $reason): array
     {
