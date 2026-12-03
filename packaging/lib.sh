@@ -46,6 +46,12 @@ ORM_PODMAN_METRICS_TIMER=/etc/systemd/system/orm-podman-metrics.timer
 ORM_CREATED_INSTANCE_ROOTS=()
 ORM_CREATED_PROVIDER_EVENT_PATHS=()
 
+orm_upgrade_journal_digest() {
+    local sum
+    sum="$(sha256sum -- "$1")" || return 1
+    printf '%s\n' "${sum%% *}"
+}
+
 orm_note_upgrade_created_path() {
     local kind="$1" path="$2" identity="$3" journal="${ORM_LEGACY_UPGRADE_RUNTIME_PATHS:-}"
     [[ -z "$journal" ]] && return 0
