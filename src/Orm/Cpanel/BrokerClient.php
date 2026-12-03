@@ -1028,6 +1028,109 @@ final class BrokerClient
         return $decoded;
     }
 
+    /** @return array{success:true,version:1,range:string,source:string,bucket_seconds:3600,scanned_count:int,unscanned_count:int,unverified_count:int,coverage:string,partial:bool,buckets:list<array{bucket_start_at:int,memory_used_bytes:?int,connected_clients:?int,measured_count:int,missing_count:int,sampled_at:?int,coverage:string}>}|null */
+    public function requestFleetHistory(string $range): ?array
+    {
+        if (!in_array($range, ['24h', '7d'], true)) {
+            return null;
+        }
+        $request = json_encode(['operation' => 'fleet.history', 'range' => $range, 'version' => 1],
+            JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 35)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || array_is_list($decoded)
+            || ($decoded['success'] ?? null) !== true || ($decoded['version'] ?? null) !== 1
+            || ($decoded['range'] ?? null) !== $range || ($decoded['source'] ?? null) !== 'orm_managed_direct'
+            || ($decoded['bucket_seconds'] ?? null) !== 3600 || !is_bool($decoded['partial'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($keys !== ['bucket_seconds', 'buckets', 'coverage', 'partial', 'range', 'scanned_count',
+            'source', 'success', 'unscanned_count', 'unverified_count', 'version']) {
+            return null;
+        }
+        foreach (['scanned_count', 'unscanned_count', 'unverified_count'] as $field) {
+            if (!is_int($decoded[$field]) || $decoded[$field] < 0 || $decoded[$field] > 10000) {
+                return null;
+            }
+        }
+        $scanned = $decoded['scanned_count'];
+        $unscanned = $decoded['unscanned_count'];
+        $unverified = $decoded['unverified_count'];
+        if ($scanned > 64 || $scanned + $unscanned + $unverified > 10000
+            || !is_array($decoded['buckets']) || !array_is_list($decoded['buckets'])
+            || count($decoded['buckets']) !== ($range === '24h' ? 24 : 168)) {
+            return null;
+        }
+        $expectedStart = null;
+        $measuredAny = false;
+        $complete = $scanned > 0 && $unscanned === 0 && $unverified === 0;
+        $now = time();
+        foreach ($decoded['buckets'] as $bucket) {
+            if (!is_array($bucket) || array_is_list($bucket)) {
+                return null;
+            }
+            $bucketKeys = array_keys($bucket);
+            sort($bucketKeys);
+            if ($bucketKeys !== ['bucket_start_at', 'connected_clients', 'coverage', 'measured_count',
+                'memory_used_bytes', 'missing_count', 'sampled_at']) {
+                return null;
+            }
+            $start = $bucket['bucket_start_at'];
+            $measured = $bucket['measured_count'];
+            $missing = $bucket['missing_count'];
+            if (!is_int($start) || $start < 0 || $start > 9_999_999_999 || $start % 3600 !== 0
+                || ($expectedStart !== null && $start !== $expectedStart)
+                || !is_int($measured) || !is_int($missing) || $measured < 0 || $missing < 0
+                || $measured + $missing !== $scanned) {
+                return null;
+            }
+            $expectedStart = $start + 3600;
+            $expectedCoverage = $measured === 0 ? 'unavailable'
+                : ($missing === 0 && $unscanned === 0 && $unverified === 0 ? 'complete' : 'partial');
+            if ($bucket['coverage'] !== $expectedCoverage) {
+                return null;
+            }
+            if ($measured === 0) {
+                if ($bucket['memory_used_bytes'] !== null || $bucket['connected_clients'] !== null
+                    || $bucket['sampled_at'] !== null) {
+                    return null;
+                }
+            } elseif (!is_int($bucket['memory_used_bytes']) || $bucket['memory_used_bytes'] < 0
+                || $bucket['memory_used_bytes'] > 64 * 999_999_999_999_999
+                || !is_int($bucket['connected_clients']) || $bucket['connected_clients'] < 0
+                || $bucket['connected_clients'] > 64 * 999_999_999_999_999
+                || !is_int($bucket['sampled_at']) || $bucket['sampled_at'] < $start
+                || $bucket['sampled_at'] >= $expectedStart || $bucket['sampled_at'] > $now + 300) {
+                return null;
+            }
+            $measuredAny = $measuredAny || $measured > 0;
+            $complete = $complete && $expectedCoverage === 'complete';
+        }
+        $currentHour = intdiv($now, 3600) * 3600;
+        $lastBucketStart = $expectedStart - 3600;
+        if ($lastBucketStart !== $currentHour
+            && !($lastBucketStart === $currentHour - 3600 && $now - $currentHour <= 300)) {
+            return null;
+        }
+        $expectedCoverage = $complete ? 'complete' : ($measuredAny ? 'partial' : 'unavailable');
+        if ($decoded['coverage'] !== $expectedCoverage || $decoded['partial'] !== !$complete) {
+            return null;
+        }
+        return $decoded;
+    }
+
     /** @param mixed $backendMetrics @param mixed $backendCounts @param mixed $metrics */
     private static function validBackendMetrics(mixed $backendMetrics, mixed $backendCounts, mixed $metrics,
         int $managedCount, bool $withRateOldest = false): bool
