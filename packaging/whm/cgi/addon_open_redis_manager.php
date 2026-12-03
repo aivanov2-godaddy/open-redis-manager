@@ -78,6 +78,47 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         ? ['type' => 'error', 'text' => 'The fleet summary could not be verified. Refresh the page and try again.']
         : ['type' => 'success', 'text' => 'Fleet summary loaded from verified account records and recent scheduled metric snapshots.'];
 }
+$fleetMaintenance = null;
+$fleetMaintenanceMessage = null;
+$fleetMaintenanceAction = $_POST['orm_action'] ?? null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && is_string($fleetMaintenanceAction)
+    && in_array($fleetMaintenanceAction, [
+        'fleet.maintenance.start', 'fleet.maintenance.next', 'fleet.maintenance.cancel',
+    ], true)) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $jobId = $_POST['maintenance_job_id'] ?? null;
+    $verb = substr($fleetMaintenanceAction, strlen('fleet.maintenance.'));
+    $result = $fleetClient->requestFleetMaintenance(
+        $verb, $verb === 'start' ? null : (is_string($jobId) ? $jobId : null)
+    );
+    if ($result === null) {
+        $fleetMaintenanceMessage = ['type' => 'error', 'text' =>
+            'Fleet maintenance coverage is unavailable: the response could not be verified. The broker may be unavailable or older than this page.'];
+    } elseif (!$result['success']) {
+        $errors = [
+            'inventory_unavailable' => 'The protected ORM inventory could not be read within its bounds.',
+            'inventory_changed' => 'The ORM inventory changed during the scan. Start a new scan.',
+            'job_unavailable' => 'This scan job is no longer available. Start a new scan.',
+            'job_expired' => 'This scan job expired. Start a new scan.',
+            'audit_unavailable' => 'The scan audit event could not be recorded.',
+            'rate_limited' => 'Wait before requesting another fleet maintenance page.',
+        ];
+        $fleetMaintenanceMessage = ['type' => 'error', 'text' => 'Fleet maintenance coverage is unavailable. '
+            . ($errors[$result['error']] ?? 'The fleet maintenance request was rejected.')];
+    } elseif ($verb === 'cancel') {
+        $fleetMaintenanceMessage = ['type' => 'success', 'text' => 'The in-memory fleet maintenance job was cancelled. No account or service was changed.'];
+    } else {
+        $fleetMaintenance = $result;
+        $fleetMaintenanceMessage = ['type' => 'success', 'text' =>
+            $result['coverage'] === 'complete'
+                ? 'The bounded scan finished with complete metadata coverage.'
+                : 'The scan has partial coverage. Review the counts and continue if accounts remain.'];
+    }
+}
 $fleetHistory = null;
 $fleetHistoryRange = '24h';
 $fleetHistoryMessage = null;
@@ -1275,6 +1316,21 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($fleetRecoveryMessage !== null): ?>
         <p role="<?= $fleetRecoveryMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetRecoveryMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
+      <?php if ($fleetRecoveryResult !== null && in_array($fleetRecoveryResult['repair'] ?? null, ['start', 'config_rebuild', 'config_reset', 'ownership_fix'], true)): ?>
+        <form method="post" class="orm-fleet-actions">
+          <input type="hidden" name="orm_action" value="fleet.recovery.repair">
+          <input type="hidden" name="username" value="<?= htmlspecialchars($fleetRecoveryResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+          <input type="hidden" name="repair" value="<?= htmlspecialchars($fleetRecoveryResult['repair'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+          <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh recovery scan for <code><?= htmlspecialchars($fleetRecoveryResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.
+            <?php if ($fleetRecoveryResult['repair'] === 'config_reset'): ?> It replaces a malformed or missing config with an 8 MiB safe profile and a new AUTH password. The old password is lost; existing Redis data remains and the service stays stopped. Update applications with the one-time password before starting it.
+            <?php elseif ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?> It replaces noncanonical config directives while preserving validated settings and AUTH. The service stays stopped.
+            <?php elseif ($fleetRecoveryResult['repair'] === 'ownership_fix'): ?> It repairs supported data-tree ownership and private modes without starting the service. Symlinks, hard-linked files, and special files block the repair.
+            <?php else: ?> It starts the verified stopped or failed service.
+            <?php endif; ?>
+          </label>
+          <button type="submit">Apply verified one-account repair</button>
+        </form>
+      <?php endif; ?>
       <?php if ($fleetRecoveryCredentialResult !== null): ?>
         <section aria-labelledby="orm-recovery-password-title">
           <h3 id="orm-recovery-password-title">One-time replacement AUTH password for <?= htmlspecialchars($fleetRecoveryCredentialResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h3>
@@ -1349,6 +1405,75 @@ WHM::header('Open Redis Manager', 0, 0);
             <?php endif; ?>
           </section>
         <?php endif; ?>
+        <section class="orm-fleet-history" aria-labelledby="orm-fleet-maintenance-title">
+          <h3 id="orm-fleet-maintenance-title">Fleet maintenance scan</h3>
+          <p>Read-only review of verified ORM-managed direct Redis and Valkey instances. Each request checks at most 16 inventory candidates, their current cPanel identity and ORM manifest, one bounded service-state batch, and stored metrics. It does not open Redis sockets, inspect account data, or manage EA Podman containers. Running with a fresh snapshot does not prove service health.</p>
+          <form method="post" class="orm-fleet-actions">
+            <input type="hidden" name="orm_action" value="fleet.maintenance.start">
+            <button type="submit">Start or resume maintenance scan</button>
+          </form>
+          <?php if ($fleetMaintenanceMessage !== null): ?><p role="<?= $fleetMaintenanceMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetMaintenanceMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($fleetMaintenance !== null): ?>
+            <p role="status"><strong><?= htmlspecialchars($fleetMaintenance['coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> coverage</strong>: <?= number_format($fleetMaintenance['scanned']) ?> of <?= number_format($fleetMaintenance['total']) ?> inventory candidates processed; <?= number_format($fleetMaintenance['remaining']) ?> remain. Missing, stale, and unverifiable evidence never counts as healthy.</p>
+            <?php $maintenanceLabels = [
+                'identity_unavailable' => 'Identity unavailable',
+                'manifest_unavailable' => 'Manifest unavailable',
+                'service_unavailable' => 'Service state unavailable',
+                'service_failed' => 'Service failed',
+                'service_stopped' => 'Service stopped',
+                'service_transitioning' => 'Service transitioning',
+                'metrics_stale' => 'Stored metrics stale',
+                'metrics_unavailable' => 'Stored metrics unavailable',
+                'service_running' => 'Running with fresh stored metrics (health unverified)',
+                'scan_unavailable' => 'Scan unavailable',
+            ]; ?>
+            <table><thead><tr><th scope="col">Fixed finding</th><th scope="col">Candidates</th></tr></thead><tbody>
+              <?php foreach ($maintenanceLabels as $code => $label): ?>
+                <tr><th scope="row"><?= htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></th><td><?= number_format($fleetMaintenance['counts'][$code]) ?></td></tr>
+              <?php endforeach; ?>
+            </tbody></table>
+            <?php $maintenanceExport = json_encode([
+                'version' => 1, 'coverage' => $fleetMaintenance['coverage'],
+                'scanned' => $fleetMaintenance['scanned'], 'total' => $fleetMaintenance['total'],
+                'remaining' => $fleetMaintenance['remaining'], 'counts' => $fleetMaintenance['counts'],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR); ?>
+            <p><a download="orm-fleet-maintenance.json" href="data:application/json;base64,<?= base64_encode($maintenanceExport) ?>">Download counts-only JSON</a>. The export omits account names, job IDs, paths, credentials, and raw service output.</p>
+            <?php if ($fleetMaintenance['entries'] !== []): ?>
+              <h4>Verified account findings on this page</h4>
+              <table><thead><tr><th scope="col">cPanel account</th><th scope="col">Backend</th><th scope="col">Service state</th><th scope="col">Stored metrics</th><th scope="col">Finding</th><th scope="col">Next step</th></tr></thead><tbody>
+                <?php foreach ($fleetMaintenance['entries'] as $entry): ?>
+                  <tr><th scope="row"><code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></th>
+                    <td><?= htmlspecialchars($entry['backend'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($entry['metrics_coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($maintenanceLabels[$entry['finding']], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?php if ($entry['finding'] === 'service_running'): ?>Observation only<?php else: ?>
+                      <form method="post">
+                        <input type="hidden" name="orm_action" value="fleet.recovery.scan">
+                        <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <button type="submit">Scan this account</button>
+                      </form>
+                    <?php endif; ?></td></tr>
+                <?php endforeach; ?>
+              </tbody></table>
+              <p>A one-account recovery scan reads fresh evidence and offers only applicable repairs. No fleet scan result authorizes a repair.</p>
+            <?php endif; ?>
+            <?php if ($fleetMaintenance['remaining'] > 0): ?>
+              <div class="orm-fleet-actions">
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="fleet.maintenance.next">
+                  <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <button type="submit">Scan next page</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="fleet.maintenance.cancel">
+                  <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <button type="submit">Cancel scan</button>
+                </form>
+              </div>
+            <?php endif; ?>
+          <?php endif; ?>
+        </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-history-title">
           <h3 id="orm-fleet-history-title">Fleet usage history</h3>
           <p>Stored hourly samples for verified ORM-managed direct Redis and Valkey instances. EA Podman containers and unmanaged caches are separate. Missing samples remain unknown; this view does not query live services.</p>
@@ -1611,7 +1736,13 @@ WHM::header('Open Redis Manager', 0, 0);
                       <input type="hidden" name="orm_action" value="fleet.recovery.repair">
                       <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                       <input type="hidden" name="repair" value="<?= htmlspecialchars($fleetRecoveryResult['repair'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
-                      <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh scan for <code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.</label>
+                      <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh recovery scan for <code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.
+                        <?php if ($fleetRecoveryResult['repair'] === 'config_reset'): ?> The config and AUTH password will be replaced; the old password is lost and the service stays stopped.
+                        <?php elseif ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?> Noncanonical config directives will be replaced while validated settings and AUTH are preserved.
+                        <?php elseif ($fleetRecoveryResult['repair'] === 'ownership_fix'): ?> Supported data-tree ownership and private modes will be changed; the service stays stopped.
+                        <?php else: ?> The verified stopped or failed ORM service will be started.
+                        <?php endif; ?>
+                      </label>
                       <?php if ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?>
                         <button type="submit" onclick="return confirm('Replace the noncanonical config for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> with ORM’s canonical config, preserving the validated settings and AUTH secret? ORM will not start the service.')">Rebuild config</button>
                       <?php elseif ($fleetRecoveryResult['repair'] === 'config_reset'): ?>
@@ -2127,7 +2258,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','maintenance.scan','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>

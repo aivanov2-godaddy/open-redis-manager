@@ -95,6 +95,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-whm-fleet-maintenance
+        name: WHM fleet maintenance client checks
+        entry: php tests/whm-fleet-maintenance.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-hook-delivery-unconfirmed
         name: cPanel hook delivery failure checks
         entry: php tests/hook-delivery-unconfirmed.php

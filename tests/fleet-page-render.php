@@ -25,6 +25,8 @@ namespace Orm\Cpanel {
         public static array $supportCalls = [];
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
+        public static array $maintenanceCalls = [];
+        public static bool $maintenanceAvailable = true;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
             if (self::$healthPreview) {
@@ -113,6 +115,34 @@ namespace Orm\Cpanel {
                 'raw_secret' => 'must-not-appear', 'version' => 1,
             ];
         }
+        public function requestFleetMaintenance(string $action, ?string $jobId = null): ?array {
+            self::$maintenanceCalls[] = [$action, $jobId];
+            if (!self::$maintenanceAvailable) { return null; }
+            if ($action === 'cancel') { return ['cancelled' => true, 'success' => true, 'version' => 1]; }
+            $counts = array_fill_keys([
+                'identity_unavailable', 'manifest_unavailable', 'service_unavailable',
+                'service_failed', 'service_stopped', 'service_transitioning',
+                'metrics_stale', 'metrics_unavailable', 'service_running', 'scan_unavailable',
+            ], 0);
+            $counts['service_stopped'] = $action === 'start' ? 1 : 2;
+            return [
+                'audit_logged' => true, 'counts' => $counts,
+                'coverage' => $action === 'start' ? 'partial' : 'complete',
+                'entries' => [[
+                    'username' => 'ormfixture', 'backend' => 'redis', 'state' => 'stopped',
+                    'metrics_coverage' => 'unknown', 'finding' => 'service_stopped',
+                ]],
+                'job_id' => str_repeat('a', 32), 'remaining' => $action === 'start' ? 1 : 0,
+                'scanned' => $action === 'start' ? 1 : 2, 'success' => true,
+                'total' => 2, 'version' => 1,
+            ];
+        }
+        public function scanFleetRecovery(string $username): ?array {
+            return [
+                'success' => true, 'username' => $username, 'finding' => 'service_stopped',
+                'repair' => 'start', 'state' => 'stopped', 'audit_logged' => true, 'version' => 1,
+            ];
+        }
     }
 }
 namespace {
@@ -183,6 +213,19 @@ namespace {
                 str_replace('<details>', '<details open>', $cards[0][$index]), '</section>';
         }
         echo '</div><p>Hit ratio is unknown in WHM snapshots. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>', "\n";
+        exit(0);
+    }
+
+    if (($argv[1] ?? null) === '--maintenance-preview') {
+        $page = $render([], 'root', ['orm_action' => 'fleet.maintenance.start']);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<section class="orm-fleet-history" aria-labelledby="orm-fleet-maintenance-title">.*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract fleet maintenance preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM fleet maintenance synthetic preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:32px;background:#eef2f6;color:#182230;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-fleet-history{margin:0 auto}.orm-fleet-history table{width:100%;border-collapse:collapse;margin:12px 0 18px}.orm-fleet-history th,.orm-fleet-history td{padding:9px 12px;border-bottom:1px solid #e1e7ee;text-align:left;vertical-align:top}.orm-fleet-history thead{background:#f5f8fc}.orm-fleet-actions{display:flex;flex-wrap:wrap;gap:10px}.orm-fleet-actions button,button{padding:8px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:650 14px system-ui}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic fleet maintenance preview</p>', $card[0], '</body></html>', "\n";
         exit(0);
     }
 
@@ -275,6 +318,43 @@ namespace {
     ]);
     $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture'],
         'non-root WHM users cannot invoke support export');
+    $scan = $render([], 'root', ['orm_action' => 'fleet.maintenance.start']);
+    $assert(\Orm\Cpanel\BrokerClient::$maintenanceCalls === [['start', null]]
+        && str_contains($scan, 'partial coverage') && str_contains($scan, 'Scan next page')
+        && str_contains($scan, 'Scan this account'), 'root sees bounded scan progress and one-account follow-up');
+    preg_match('/href="data:application\/json;base64,([A-Za-z0-9+\/=]+)"/', $scan, $exportMatch);
+    $export = isset($exportMatch[1]) ? base64_decode($exportMatch[1], true) : false;
+    $assert(is_string($export) && str_contains($export, '"coverage": "partial"')
+        && !str_contains($export, 'ormfixture') && !str_contains($export, 'job_id'),
+        'downloadable maintenance JSON contains only aggregate coverage and counts');
+    $next = $render([], 'root', [
+        'orm_action' => 'fleet.maintenance.next', 'maintenance_job_id' => str_repeat('a', 32),
+    ]);
+    $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32)]
+        && str_contains($next, 'complete coverage') && !str_contains($next, 'Scan next page'),
+        'resume uses the bound job ID and renders completed coverage');
+    $countBefore = count(\Orm\Cpanel\BrokerClient::$maintenanceCalls);
+    $render([], 'reseller', ['orm_action' => 'fleet.maintenance.start']);
+    $assert(count(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === $countBefore,
+        'non-root WHM user cannot invoke fleet maintenance');
+    \Orm\Cpanel\BrokerClient::$maintenanceAvailable = false;
+    $oldBroker = $render([], 'root', ['orm_action' => 'fleet.maintenance.start']);
+    $assert(str_contains($oldBroker, 'broker may be unavailable or older')
+        && !str_contains($oldBroker, 'Download counts-only JSON'),
+        'older broker produces an unavailable message without false scan data');
+    \Orm\Cpanel\BrokerClient::$maintenanceAvailable = true;
+    $recovery = $render([], 'root', [
+        'orm_action' => 'fleet.recovery.scan', 'username' => 'ormfixture1',
+    ]);
+    preg_match_all('/<form\b[^>]*>.*?<\/form>/s', $recovery, $recoveryForms);
+    $repairForms = array_values(array_filter($recoveryForms[0] ?? [],
+        static fn (string $form): bool => str_contains($form, 'value="fleet.recovery.repair"')));
+    $assert(count($repairForms) === 2, 'fresh recovery result renders both repair entry points');
+    $assert(count(array_filter($repairForms, static fn (string $form): bool =>
+        str_contains($form, 'name="confirm_repair" value="1" required')
+        && str_contains($form, 'one-account repair')
+        && str_contains($form, 'name="username" value="ormfixture1"')
+    )) === 2, 'both repair forms submit the named required confirmation for the scanned account');
     \Orm\Cpanel\BrokerClient::$supportPreviewEntry = true;
     $accountPage = $render([], 'root', [
         'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
