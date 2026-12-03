@@ -267,6 +267,12 @@ $formatBytes = static function (int $bytes): string {
     return number_format($value, $unit === 0 ? 0 : 1) . ' ' . $units[$unit];
 };
 $hasLiveMetrics = is_array($liveMetrics) && ($liveMetrics['success'] ?? false) === true;
+$latencyHistorySamples = is_array($metricsHistory) && ($metricsHistory['success'] ?? false) === true
+    ? array_values(array_filter($metricsHistory['history'], static fn (array $sample): bool => isset($sample['ping_latency_us'])))
+    : [];
+$latestLatencyHistory = $latencyHistorySamples === [] ? null : $latencyHistorySamples[array_key_last($latencyHistorySamples)];
+$latencyHistoryStale = $latestLatencyHistory !== null
+    && ($latestLatencyHistory['sampled_at'] < time() - 7200 || $latestLatencyHistory['sampled_at'] > time() + 300);
 $healthGuidance = \Orm\Cpanel\HealthGuidance::build($instanceStatus, $liveMetrics);
 $hitCount = $hasLiveMetrics ? $liveMetrics['keyspace_hits'] + $liveMetrics['keyspace_misses'] : 0;
 $hitRatio = $hasLiveMetrics && $hitCount > 0
@@ -304,6 +310,57 @@ $renderHistoryChart = static function (array $samples, string $field, string $la
         <?php if ($points !== []): ?><polyline points="<?= htmlspecialchars(implode(' ', $points), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" fill="none" stroke="<?= htmlspecialchars($color, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><?php endif; ?>
       </svg>
       <span><?= count($samples) ?> hourly samples</span>
+    </article>
+    <?php
+};
+$renderLatencyChart = static function (array $samples): void {
+    $available = array_values(array_filter($samples, static fn (array $sample): bool => isset($sample['ping_latency_us'])));
+    if ($available === []) {
+        return;
+    }
+    $values = array_column($available, 'ping_latency_us');
+    $minimum = min($values);
+    $span = max(1, max($values) - $minimum);
+    $firstBucket = intdiv($samples[0]['sampled_at'], 3600);
+    $lastBucket = intdiv($samples[array_key_last($samples)]['sampled_at'], 3600);
+    $bucketSpan = max(1, $lastBucket - $firstBucket);
+    $segments = [];
+    $segment = [];
+    $previousBucket = null;
+    foreach ($samples as $sample) {
+        $bucket = intdiv($sample['sampled_at'], 3600);
+        if (!isset($sample['ping_latency_us']) || ($previousBucket !== null && $bucket - $previousBucket > 1)) {
+            if ($segment !== []) {
+                $segments[] = $segment;
+                $segment = [];
+            }
+        }
+        if (isset($sample['ping_latency_us'])) {
+            $x = 8 + (($bucket - $firstBucket) / $bucketSpan) * 284;
+            $y = 8 + (1 - (($sample['ping_latency_us'] - $minimum) / $span)) * 64;
+            $segment[] = number_format($x, 1, '.', '') . ',' . number_format($y, 1, '.', '');
+        }
+        $previousBucket = $bucket;
+    }
+    if ($segment !== []) {
+        $segments[] = $segment;
+    }
+    $latest = $available[array_key_last($available)]['ping_latency_us'];
+    ?>
+    <article class="orm-history-chart" aria-label="Local PING round-trip history">
+      <h4>Local PING round trip</h4>
+      <strong><?= number_format($latest / 1000, 3) ?> ms</strong>
+      <svg viewBox="0 0 300 88" role="img" aria-label="Local PING round-trip trend, <?= count($available) ?> available of <?= count($samples) ?> hourly samples; unavailable gaps are not connected">
+        <path d="M8 80H292M8 44H292M8 8H292" fill="none" stroke="#e2e8f0" stroke-width="1"/>
+        <?php foreach ($segments as $points): ?>
+          <?php if (count($points) === 1): ?>
+            <?php [$x, $y] = explode(',', $points[0]); ?><circle cx="<?= $x ?>" cy="<?= $y ?>" r="3" fill="#8b5cf6"/>
+          <?php else: ?>
+            <polyline points="<?= htmlspecialchars(implode(' ', $points), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" fill="none" stroke="#8b5cf6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <?php endif; ?>
+        <?php endforeach; ?>
+      </svg>
+      <span><?= count($available) ?> of <?= count($samples) ?> hourly samples available</span>
     </article>
     <?php
 };
@@ -404,6 +461,10 @@ try {
         .orm-history-chart strong { font-size: 20px; }
         .orm-history-chart svg { display: block; width: 100%; margin-top: 8px; }
         .orm-history-chart span { color: #59677c; font-size: 12px; }
+        .orm-latency-table-wrap { max-height: 260px; overflow: auto; margin-top: 10px; }
+        .orm-latency-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .orm-latency-table th, .orm-latency-table td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+        .orm-latency-table th { color: #59677c; }
         .orm-entry button { padding: 10px 16px; border: 0; border-radius: 7px; background: var(--orm-primary); color: #fff; font-weight: 700; cursor: pointer; }
         .orm-entry button:disabled { background: #e1e6ee; color: #738096; cursor: not-allowed; }
         .orm-actions { display: flex; gap: 12px; }
@@ -708,6 +769,7 @@ try {
                       <?php else: ?>
                         <p class="orm-metrics-note" role="status">Live usage metrics are unavailable for this socket or PHP runtime. ORM does not retain metrics for cPanel-owned containers.</p>
                       <?php endif; ?>
+                      <p class="orm-metrics-note">Local PING round-trip latency is unavailable for cPanel EA Podman containers; ORM does not sample it through this integration.</p>
                       <form method="post" class="orm-inline-form">
                         <input type="hidden" name="orm_podman_container" value="<?= htmlspecialchars($podmanCache['container'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                         <?php if ($podmanCache['status'] === 'socket-missing'): ?>
@@ -813,7 +875,9 @@ try {
                     <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Uptime</span><strong class="orm-metric-value"><?= number_format($uptimeDays) ?>d <?= str_pad((string) $uptimeHours, 2, '0', STR_PAD_LEFT) ?>h</strong></div>
                     <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18h3l3-7 4 4 3-8h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Operations per second</span><strong class="orm-metric-value"><?= number_format($liveMetrics['commands_per_second']) ?>/s</strong></div>
                     <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Cache hit ratio</span><strong class="orm-metric-value"><?= htmlspecialchars($hitRatio, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong></div>
+                    <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 12l4-3M12 12l-2 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Local Unix-socket PING round trip</span><strong class="orm-metric-value"><?= isset($liveMetrics['ping_latency_us']) ? number_format($liveMetrics['ping_latency_us'] / 1000, 3) . ' ms' . ($liveMetrics['stale'] ? ' (stale)' : '') : 'Unavailable' ?></strong></div>
                   </div>
+                  <p class="orm-metrics-note">PING time measures this server's broker-to-cache socket path, including connection and optional authentication. It does not measure application or network latency. A failed or timed-out probe is unavailable, not zero.</p>
                   <p class="orm-metrics-note<?= $liveMetrics['stale'] ? ' is-stale' : '' ?>" role="status">
                     <strong><?= $liveMetrics['stale'] ? 'Stale sample' : 'Current sample' ?>.</strong>
                     Captured <?= htmlspecialchars(gmdate('Y-m-d H:i:s', $liveMetrics['sampled_at']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> UTC.
@@ -836,7 +900,27 @@ try {
                         <?php $renderHistoryChart($metricsHistory['history'], 'memory_used_bytes', 'Memory used', '#d92d20'); ?>
                         <?php $renderHistoryChart($metricsHistory['history'], 'connected_clients', 'Connected clients', '#317a9d'); ?>
                         <?php $renderHistoryChart($metricsHistory['history'], 'keyspace_hits', 'Cache hit ratio', '#16804a', true); ?>
+                        <?php if ($latencyHistorySamples !== []): ?><?php $renderLatencyChart($metricsHistory['history']); ?><?php endif; ?>
                       </div>
+                      <?php if ($latencyHistorySamples === []): ?>
+                        <p class="orm-metrics-note" role="status">No local PING latency samples are available in this range. Older history and failed probes have no latency value.</p>
+                      <?php else: ?>
+                        <p class="orm-metrics-note<?= $latencyHistoryStale ? ' is-stale' : '' ?>" role="status">Latest local PING sample: <?= htmlspecialchars(gmdate('Y-m-d H:i:s', $latestLatencyHistory['sampled_at']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> UTC<?= $latencyHistoryStale ? ' (stale or clock-skewed).' : '.' ?></p>
+                        <details>
+                          <summary>Local PING latency sample values</summary>
+                          <div class="orm-latency-table-wrap">
+                            <table class="orm-latency-table">
+                              <caption>Local Unix-socket PING round-trip history, <?= htmlspecialchars($historyRange, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> range</caption>
+                              <thead><tr><th scope="col">Sampled at (UTC)</th><th scope="col">Round trip (ms)</th></tr></thead>
+                              <tbody>
+                              <?php foreach ($metricsHistory['history'] as $sample): ?>
+                                <tr><td><?= htmlspecialchars(gmdate('Y-m-d H:i:s', $sample['sampled_at']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= isset($sample['ping_latency_us']) ? number_format($sample['ping_latency_us'] / 1000, 3) : 'Unavailable' ?></td></tr>
+                              <?php endforeach; ?>
+                              </tbody>
+                            </table>
+                          </div>
+                        </details>
+                      <?php endif; ?>
                       <p class="orm-metrics-note" role="status">Hourly samples are collected while your cache is running. New instances use the history retention set by your hosting provider.</p>
                     <?php elseif (is_array($metricsHistory) && ($metricsHistory['success'] ?? false) === true): ?>
                       <p class="orm-metrics-note" role="status">No hourly samples are available for this range yet. Collection runs while your cache is active<?= $metricsHistory['scheduled'] ? '.' : '; scheduled collection is currently unavailable.' ?></p>

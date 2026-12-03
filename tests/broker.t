@@ -658,6 +658,8 @@ my $metrics_info = join("\r\n",
     'uptime_in_seconds:3600', 'instantaneous_ops_per_sec:12', 'keyspace_hits:90', 'keyspace_misses:10',
     'evicted_keys:4', 'total_commands_processed:50000', 'acl_access_denied_auth:100', '');
 my @metrics_calls;
+my @latency_calls;
+my $latency_probe_result = 1250;
 my @systemctl_calls;
 my @config_calls;
 my $fail_config_once;
@@ -715,6 +717,11 @@ my $manager = Orm::Broker::InstanceManager->new(
     metrics_probe => sub {
         push @metrics_calls, [@_];
         return $metrics_info;
+    },
+    latency_probe => sub {
+        push @latency_calls, [@_];
+        die "fixture latency failure\n" if defined($latency_probe_result) && $latency_probe_result eq 'die';
+        return $latency_probe_result;
     },
     backup_create => sub {
         my ($backend, $socket, $path) = @_;
@@ -1810,9 +1817,12 @@ my $metrics = $manager->dispatch('instance.metrics', $account);
 ok($metrics->{success}, 'collect current metrics for the running account instance');
 is_deeply([@{$metrics}{qw(memory_used_bytes memory_peak_bytes connected_clients uptime_seconds commands_per_second keyspace_hits keyspace_misses)}],
     [1048576, 2097152, 3, 3600, 12, 90, 10], 'return only parsed numeric metrics');
+is($metrics->{ping_latency_us}, 1250, 'include bounded local PING time without changing INFO metrics');
+is_deeply($latency_calls[-1], ['redis', "$data_instances/ormtest/redis.sock"],
+    'probe only the manifest-selected Redis socket for the current account');
 ok(!$metrics->{stale} && $metrics->{retained} && $metrics->{sampled_at} =~ /\A[0-9]{10}\z/,
     'mark the live sample fresh, retained, and record its capture time');
-is_deeply([sort keys %{$metrics}], [qw(commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes memory_used_bytes retained sampled_at stale success uptime_seconds version)],
+is_deeply([sort keys %{$metrics}], [qw(commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes memory_used_bytes ping_latency_us retained sampled_at stale success uptime_seconds version)],
     'metrics response contains only the fixed numeric allowlist and envelope');
 my $metrics_path = "$etc_instances/ormtest/metrics.json";
 ok(-f $metrics_path, 'persist the latest metrics sample in the root-owned account metadata directory');
@@ -1820,6 +1830,40 @@ my @metrics_stat = stat($metrics_path);
 is($metrics_stat[4], $<, 'metrics snapshot is owned by the privileged manager');
 is($metrics_stat[5], $<, 'metrics snapshot is not readable through the cPanel account group');
 is($metrics_stat[2] & 0777, 0600, 'metrics snapshot permissions are root-only');
+my $service_mutations_before_latency_fail = scalar grep { $_->[0] =~ /\A(?:start|stop|restart)\z/ } @systemctl_calls;
+for my $invalid_latency (undef, 0, 250001, 'not-a-number', 'die') {
+    $latency_probe_result = $invalid_latency;
+    my $without_latency = $manager->dispatch('instance.metrics', $account);
+    ok($without_latency->{success} && $without_latency->{memory_used_bytes} == 1048576
+        && !exists($without_latency->{ping_latency_us}),
+        'failed or invalid PING remains unavailable without degrading INFO metrics');
+}
+$latency_probe_result = 1;
+is($manager->dispatch('instance.metrics', $account)->{ping_latency_us}, 1,
+    'accept the smallest measurable local PING value');
+$latency_probe_result = 250000;
+is($manager->dispatch('instance.metrics', $account)->{ping_latency_us}, 250000,
+    'accept the configured upper bound without extrapolating beyond it');
+$latency_probe_result = undef;
+my $collector_without_latency = $manager->dispatch('instance.metrics', $account);
+my $history_without_latency = $manager->_read_metrics_history_file($account);
+ok($collector_without_latency->{success} && !exists($collector_without_latency->{ping_latency_us})
+    && ref($history_without_latency) eq 'ARRAY'
+    && !exists($history_without_latency->[-1]->{ping_latency_us}),
+    'a failed hourly PING stores INFO metrics without carrying forward a prior latency value');
+$latency_probe_result = 1250;
+is(scalar(grep { $_->[0] =~ /\A(?:start|stop|restart)\z/ } @systemctl_calls),
+    $service_mutations_before_latency_fail, 'failed PING does not start, stop, or restart a service');
+my $restored_latency = $manager->dispatch('instance.metrics', $account);
+is($restored_latency->{ping_latency_us}, 1250, 'a successful PING restores a current latency value');
+my %invalid_latency_sample = (map { $_ => $metrics->{$_} } qw(
+    commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes
+    memory_used_bytes uptime_seconds sampled_at
+));
+$invalid_latency_sample{ping_latency_us} = 250001;
+ok(!$manager->_write_metrics_snapshot($account, \%invalid_latency_sample)
+    && !$manager->_write_metrics_history($account, \%invalid_latency_sample),
+    'reject out-of-range latency before writing either protected metrics file');
 my $probe_calls_before_fleet_usage = scalar @metrics_calls;
 my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
@@ -1831,8 +1875,10 @@ is(scalar @metrics_calls, $probe_calls_before_fleet_usage,
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
-    sampled_at => int(time - 16 * 60),
+    ping_latency_us => 1250, sampled_at => int(time - 16 * 60),
 }), 'write a valid stale metrics fixture');
+is($manager->_read_metrics_snapshot($account)->{ping_latency_us}, 1250,
+    'retain the optional local PING value with its original stale sample time');
 my $stale_fleet_usage = $manager->fleet_usage($account);
 ok($stale_fleet_usage->{state} eq 'stale' && $stale_fleet_usage->{memory_used_bytes} == 1048576
     && $stale_fleet_usage->{client_limit} == 100,
@@ -1840,7 +1886,7 @@ ok($stale_fleet_usage->{state} eq 'stale' && $stale_fleet_usage->{memory_used_by
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
-    sampled_at => int(time + 120),
+    ping_latency_us => 1250, sampled_at => int(time + 120),
 }), 'write a bounded future-dated metrics fixture');
 my $future_fleet_usage = $manager->fleet_usage($account);
 ok($future_fleet_usage->{state} eq 'unknown' && !defined($future_fleet_usage->{memory_used_bytes})
@@ -2142,6 +2188,8 @@ ok($history->{success} && $history->{range} eq '24h' && $history->{scheduled}
     && @{$history->{history}} <= 24 && @{$history->{history}} > 0
     && $history->{history}->[-1]->{connected_clients} == 3,
     'return bounded account-scoped hourly metrics history and report scheduled collection');
+is($history->{history}->[-1]->{ping_latency_us}, 1250,
+    'retain the optional local PING time in the current account hourly history');
 my $history_file = "$etc_instances/ormtest/metrics-history.json";
 my @history_stat = stat($history_file);
 is($history_stat[4], $<, 'keep hourly history owned by the privileged manager');
@@ -2168,6 +2216,8 @@ my $replaced_history = $manager->dispatch('metrics.history', $account, undef, un
 is(scalar @{$replaced_history->{history}}, scalar @{$same_hour_history->{history}},
     'replace repeated samples in the same hourly bucket instead of adding duplicate points');
 is($replaced_history->{history}->[-1]->{connected_clients}, 9, 'keep the latest sample values for a repeated hour');
+ok(!exists($replaced_history->{history}->[-1]->{ping_latency_us}),
+    'a later same-hour sample with unavailable PING clears an older latency value');
 my $history_lock_path = "$etc_instances/ormtest/metrics-history.lock";
 open(my $held_history_lock, '+<', $history_lock_path) or die "open metrics history lock: $!";
 flock($held_history_lock, LOCK_EX) or die "hold metrics history lock: $!";
@@ -2196,6 +2246,8 @@ diag('bounded history response: ' . JSON::PP->new->canonical(1)->encode($bounded
     if !$bounded_history->{success} || @{$bounded_history->{history} // []} > 168;
 ok($bounded_history->{success} && @{$bounded_history->{history}} <= 168,
     'return at most one week of hourly points from retained history');
+ok(!exists($bounded_history->{history}->[-1]->{ping_latency_us}),
+    'keep legacy history without a latency field readable as unavailable');
 my $invalid_history_path = "$etc_instances/ormtest/metrics-history.json";
 open(my $invalid_history_file, '>', $invalid_history_path) or die "write invalid history fixture: $!";
 print {$invalid_history_file} '{"unexpected":[]}' . "\n";
@@ -2208,7 +2260,7 @@ my @future_history = @history_fixture;
 push @future_history, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
-    sampled_at => time + 3600,
+    ping_latency_us => 1250, sampled_at => time + 3600,
 };
 open(my $future_history_file, '>', $history_file) or die "write future history fixture: $!";
 print {$future_history_file} JSON::PP->new->canonical(1)->encode(\@future_history) . "\n";
@@ -2240,10 +2292,13 @@ my $stopped_by_handler = JSON::PP->new->decode(Orm::Broker::Handler->handle_fram
 is($stopped_by_handler->{state}, 'stopped', 'stop the account-scoped unit through the authenticated handler');
 is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.stop', 'success', 'stopped'],
     'audit the cPanel stop request and final normalized state');
+my $latency_probe_calls_before_stop = scalar @latency_calls;
 my $stopped_metrics = $manager->dispatch('instance.metrics', $account);
 ok($stopped_metrics->{success} && $stopped_metrics->{stale} && $stopped_metrics->{retained}
     && $stopped_metrics->{memory_used_bytes} == 1048576,
     'show the last sample with a stale marker while the instance is stopped');
+is(scalar(@latency_calls), $latency_probe_calls_before_stop,
+    'do not PING a stopped service when serving a stale snapshot');
 my $start_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.start', version => 1 }) . "\n";
 my $started_by_handler = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $start_frame, $account->{uid}, $resolver, $manager,

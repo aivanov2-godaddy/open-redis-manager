@@ -40,6 +40,7 @@ my $MAX_FLEET_SUMMARY_ACCOUNTS = 10_000;
 my $MAX_FLEET_STATE_OUTPUT_BYTES = 262144;
 my $MAX_METRICS_HISTORY_SAMPLES = 2160;
 my $MAX_METRICS_HISTORY_BYTES = 1048576;
+my $MAX_PING_LATENCY_US = 250_000;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 my $BACKUP_TIMEOUT_SECONDS = 60;
@@ -93,6 +94,7 @@ sub new {
         restore_audit => $args{restore_audit},
         restore_state_timeout => defined($args{restore_state_timeout}) ? $args{restore_state_timeout} : 20,
         metrics_probe => $args{metrics_probe},
+        latency_probe => $args{latency_probe},
         redis_cli_call => $args{redis_cli_call},
         redis_command_call => $args{redis_command_call},
         slowlog_reply_call => $args{slowlog_reply_call},
@@ -2437,6 +2439,8 @@ sub metrics {
         $metrics{$name} = 0 + $value;
     }
     my $sample = { %metrics, sampled_at => time };
+    my $ping_latency_us = $self->_ping_latency_us($account, $manifest);
+    $sample->{ping_latency_us} = $ping_latency_us if defined($ping_latency_us);
     my $retained = $self->_write_metrics_snapshot($account, $sample);
     $self->_write_metrics_history($account, $sample);
     my %securityCounters = (sampled_at => $sample->{sampled_at}, uptime_seconds => $sample->{uptime_seconds});
@@ -2466,7 +2470,10 @@ sub metrics_history {
     @samples = @samples[@samples - $maximum .. $#samples] if @samples > $maximum;
     my @series = map {
         my $sample = $_;
-        +{ map { $_ => 0 + $sample->{$_} } qw(sampled_at memory_used_bytes connected_clients keyspace_hits keyspace_misses) }
+        my %point = map { $_ => 0 + $sample->{$_} }
+            qw(sampled_at memory_used_bytes connected_clients keyspace_hits keyspace_misses);
+        $point{ping_latency_us} = 0 + $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
+        \%point;
     } @samples;
     my ($timer_active, $timer_state) = $self->_systemctl('is-active', $self->_metrics_timer_unit($account->{name}));
     return {
@@ -3105,10 +3112,13 @@ sub _write_metrics_snapshot {
     my ($self, $account, $sample) = @_;
     return 0 if ref($sample) ne 'HASH';
     return 0 if !_valid_metrics({ map { $_ => $sample->{$_} } @METRIC_FIELDS });
+    return 0 if exists($sample->{ping_latency_us}) && !_valid_ping_latency_us($sample->{ping_latency_us});
     return 0 if !defined($sample->{sampled_at}) || ref($sample->{sampled_at})
         || $sample->{sampled_at} !~ /\A[0-9]{1,10}\z/;
     my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'metrics.json');
-    my $snapshot = JSON::PP->new->canonical(1)->encode($sample) . "\n";
+    my %stored = map { $_ => 0 + $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
+    $stored{ping_latency_us} = 0 + $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
+    my $snapshot = JSON::PP->new->canonical(1)->encode(\%stored) . "\n";
     return $self->_atomic_write($path, $snapshot, 0600, $self->{expected_owner_uid}, $self->{expected_owner_uid});
 }
 
@@ -3318,6 +3328,7 @@ sub _write_metrics_history {
     my ($self, $account, $sample) = @_;
     return 0 if ref($sample) ne 'HASH'
         || !_valid_metrics({ map { $_ => $sample->{$_} } @METRIC_FIELDS })
+        || (exists($sample->{ping_latency_us}) && !_valid_ping_latency_us($sample->{ping_latency_us}))
         || !defined($sample->{sampled_at}) || ref($sample->{sampled_at})
         || $sample->{sampled_at} !~ /\A[0-9]{1,10}\z/;
     my $lock = $self->_metrics_history_lock($account);
@@ -3338,6 +3349,7 @@ sub _write_metrics_history {
     my $cutoff = time - $retention_seconds;
     @{$history} = grep { $_->{sampled_at} >= $cutoff } @{$history};
     my %stored = map { $_ => 0 + $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
+    $stored{ping_latency_us} = 0 + $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
     my $bucket = int($stored{sampled_at} / 3600);
     if (@{$history}) {
         my $last_bucket = int($history->[-1]->{sampled_at} / 3600);
@@ -3390,9 +3402,12 @@ sub _read_metrics_history_file {
     return undef if ref($history) ne 'ARRAY' || @{$history} > $MAX_METRICS_HISTORY_SAMPLES;
     my $previous_bucket = -1;
     for my $sample (@{$history}) {
+        my @expected = (@METRIC_FIELDS, 'sampled_at');
+        push @expected, 'ping_latency_us' if ref($sample) eq 'HASH' && exists($sample->{ping_latency_us});
         return undef if ref($sample) ne 'HASH'
-            || join(',', sort keys %{$sample}) ne join(',', sort(@METRIC_FIELDS, 'sampled_at'))
+            || join(',', sort keys %{$sample}) ne join(',', sort @expected)
             || !_valid_metrics({ map { $_ => $sample->{$_} } @METRIC_FIELDS })
+            || (exists($sample->{ping_latency_us}) && !_valid_ping_latency_us($sample->{ping_latency_us}))
             || !defined($sample->{sampled_at}) || ref($sample->{sampled_at})
             || $sample->{sampled_at} !~ /\A[0-9]{1,10}\z/ || $sample->{sampled_at} > time + 300;
         my $bucket = int($sample->{sampled_at} / 3600);
@@ -3424,8 +3439,11 @@ sub _read_metrics_snapshot {
     return undef if !defined($read) || !$closed || length($json) > 2048 || $json !~ /\n\z/;
     my $snapshot = eval { JSON::PP->new->decode(substr($json, 0, -1)) };
     return undef if ref($snapshot) ne 'HASH';
-    return undef if join(',', sort keys %{$snapshot}) ne join(',', sort(@METRIC_FIELDS, 'sampled_at'));
+    my @expected = (@METRIC_FIELDS, 'sampled_at');
+    push @expected, 'ping_latency_us' if exists($snapshot->{ping_latency_us});
+    return undef if join(',', sort keys %{$snapshot}) ne join(',', sort @expected);
     return undef if !_valid_metrics({ map { $_ => $snapshot->{$_} } @METRIC_FIELDS });
+    return undef if exists($snapshot->{ping_latency_us}) && !_valid_ping_latency_us($snapshot->{ping_latency_us});
     return undef if !defined($snapshot->{sampled_at}) || ref($snapshot->{sampled_at})
         || $snapshot->{sampled_at} !~ /\A[0-9]{1,10}\z/ || $snapshot->{sampled_at} > time + 300;
     if ($snapshot->{sampled_at} < time - $MAX_METRICS_AGE_SECONDS) {
@@ -3435,7 +3453,54 @@ sub _read_metrics_snapshot {
     }
     my %result = map { $_ => 0 + $snapshot->{$_} } @METRIC_FIELDS;
     $result{sampled_at} = 0 + $snapshot->{sampled_at};
+    $result{ping_latency_us} = 0 + $snapshot->{ping_latency_us} if exists($snapshot->{ping_latency_us});
     return \%result;
+}
+
+# Measures only the local broker-to-instance socket path, including any AUTH.
+# It is not application or network latency. A failed or slow probe is absent,
+# leaving the existing INFO metrics available without inventing a zero value.
+sub _ping_latency_us {
+    my ($self, $account, $manifest) = @_;
+    return undef if ref($account) ne 'HASH' || !_valid_account($account) || ref($manifest) ne 'HASH';
+    my ($backend, $socket) = @{$manifest}{qw(backend socket)};
+    return undef if !defined($backend) || $backend !~ /\A(?:redis|valkey)\z/
+        || !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/\Q$account->{name}\E/redis\.sock\z};
+    if (ref($self->{latency_probe}) eq 'CODE') {
+        my $measured = eval { $self->{latency_probe}->($backend, $socket) };
+        return _valid_ping_latency_us($measured) ? 0 + $measured : undef;
+    }
+    my ($auth_valid, $auth_secret) = $self->_auth_secret_for_socket($socket, $account->{gid});
+    return undef if !$auth_valid;
+    my ($client, $reply);
+    my $started = clock_gettime(CLOCK_MONOTONIC);
+    my $completed;
+    {
+        local $SIG{ALRM} = sub { die "latency probe timeout\n" };
+        $completed = eval {
+            Time::HiRes::ualarm($MAX_PING_LATENCY_US);
+            $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+            die "latency socket unavailable\n" if !$client;
+            binmode($client);
+            if (defined($auth_secret)) {
+                die "latency authentication write failed\n" if !print {$client} _redis_resp_command('AUTH', $auth_secret);
+                die "latency authentication failed\n" if !Orm::Broker::SlowLogReader->expect_simple_ok($client);
+            }
+            die "latency command write failed\n" if !print {$client} _redis_resp_command('PING');
+            $reply = Orm::Broker::SlowLogReader->read_command_output($client);
+            die "latency response invalid\n" if !defined($reply) || $reply ne "PONG\n";
+            1;
+        };
+        my $cancelled = eval { Time::HiRes::ualarm(0); 1 };
+        $completed = 0 if !$cancelled;
+    }
+    my $elapsed = clock_gettime(CLOCK_MONOTONIC) - $started;
+    close($client) if $client;
+    return undef if !$completed || $elapsed < 0 || $elapsed > $MAX_PING_LATENCY_US / 1_000_000;
+    my $measured = int($elapsed * 1_000_000 + 0.5);
+    $measured = 1 if $measured < 1;
+    return _valid_ping_latency_us($measured) ? $measured : undef;
 }
 
 sub _redis_info {
@@ -4197,6 +4262,12 @@ sub _valid_metrics {
         return 0 if !defined($value) || ref($value) || $value !~ /\A[0-9]+\z/ || length($value) > 15;
     }
     return 1;
+}
+
+sub _valid_ping_latency_us {
+    my ($value) = @_;
+    return defined($value) && !ref($value) && $value =~ /\A[1-9][0-9]{0,5}\z/
+        && $value <= $MAX_PING_LATENCY_US;
 }
 
 sub _redis_parameter {

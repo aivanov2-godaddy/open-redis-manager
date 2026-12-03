@@ -50,7 +50,7 @@ final class BrokerClient
         }
     }
 
-    /** @return array{success:bool,version:int,state?:string,preset?:string,exposure?:string,branding?:array{product_name:string,logo_png_base64:string,support_url:string,preset:string,primary_color:string,secondary_color:string,surface_color:string,text_color:string,footer_visible:bool},resellers?:list<array{owner:string,account_count:int,active_instances:int,memory_mib:int,max_instances:int,max_memory_mib:int}>,config?:array{memory_mib:int,maxmemory_policy:string,maxclients:int,timeout:int},backups?:list<array{id:string,created_at:int,size_bytes:int}>,backup?:array{id:string,created_at:int,size_bytes:int},backup_id?:string,safety_backup_id?:string,error?:string,memory_used_bytes?:int,memory_peak_bytes?:int,connected_clients?:int,uptime_seconds?:int,commands_per_second?:int,keyspace_hits?:int,keyspace_misses?:int,sampled_at?:int,stale?:bool,retained?:bool}|null */
+    /** @return array{success:bool,version:int,state?:string,preset?:string,exposure?:string,branding?:array{product_name:string,logo_png_base64:string,support_url:string,preset:string,primary_color:string,secondary_color:string,surface_color:string,text_color:string,footer_visible:bool},resellers?:list<array{owner:string,account_count:int,active_instances:int,memory_mib:int,max_instances:int,max_memory_mib:int}>,config?:array{memory_mib:int,maxmemory_policy:string,maxclients:int,timeout:int},backups?:list<array{id:string,created_at:int,size_bytes:int}>,backup?:array{id:string,created_at:int,size_bytes:int},backup_id?:string,safety_backup_id?:string,error?:string,memory_used_bytes?:int,memory_peak_bytes?:int,connected_clients?:int,uptime_seconds?:int,commands_per_second?:int,keyspace_hits?:int,keyspace_misses?:int,ping_latency_us?:int,sampled_at?:int,stale?:bool,retained?:bool}|null */
     public function request(string $operation, ?string $preset = null, ?array $config = null, ?string $backupId = null, ?string $range = null, ?string $backend = null): ?array
     {
         if (!in_array($operation, self::OPERATIONS, true)) {
@@ -359,13 +359,23 @@ final class BrokerClient
                     }
                     $sampleKeys = array_keys($sample);
                     sort($sampleKeys);
-                    if ($sampleKeys !== ['connected_clients', 'keyspace_hits', 'keyspace_misses', 'memory_used_bytes', 'sampled_at']) {
+                    $expectedSampleKeys = ['connected_clients', 'keyspace_hits', 'keyspace_misses', 'memory_used_bytes', 'sampled_at'];
+                    if (array_key_exists('ping_latency_us', $sample)) {
+                        $expectedSampleKeys[] = 'ping_latency_us';
+                        sort($expectedSampleKeys);
+                    }
+                    if ($sampleKeys !== $expectedSampleKeys) {
                         return null;
                     }
                     foreach (['sampled_at', 'memory_used_bytes', 'connected_clients', 'keyspace_hits', 'keyspace_misses'] as $field) {
                         if (!is_int($sample[$field]) || $sample[$field] < 0 || $sample[$field] > 9_000_000_000_000_000) {
                             return null;
                         }
+                    }
+                    if (array_key_exists('ping_latency_us', $sample)
+                        && (!is_int($sample['ping_latency_us']) || $sample['ping_latency_us'] < 1
+                            || $sample['ping_latency_us'] > 250_000)) {
+                        return null;
                     }
                     if ($sample['sampled_at'] > 9_999_999_999 || $sample['sampled_at'] <= $previousTimestamp) {
                         return null;
@@ -377,6 +387,9 @@ final class BrokerClient
             if (in_array('memory_used_bytes', $keys, true)) {
                 $metricKeys = ['commands_per_second', 'connected_clients', 'keyspace_hits', 'keyspace_misses',
                     'memory_peak_bytes', 'memory_used_bytes', 'retained', 'sampled_at', 'stale', 'success', 'uptime_seconds', 'version'];
+                if (array_key_exists('ping_latency_us', $decoded)) {
+                    $metricKeys[] = 'ping_latency_us';
+                }
                 sort($metricKeys);
                 if ($keys !== $metricKeys) {
                     return null;
@@ -386,6 +399,11 @@ final class BrokerClient
                     if (!is_int($decoded[$field]) || $decoded[$field] < 0 || $decoded[$field] > 9_000_000_000_000_000) {
                         return null;
                     }
+                }
+                if (array_key_exists('ping_latency_us', $decoded)
+                    && (!is_int($decoded['ping_latency_us']) || $decoded['ping_latency_us'] < 1
+                        || $decoded['ping_latency_us'] > 250_000)) {
+                    return null;
                 }
                 if (!is_int($decoded['sampled_at']) || $decoded['sampled_at'] < 0 || $decoded['sampled_at'] > 9_999_999_999
                     || !is_bool($decoded['stale']) || !is_bool($decoded['retained'])
@@ -641,7 +659,7 @@ final class BrokerClient
         return $this->request('backup.restore', null, null, $backupId);
     }
 
-    /** @return array{success:bool,version:int,range:string,scheduled:bool,history:list<array{sampled_at:int,memory_used_bytes:int,connected_clients:int,keyspace_hits:int,keyspace_misses:int}>}|null */
+    /** @return array{success:bool,version:int,range:string,scheduled:bool,history:list<array{sampled_at:int,memory_used_bytes:int,connected_clients:int,keyspace_hits:int,keyspace_misses:int,ping_latency_us?:int}>}|null */
     public function metricsHistory(string $range): ?array
     {
         return $this->request('metrics.history', null, null, null, $range);
