@@ -47,4 +47,6 @@ WHM global defaults apply to newly provisioned instances. A global default updat
 
 ## Eviction and persistence
 
-Explain how an eviction policy changes what happens when memory is full. Redis persistence is distinct from ORM's explicit backup feature; display those behaviors separately so operators understand latency and durability tradeoffs.
+The eviction policy decides which keys Redis/Valkey may remove when the configured memory limit is reached. `noeviction` rejects writes that need more memory instead. Lowering the memory ceiling or switching to an eviction policy can remove cached keys immediately; changing the setting back does not restore them.
+
+ORM provisions direct instances with automatic RDB and AOF persistence disabled. Its explicit RDB snapshots are separate operations and do not make writes durable between snapshots. Root WHM can set the logical database count for **new** instances within the package ceiling; that change does not alter existing instances. The cPanel and WHM existing-instance editors do not expose database count or persistence. See the [existing-instance design and release gates](../design/database-count-and-persistence.md) before proposing those controls. Redis and Valkey document the different data-loss windows, disk use, and latency of [RDB and AOF](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) and [Valkey persistence](https://valkey.io/docs/topics/persistence/).
