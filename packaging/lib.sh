@@ -529,6 +529,7 @@ orm_package_file_map() {
         release_required_files "$ORM_PACKAGE_ROOT/release-required-files.txt" "$ORM_3RDPARTY/packaging/release-required-files.txt" 644 \
         release_preview_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleasePreview.php" "$ORM_3RDPARTY/src/Orm/Update/ReleasePreview.php" 644 \
         release_apply_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleaseApplyJob.php" "$ORM_3RDPARTY/src/Orm/Update/ReleaseApplyJob.php" 644 \
+        release_signed_index "$ORM_REPO_ROOT/src/Orm/Update/SignedReleaseIndex.php" "$ORM_3RDPARTY/src/Orm/Update/SignedReleaseIndex.php" 644 \
         whm_appconfig "$ORM_PACKAGE_ROOT/whm/open_redis_manager.conf" "$ORM_APPCONFIG" 600
 }
 

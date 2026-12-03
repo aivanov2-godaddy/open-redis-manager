@@ -60,6 +60,7 @@ jobs:
           php tests/provider-policy-ui.php
           php tests/release-apply-job.php
           php tests/release-preview.php
+          php tests/signed-release-index.php
           php tests/session-request-guard.php
           php tests/whm-acl.php
           php tests/whm-audit-log.php
@@ -121,6 +122,8 @@ jobs:
         run: sudo bash tests/packaging-release-apply.sh
       - name: Check signed update preview contract
         run: php tests/release-preview.php
+      - name: Check offline signed release index contract
+        run: php tests/signed-release-index.php
       - name: Check asynchronous signed update job contract
         run: php tests/release-apply-job.php
       - name: Check asynchronous signed update queue and launch contract
