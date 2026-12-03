@@ -3464,8 +3464,10 @@ sub _stale_metrics {
     my ($self, $account) = @_;
     my $sample = $self->_read_metrics_snapshot($account);
     return undef if !$sample;
+    my %public = map { $_ => $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
+    $public{ping_latency_us} = $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
     return {
-        %{$sample}, retained => JSON::PP::true,
+        %public, retained => JSON::PP::true,
         stale => JSON::PP::true, success => JSON::PP::true, version => 1,
     };
 }

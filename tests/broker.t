@@ -2091,6 +2091,22 @@ is($manager->fleet_usage($account)->{generation}, 'changed',
 my $refreshed_metrics = $manager->dispatch('instance.metrics', $account);
 ok($refreshed_metrics->{success} && $manager->fleet_usage($account)->{generation} eq 'verified',
     'restore generation verification only after a new sample');
+my $private_generation_sample = $manager->_read_metrics_snapshot($account);
+ok(ref($private_generation_sample) eq 'HASH'
+    && exists($private_generation_sample->{config_generation})
+    && exists($private_generation_sample->{process_generation}),
+    'retain generation tokens only in the root-owned metrics snapshot');
+my $good_info_before_stale = $metrics_info;
+$metrics_info = "used_memory:not-a-number\n";
+my $generation_stale_metrics = $manager->dispatch('instance.metrics', $account);
+$metrics_info = $good_info_before_stale;
+is_deeply([sort keys %{$generation_stale_metrics}], [sort qw(
+    commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes
+    memory_used_bytes ping_latency_us retained sampled_at stale success uptime_seconds version
+)], 'stale broker metrics project the public allowlist without generation tokens');
+ok($generation_stale_metrics->{success} && $generation_stale_metrics->{stale}
+    && $generation_stale_metrics->{retained},
+    'serve the generation-bound snapshot through the public stale fallback');
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,

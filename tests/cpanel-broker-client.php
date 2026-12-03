@@ -320,6 +320,12 @@ $assert($badMetrics->request('instance.metrics') === null, 'Reject negative metr
 $staleMetricResponse = "{\"commands_per_second\":12,\"connected_clients\":3,\"keyspace_hits\":90,\"keyspace_misses\":10,\"memory_peak_bytes\":2097152,\"memory_used_bytes\":1048576,\"retained\":true,\"sampled_at\":1794760000,\"stale\":true,\"success\":true,\"uptime_seconds\":3600,\"version\":1}\n";
 $staleMetrics = new BrokerClient(static fn (string $request): string => $staleMetricResponse);
 $assert($staleMetrics->request('instance.metrics')['stale'] === true, 'Accept an exact validated stale metrics response.');
+$leakyStaleMetrics = new BrokerClient(static fn (string $request): string =>
+    str_replace('"stale":true', '"config_generation":"' . str_repeat('a', 64)
+        . '","process_generation":"' . str_repeat('b', 32) . '","stale":true', $staleMetricResponse)
+);
+$assert($leakyStaleMetrics->request('instance.metrics') === null,
+    'Reject private generation tokens in a stale metrics broker response.');
 $notRetainedStale = new BrokerClient(static fn (string $request): string =>
     str_replace('"retained":true', '"retained":false', $staleMetricResponse)
 );
