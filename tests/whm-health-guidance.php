@@ -17,7 +17,7 @@ $now = 1_800_000_000;
 $row = [
     'backend' => 'redis', 'state' => 'running',
     'usage' => [
-        'state' => 'fresh', 'sampled_at' => $now - 75,
+        'state' => 'fresh', 'generation' => 'verified', 'sampled_at' => $now - 75,
         'memory_limit_bytes' => 16 * 1048576, 'memory_used_bytes' => 8 * 1048576,
         'client_limit' => 40, 'connected_clients' => 12,
     ],
@@ -30,6 +30,20 @@ $assert($healthy['score']['value'] === 100 && $healthy['score']['label'] === 'St
 $assert($healthy['checks'] === ['service' => 'pass', 'memory' => 'pass',
     'clients' => 'pass', 'hit_ratio' => 'unknown'] && $healthy['sample_age_seconds'] === 75,
     'explain every counted and unknown check with exact sample age');
+$changedGeneration = $row;
+$changedGeneration['usage']['generation'] = 'changed';
+$changed = HealthGuidance::buildForFleetEntry($changedGeneration, $now);
+$assert($changed['score']['value'] === null && $changed['checks']['service'] === 'pass'
+    && $changed['checks']['memory'] === 'unknown' && $changed['sample_age_seconds'] === 75,
+    'withhold the score when service or configuration changed after sampling');
+$legacyGeneration = $row;
+unset($legacyGeneration['usage']['generation']);
+$assert(HealthGuidance::buildForFleetEntry($legacyGeneration, $now)['score']['value'] === null,
+    'withhold the score for an older row without generation evidence');
+$unverifiedGeneration = $row;
+$unverifiedGeneration['usage']['generation'] = 'unknown';
+$assert(HealthGuidance::buildForFleetEntry($unverifiedGeneration, $now)['score']['value'] === null,
+    'withhold the score when systemd cannot verify the current generation');
 
 $valkey = $row;
 $valkey['backend'] = 'valkey';

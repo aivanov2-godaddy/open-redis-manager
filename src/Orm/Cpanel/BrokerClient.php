@@ -769,6 +769,11 @@ final class BrokerClient
             $usageKeys = array_keys($usage);
             sort($usageKeys);
             if ($usageKeys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
+                && $usageKeys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {
+                return null;
+            }
+            if ((array_key_exists('generation', $usage)
+                    && !in_array($usage['generation'], ['verified', 'changed', 'unknown'], true))
                 || !is_string($usage['state'] ?? null)
                 || !in_array($usage['state'], ['fresh', 'stale', 'unknown'], true)) {
                 return null;
@@ -2153,6 +2158,11 @@ final class BrokerClient
         $keys = array_keys($usage);
         sort($keys);
         if ($keys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
+            && $keys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {
+            return false;
+        }
+        if ((array_key_exists('generation', $usage)
+                && !in_array($usage['generation'], ['verified', 'changed', 'unknown'], true))
             || !in_array($usage['state'], ['fresh', 'stale', 'unknown'], true)) {
             return false;
         }
