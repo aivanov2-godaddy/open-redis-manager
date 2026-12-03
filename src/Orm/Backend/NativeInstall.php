@@ -25,15 +25,18 @@ final class NativeInstall
         if ($user !== 'root' || !$whmAcl || (!$readOnlyStatus && !SessionRequestGuard::allowsMutation($server))) {
             return ['state' => 'denied'];
         }
-        if (($action === 'native.install' && ($keys !== ['native_confirm', 'orm_action']
-                || ($request['native_confirm'] ?? null) !== '1'))
+        $confirmedMutation = in_array($action, ['native.install', 'native.reconcile'], true)
+            && $keys === ['native_confirm', 'orm_action']
+            && ($request['native_confirm'] ?? null) === '1';
+        if (($action === 'native.install' && !$confirmedMutation)
+            || ($action === 'native.reconcile' && !$confirmedMutation)
             || ($action === 'native.status' && $keys !== ['orm_action'])
-            || !in_array($action, ['native.install', 'native.status'], true)) {
+            || !in_array($action, ['native.install', 'native.reconcile', 'native.status'], true)) {
             return ['state' => 'denied'];
         }
         $timeout = $action === 'native.status' ? '8s' : '25s';
         $argv = ['/usr/bin/timeout', '--signal=KILL', $timeout, '/usr/bin/python3', '-I', '-B', self::HELPER,
-            $action === 'native.install' ? 'submit' : 'status'];
+            $action === 'native.install' ? 'submit' : ($action === 'native.reconcile' ? 'reconcile' : 'status')];
         try {
             $result = $runner === null ? self::execute($argv) : $runner($argv);
         } catch (\Throwable) {

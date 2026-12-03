@@ -32,6 +32,13 @@ foreach (['already_installed', 'prepared', 'running', 'recovery_required', 'runn
     if (str_contains($html, 'value="native.install"') || !str_contains($html, 'value="native.status"')) {
         throw new RuntimeException('The install form must remain hidden while state is ' . $state);
     }
+    if ($state === 'recovery_required' && (!str_contains($html, 'value="native.reconcile"')
+        || !str_contains($html, 'matching DNF receipt'))) {
+        throw new RuntimeException('Recovery-required state must provide bounded operator reconciliation');
+    }
+    if ($state !== 'recovery_required' && str_contains($html, 'value="native.reconcile"')) {
+        throw new RuntimeException('Reconciliation must remain hidden outside recovery-required state');
+    }
     if (in_array($state, ['recovery_required', 'running_or_unknown'], true) && !str_contains($html, 'Do not retry')) {
         throw new RuntimeException('Uncertain states must prohibit automatic retry');
     }

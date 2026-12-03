@@ -201,7 +201,7 @@ $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
     'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
-    'native.install', 'native.status', 'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
+    'native.install', 'native.reconcile', 'native.status', 'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
 $guardedActions = [
@@ -237,8 +237,8 @@ $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\Session
     && str_contains($whmPage, "in_array(\$updateAction, ['update.preview', 'update.apply', 'update.status'], true)"),
     'guard every signed-update action behind root authorization and the WHM session guard');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$nativeAction = \$_POST['orm_action'] ?? null;")
-    && str_contains($whmPage, "in_array(\$nativeAction, ['native.install', 'native.status'], true)"),
-    'guard both fixed native-install actions behind root authorization and the WHM session guard');
+    && str_contains($whmPage, "in_array(\$nativeAction, ['native.install', 'native.reconcile', 'native.status'], true)"),
+    'guard all fixed native-install actions behind root authorization and the WHM session guard');
 $assert(str_contains($whmPage, "\$fleetRecoveryAction = \$_POST['orm_action'] ?? null;\nif (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)")
     && str_contains($whmPage, "in_array(\$fleetRecoveryAction, ['fleet.recovery.scan', 'fleet.recovery.repair'], true)"),
     'guard both fleet recovery actions behind root authorization and the WHM session guard');

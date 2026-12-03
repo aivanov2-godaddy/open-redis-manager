@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_package_journal import JournalError, NativePackageJournal
-from native_package_online_worker import REQUEST_SHA256, run_prepared
+from native_package_online_worker import REQUEST_SHA256, reconcile_recovery, run_prepared
 from native_package_verifier import _safe_ancestry
 from native_package_worker import WorkerError, _fixed_platform, _rpm_query
 
@@ -316,6 +316,19 @@ def submit():
     return {'state': 'prepared'}
 
 
+def reconcile():
+    """Run the explicit operator reconciliation readback under the lifecycle lock."""
+    with _lifecycle_lock():
+        if not _fixed_platform():
+            return {'state': 'unavailable'}
+        if not os.path.lexists(STATE_DIR):
+            return _eligibility_state()
+        try:
+            return {'state': reconcile_recovery(STATE_DIR)}
+        except (OSError, JournalError, WorkerError):
+            return {'state': 'recovery_required'}
+
+
 def main(argv):
     if os.geteuid() != 0:
         return 1
@@ -325,6 +338,8 @@ def main(argv):
             result = status()
         elif argv == ['submit']:
             result = submit()
+        elif argv == ['reconcile']:
+            result = reconcile()
         elif len(argv) == 2 and argv[0] == 'worker' and re.fullmatch(r'[0-9a-f]{32}', argv[1]):
             with _lifecycle_lock():
                 run_prepared(STATE_DIR, argv[1])
