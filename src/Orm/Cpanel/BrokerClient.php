@@ -1076,6 +1076,7 @@ final class BrokerClient
         $expectedStart = null;
         $measuredAny = false;
         $complete = $scanned > 0 && $unscanned === 0 && $unverified === 0;
+        $now = time();
         foreach ($decoded['buckets'] as $bucket) {
             if (!is_array($bucket) || array_is_list($bucket)) {
                 return null;
@@ -1111,11 +1112,17 @@ final class BrokerClient
                 || !is_int($bucket['connected_clients']) || $bucket['connected_clients'] < 0
                 || $bucket['connected_clients'] > 64 * 999_999_999_999_999
                 || !is_int($bucket['sampled_at']) || $bucket['sampled_at'] < $start
-                || $bucket['sampled_at'] >= $expectedStart) {
+                || $bucket['sampled_at'] >= $expectedStart || $bucket['sampled_at'] > $now + 300) {
                 return null;
             }
             $measuredAny = $measuredAny || $measured > 0;
             $complete = $complete && $expectedCoverage === 'complete';
+        }
+        $currentHour = intdiv($now, 3600) * 3600;
+        $lastBucketStart = $expectedStart - 3600;
+        if ($lastBucketStart !== $currentHour
+            && !($lastBucketStart === $currentHour - 3600 && $now - $currentHour <= 300)) {
+            return null;
         }
         $expectedCoverage = $complete ? 'complete' : ($measuredAny ? 'partial' : 'unavailable');
         if ($decoded['coverage'] !== $expectedCoverage || $decoded['partial'] !== !$complete) {

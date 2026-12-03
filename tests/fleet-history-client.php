@@ -15,7 +15,7 @@ function expectHistory(bool $condition, string $message): void
 function fixtureHistory(string $range): array
 {
     $count = $range === '24h' ? 24 : 168;
-    $first = 1_800_000_000 - (1_800_000_000 % 3600) - ($count - 1) * 3600;
+    $first = intdiv(time(), 3600) * 3600 - ($count - 1) * 3600;
     $buckets = [];
     for ($index = 0; $index < $count; ++$index) {
         $start = $first + $index * 3600;
@@ -84,6 +84,20 @@ $bad['unscanned_count'] = 10000;
 $cases[] = $bad;
 $bad = $valid;
 $bad['buckets'][23]['account_name'] = 'private';
+$cases[] = $bad;
+$bad = $valid;
+foreach ($bad['buckets'] as &$bucket) {
+    $bucket['bucket_start_at'] -= 24 * 3600;
+    if ($bucket['sampled_at'] !== null) { $bucket['sampled_at'] -= 24 * 3600; }
+}
+unset($bucket);
+$cases[] = $bad;
+$bad = $valid;
+foreach ($bad['buckets'] as &$bucket) {
+    $bucket['bucket_start_at'] += 2 * 3600;
+    if ($bucket['sampled_at'] !== null) { $bucket['sampled_at'] += 2 * 3600; }
+}
+unset($bucket);
 $cases[] = $bad;
 foreach ($cases as $index => $reply) {
     $discarded = [];
