@@ -105,7 +105,15 @@ if [[ -e "$mock_dir/registration-indeterminate-once" ]]; then
 elif [[ ! -f "$mock_dir/registered" && -e "$mock_dir/registration-indeterminate-after-unregister-once" ]]; then
     rm -f -- "$mock_dir/registration-indeterminate-after-unregister-once"
     printf 'unknown\n'
-elif [[ -f "$mock_dir/registered" ]]; then printf '1\n'; else printf '0\n'; fi
+elif [[ -f "$mock_dir/registered" ]]; then
+    if [[ -e "$mock_dir/mutate-after-registration-once" ]]; then
+        rm -f -- "$mock_dir/mutate-after-registration-once"
+        printf '1\n'
+        printf '\nconcurrent_target_change=1\n' >>"$ORM_TEST_TARGET_ROOT/var/cpanel/apps/open_redis_manager.conf"
+    else
+        printf '1\n'
+    fi
+else printf '0\n'; fi
 SH
     cat >"$mock_dir/unregister_appconfig" <<'SH'
 #!/usr/bin/env bash
@@ -857,6 +865,33 @@ orm_appconfig_source_matches "$appconfig_target" "$appconfig_root/packaging/whm/
 }
 if orm_appconfig_matches_package "$appconfig_target"; then
     printf 'current-package AppConfig check accepted a configuration that differs from the bundled template.\n' >&2
+    exit 1
+fi
+
+# A target change after the locked preview is observed by the AppConfig
+# utility check and must fail closed without replacing the concurrent bytes.
+checkpoint='rejecting a concurrent WHM AppConfig target change'
+prepare_installation "$target_root" "$manifest"
+before_concurrent_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
+before_concurrent_tree="$(tree_snapshot "$target_root")"
+concurrent_appconfig_before="$(cat "$appconfig_target")"
+expected_concurrent_appconfig="${concurrent_appconfig_before}"$'\nconcurrent_target_change=1'
+: >"$target_root/.orm-test/mutate-after-registration-once"
+if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
+    "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
+    >"$test_root/appconfig-concurrent-change.out" 2>&1; then
+    printf 'AppConfig update accepted a target changed after its locked preview.\n' >&2
+    exit 1
+fi
+[[ -f "$registered_marker" \
+    && "$(sha256sum "$manifest" | awk '{print $1}')" == "$before_concurrent_manifest" \
+    && "$(cat "$appconfig_target")" == "$expected_concurrent_appconfig" ]] || {
+    printf 'concurrent AppConfig change did not remain visible with the prior manifest intact.\n' >&2
+    cat "$test_root/appconfig-concurrent-change.out" >&2
+    exit 1
+}
+if [[ "$(tree_snapshot "$target_root")" == "$before_concurrent_tree" ]]; then
+    printf 'concurrent AppConfig fixture did not change its target.\n' >&2
     exit 1
 fi
 
