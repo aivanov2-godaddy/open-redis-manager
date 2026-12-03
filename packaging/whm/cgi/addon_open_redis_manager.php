@@ -1529,14 +1529,15 @@ WHM::header('Open Redis Manager', 0, 0);
                     <p>Sampled <time datetime="<?= gmdate('c', $entry['usage']['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $entry['usage']['sampled_at']) ?> UTC</time></p>
                   <?php endif; ?>
                   <div class="orm-fleet-health">
-                    <p><strong>Advisory health:</strong>
+                    <p><strong>Recent-sample advisory:</strong>
                       <?php if ($healthGuidance['score']['value'] !== null): ?>
-                        <?= (int) $healthGuidance['score']['value'] ?>/100 · <?= htmlspecialchars($healthGuidance['score']['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+                        <?= (int) $healthGuidance['score']['value'] ?>/100 · <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks evaluated
                       <?php else: ?>Unavailable — service or current metric evidence is insufficient<?php endif; ?>
                     </p>
                     <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
-                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'fresh' : 'stale or unavailable' ?>.
+                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'recent sample (&lt;15 min)' : 'stale or unavailable' ?>.
                       Application connectivity: not checked.</p>
+                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
                     <details><summary>Evidence: <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks
                       <?php if ($healthGuidance['sample_age_seconds'] !== null): ?>· sample age <?= (int) $healthGuidance['sample_age_seconds'] ?> seconds<?php endif; ?>
                     </summary>

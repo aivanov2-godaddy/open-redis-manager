@@ -187,7 +187,7 @@ namespace {
     }
 
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
-    $assert(str_contains($first, 'Advisory health:')
+    $assert(str_contains($first, 'Recent-sample advisory:')
         && str_contains($first, 'Application connectivity: not checked.')
         && str_contains($first, 'Evidence: 0/4 checks'),
         'render unknown health evidence without a fabricated score');
@@ -285,5 +285,14 @@ namespace {
         'show both explicit support actions in the selected account row');
     $assert(str_contains($accountPage, 'Support report preview for <code>ormfixture</code>'),
         'show the support preview alongside the account row');
+    \Orm\Cpanel\BrokerClient::$healthPreview = true;
+    $healthPage = $render([], 'root');
+    $assert(str_contains($healthPage, '100/100 · 3/4 checks evaluated')
+        && str_contains($healthPage, '33/100 · 3/4 checks evaluated')
+        && str_contains($healthPage, 'recent sample (&lt;15 min)')
+        && str_contains($healthPage, 'A sample may predate a restart or settings change; the current process generation is not verified.')
+        && !str_contains($healthPage, 'Strong signals')
+        && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: unknown'),
+        'keep coverage and generation limits inline with Redis and Valkey snapshot advisories');
     fwrite(STDOUT, "WHM fleet page render checks passed: {$checks}\n");
 }

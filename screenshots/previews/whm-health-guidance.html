@@ -74,11 +74,13 @@
 .orm-security-report summary{color:#344054;font-weight:650;cursor:pointer}
 @media(max-width:760px){.orm-security-report{padding:16px}.orm-report-threshold-grid,.orm-report-findings{grid-template-columns:1fr}.orm-report-threshold-form{grid-template-columns:1fr}.orm-report-threshold-form>p,.orm-report-button-secondary{grid-column:1}.orm-report-header h3{font-size:19px}}
 </style><style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-preview{max-width:980px;margin:auto}.orm-preview-label{font-size:12px;font-weight:700;color:#526071;letter-spacing:.06em;text-transform:uppercase}.orm-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.orm-preview-account{padding:18px;border:1px solid #dbe5f1;border-radius:10px;background:#fff}.orm-preview-account h2{margin:0 0 8px;font-size:20px}.orm-preview-account p{margin:5px 0}.orm-fleet-health{margin:0}@media(max-width:700px){.orm-preview-grid{grid-template-columns:1fr}}</style></head><body><main class="orm-preview"><p class="orm-preview-label">Open Redis Manager · synthetic WHM account health preview</p><h1>Account health guidance</h1><p>Four-check advisory calculation · direct ORM-managed instances · application connectivity not tested</p><div class="orm-preview-grid"><section class="orm-preview-account"><h2>Redis · ormsample1</h2><div class="orm-fleet-health">
-                    <p><strong>Advisory health:</strong>
-                                              100/100 · Strong signals                                          </p>
+                    <p><strong>Recent-sample advisory:</strong>
+                                              100/100 · 3/4 checks evaluated
+                                          </p>
                     <p>Service: running.
-                      Cache metrics: fresh.
+                      Cache metrics: recent sample (&lt;15 min).
                       Application connectivity: not checked.</p>
+                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
                     <details open><summary>Evidence: 3/4 checks
                       · sample age 75 seconds                    </summary>
                       <ul>
@@ -90,11 +92,13 @@
                       <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
                     </details>
                   </div></section><section class="orm-preview-account"><h2>Valkey · ormsample2</h2><div class="orm-fleet-health">
-                    <p><strong>Advisory health:</strong>
-                                              33/100 · Needs attention                                          </p>
+                    <p><strong>Recent-sample advisory:</strong>
+                                              33/100 · 3/4 checks evaluated
+                                          </p>
                     <p>Service: running.
-                      Cache metrics: fresh.
+                      Cache metrics: recent sample (&lt;15 min).
                       Application connectivity: not checked.</p>
+                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
                     <details open><summary>Evidence: 3/4 checks
                       · sample age 75 seconds                    </summary>
                       <ul>
