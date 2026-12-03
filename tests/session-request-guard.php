@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 17,
+$assert($actionReadCount($whmPage) === 18,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -189,6 +189,7 @@ $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
     'fleet.history', 'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
+    'fleet.support_export',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
@@ -218,6 +219,9 @@ foreach ($guardedActions as $guardedAction => $guardedRequest) {
 $assert(str_contains($whmPage, '$fleetDiagnosticsRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.diagnostics'"),
     'require root authorization and the WHM session guard for fleet.diagnostics');
+$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && (\$_POST['orm_action'] ?? null) === 'fleet.support_export')")
+    && str_contains($whmPage, "in_array(\$mode, ['preview', 'download'], true)"),
+    'require root authorization, the WHM session guard and a fixed action for support export');
 $assert(str_contains($whmPage, '$fleetCommandRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.command'")
     && str_contains($whmPage, 'executeFleetCommand($username, $arguments, $confirmed)'),

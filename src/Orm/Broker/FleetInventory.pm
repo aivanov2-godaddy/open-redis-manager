@@ -326,6 +326,99 @@ sub diagnostics {
     return _fleet_failure($error, $username, $action, $audited);
 }
 
+sub support_export {
+    my ($self, $username) = @_;
+    my $action = 'diagnostics.export';
+    return _fleet_failure('invalid_request', 'invalid', $action, 0)
+        if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    if (ref($account) ne 'HASH' || ($account->{name} // '') ne $username) {
+        my $audited = _audit_event($self, 0, $username, $action, 'account_unavailable', 'unavailable');
+        return _fleet_failure('account_unavailable', $username, $action, $audited);
+    }
+    my $manager = $self->{instance_manager};
+    my $status = eval { $manager->status($account) };
+    if (ref($status) eq 'HASH' && $status->{success} && ($status->{state} // '') eq 'not_configured') {
+        my $audited = _audit_event($self, 0, $username, $action, 'not_configured', 'not_configured');
+        return _fleet_failure('not_configured', $username, $action, $audited);
+    }
+    my $backend = eval { $manager->backend($account) };
+    if (!defined($backend) || ref($backend) || $backend !~ /\A(?:redis|valkey)\z/) {
+        my $audited = _audit_event($self, 0, $username, $action, 'instance_unavailable', 'unavailable');
+        return _fleet_failure('instance_unavailable', $username, $action, $audited);
+    }
+
+    my $status_coverage = 'unavailable';
+    my ($state, $preset, $configuration) = ('unavailable', undef, undef);
+    if (ref($status) eq 'HASH' && $status->{success}
+        && defined($status->{state}) && !ref($status->{state})
+        && $status->{state} =~ /\A(?:stopped|starting|running|stopping|failed)\z/
+        && defined($status->{preset}) && !ref($status->{preset})
+        && $status->{preset} =~ /\A(?:wordpress|laravel|magento|session|generic)\z/
+        && _valid_support_config($status->{config})) {
+        $status_coverage = 'verified';
+        $state = $status->{state};
+        $preset = $status->{preset};
+        $configuration = {
+            memory_mib => 0 + $status->{config}->{memory_mib},
+            maxmemory_policy => $status->{config}->{maxmemory_policy},
+            maxclients => 0 + $status->{config}->{maxclients},
+            timeout => 0 + $status->{config}->{timeout},
+        };
+    }
+
+    my $usage = eval { $manager->fleet_usage($account) };
+    $usage = {
+        connected_clients => undef, client_limit => undef, memory_limit_bytes => undef,
+        memory_used_bytes => undef, sampled_at => undef, state => 'unknown',
+    } if !_valid_fleet_usage($usage);
+    my $diagnostics_coverage = $state eq 'running' ? 'unavailable'
+        : $state eq 'unavailable' ? 'unavailable' : 'not_running';
+    my ($diagnostics, $diagnostics_captured_at) = (undef, undef);
+    if ($state eq 'running') {
+        my $result = eval { $manager->read_diagnostics($account) };
+        if (ref($result) eq 'HASH' && $result->{success}
+            && ($result->{state} // '') eq 'running'
+            && _valid_diagnostics($result->{diagnostics})
+            && $result->{diagnostics}->{backend} eq $backend) {
+            my $captured_at = eval { $self->{clock}->() };
+            if (defined($captured_at) && !ref($captured_at)
+                && $captured_at =~ /\A[1-9][0-9]{0,9}\z/ && $captured_at <= 9_999_999_999) {
+                $diagnostics = {
+                    (map { $_ => 0 + $result->{diagnostics}->{$_} }
+                        qw(blocked_clients commands_per_second connected_clients database_keys
+                        evicted_keys expired_keys keyspace_hits keyspace_misses maxclients
+                        maxmemory_bytes memory_peak_bytes memory_used_bytes uptime_seconds)),
+                    backend => $backend,
+                    server_version => $result->{diagnostics}->{server_version},
+                };
+                $diagnostics_captured_at = 0 + $captured_at;
+                $diagnostics_coverage = 'fresh';
+            }
+        }
+    }
+    my $partial = $status_coverage ne 'verified' || $usage->{state} ne 'fresh'
+        || $diagnostics_coverage ne 'fresh';
+    my $audited = _audit_event($self, 0, $username, $action, $partial ? 'partial' : 'success', $state);
+    return {
+        action => $action,
+        audit_logged => $audited ? JSON::PP::true : JSON::PP::false,
+        backend => $backend,
+        configuration => $configuration,
+        diagnostics => $diagnostics,
+        diagnostics_captured_at => $diagnostics_captured_at,
+        diagnostics_coverage => $diagnostics_coverage,
+        preset => $preset,
+        state => $state,
+        status_coverage => $status_coverage,
+        success => JSON::PP::true,
+        username => $username,
+        usage => $usage,
+        version => 1,
+    };
+}
+
 sub execute_command {
     my ($self, $username, $arguments) = @_;
     my $action = 'cli.execute';
@@ -1092,6 +1185,22 @@ sub _valid_fleet_usage {
         && defined($usage->{memory_limit_bytes});
 }
 
+sub _valid_support_config {
+    my ($config) = @_;
+    return 0 if ref($config) ne 'HASH'
+        || join(',', sort keys %{$config}) ne 'maxclients,maxmemory_policy,memory_mib,timeout';
+    for my $field (qw(memory_mib maxclients timeout)) {
+        return 0 if !defined($config->{$field}) || ref($config->{$field})
+            || $config->{$field} !~ /\A(?:0|[1-9][0-9]{0,2})\z/;
+    }
+    return 0 if $config->{memory_mib} < 8 || $config->{memory_mib} > 64
+        || $config->{maxclients} < 10 || $config->{maxclients} > 100
+        || $config->{timeout} > 300;
+    return 0 if !defined($config->{maxmemory_policy}) || ref($config->{maxmemory_policy})
+        || $config->{maxmemory_policy} !~ /\A(?:allkeys-(?:lru|lfu|random)|volatile-(?:lru|lfu|random|ttl)|noeviction)\z/;
+    return 1;
+}
+
 sub _audit_control {
     my ($self, $username, $action, $outcome, $state) = @_;
     return _audit_event($self, 0, $username, $action, $outcome, $state);
@@ -1122,7 +1231,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 
@@ -1131,7 +1240,7 @@ sub audit_rate_limited {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'recovery.scan' if !defined($action) || ref($action)
-        || $action !~ /\A(?:auth\.rotate|cli\.execute|diagnostics\.(?:ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:auth\.rotate|cli\.execute|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|migration\.preflight|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'rate_limited', 'unavailable');
 }
 

@@ -10,6 +10,7 @@ session_request_guard|src/Orm/Security/SessionRequestGuard.php|/usr/local/cpanel
 whm_audit_log|src/Orm/Security/WhmAuditLog.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php|644
 whm_audit_event_writer|src/Orm/Security/WhmAuditEventWriter.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php|644
 whm_security_report|src/Orm/Security/WhmSecurityReport.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.php|644
+whm_support_report|src/Orm/Security/WhmSupportReport.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.php|644
 whm_security_report_policy|src/Orm/Security/WhmSecurityReportPolicyStore.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReportPolicyStore.php|644
 account_context|src/Orm/Cpanel/AuthenticatedAccountContext.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AuthenticatedAccountContext.php|644
 account_create_hook|src/Orm/Cpanel/AccountCreateHook.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountCreateHook.php|644

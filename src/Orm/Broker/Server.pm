@@ -168,7 +168,7 @@ sub run {
                 my $limit = $request->{operation} eq 'identity'
                     ? $IDENTITY_RATE_LIMIT_PER_SECOND
                     : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
-                        || $request->{operation} eq 'fleet.diagnostics'
+                        || $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.support_export'
                         || $request->{operation} eq 'fleet.migration.preflight'
                         || $request->{operation} eq 'fleet.recovery.scan'
                         || $request->{operation} eq 'provider.resellers' ? 1
@@ -192,18 +192,22 @@ sub run {
                     || $request->{operation} eq 'fleet.account_removed') ? 60
                     : $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.command'
                         || $request->{operation} eq 'fleet.migration.preflight' ? 5
+                    : $request->{operation} eq 'fleet.support_export' ? 10
                     : $request->{operation} eq 'fleet.recovery.scan' ? 15
                     : $request->{operation} =~ /\Afleet\.backup\.batch\./ ? 5
                     : ($request->{operation} eq 'backup.create' || $request->{operation} eq 'backup.restore'
                     || $request->{operation} eq 'fleet.backup.create' || $request->{operation} eq 'fleet.backup.restore'
                     || $request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
                     || $request->{operation} eq 'fleet.recovery.repair') ? 60 : 1;
-                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
+                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
                 if (!_rate_allowed(\%rates, $peer_uid, $now, $limit, $root_read, $rate_window, $rate_bucket)) {
                     if ($request->{operation} eq 'fleet.diagnostics') {
                         my $action = 'diagnostics.' . $request->{command_class};
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, $action) }
+                            if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
+                    } elsif ($request->{operation} eq 'fleet.support_export') {
+                        eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'diagnostics.export') }
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} eq 'fleet.command') {
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'cli.execute') }
@@ -486,6 +490,7 @@ sub _rate_bucket_for {
     return 'account.operation:' . $operation . ':' . $username
         if $operation =~ /\A(?:instance\.|backup\.|metrics\.history\z)/;
     return 'fleet.diagnostics:' . $username if $operation eq 'fleet.diagnostics';
+    return 'fleet.support_export:' . $username if $operation eq 'fleet.support_export';
     return 'fleet.command:' . $username if $operation eq 'fleet.command';
     return 'fleet.migration.preflight:' . $username if $operation eq 'fleet.migration.preflight';
     return 'fleet.recovery.scan:' . $username if $operation eq 'fleet.recovery.scan';
