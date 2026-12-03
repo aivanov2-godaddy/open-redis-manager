@@ -5,11 +5,16 @@ use Fcntl qw(:mode);
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64 encode_base64);
 use Sys::Syslog qw(:standard :macros);
+use Time::HiRes ();
 use Orm::Broker::PodmanMetricsCollector;
 
 # Status checks use systemctl with a five-second timeout; four checks stay below the 35-second WHM client timeout.
 my $PAGE_SIZE = 4;
 my $MAX_METADATA_ENTRIES = 10_000;
+my $MAX_HISTORY_IDENTITY_CHECKS = 256;
+my $MAX_HISTORY_ACCOUNTS = 64;
+my $MAX_HISTORY_SAMPLES = 2160;
+my $HISTORY_WORK_BUDGET_SECONDS = 8;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $MAX_BACKUP_BATCH_TARGETS = 2;
 my $BACKUP_BATCH_COOLDOWN_SECONDS = 5;
@@ -848,8 +853,115 @@ sub summary {
     return $summary;
 }
 
+# Only ORM-managed direct instances are included. Names are enumerated with a
+# fixed cap, identities are checked with a smaller cap, and at most 64 protected
+# histories are opened. Unchecked entries are explicit coverage, never zeros.
+sub history {
+    my ($self, $range) = @_;
+    return _failure('invalid_request') if !defined($range) || ref($range)
+        || $range !~ /\A(?:24h|7d)\z/;
+    return _failure('operation_failed') if !eval { $self->{instance_manager}->can('fleet_metrics_history') };
+    my $now = eval { $self->{clock}->() };
+    return _failure('operation_failed') if !defined($now) || ref($now)
+        || $now !~ /\A[0-9]{1,10}\z/;
+    $now = 0 + $now;
+    my $count = $range eq '24h' ? 24 : 168;
+    my $first_hour = int($now / 3600) * 3600 - ($count - 1) * 3600;
+    return _failure('operation_failed') if $first_hour < 0;
+    my $deadline = Time::HiRes::time() + $HISTORY_WORK_BUDGET_SECONDS;
+
+    my ($accounts, $scan_error, $unverified, $unscanned) = $self->_verified_accounts(
+        $MAX_HISTORY_ACCOUNTS, $MAX_HISTORY_IDENTITY_CHECKS, $deadline,
+    );
+    return _failure($scan_error) if defined($scan_error);
+    return _failure('operation_failed') if ref($accounts) ne 'ARRAY'
+        || @{$accounts} > $MAX_HISTORY_ACCOUNTS
+        || !defined($unverified) || $unverified !~ /\A[0-9]+\z/
+        || !defined($unscanned) || $unscanned !~ /\A[0-9]+\z/
+        || @{$accounts} + $unverified + $unscanned > $MAX_METADATA_ENTRIES;
+    my $scanned = 0;
+    my @buckets = map {
+        +{
+            bucket_start_at => $first_hour + $_ * 3600,
+            connected_clients => undef,
+            coverage => 'unavailable',
+            measured_count => 0,
+            memory_used_bytes => undef,
+            missing_count => 0,
+            sampled_at => undef,
+        }
+    } 0 .. $count - 1;
+
+    my $timed_out = 0;
+    for my $candidate (@{$accounts}) {
+        $timed_out ||= Time::HiRes::time() >= $deadline;
+        if ($timed_out) {
+            ++$unscanned;
+            next;
+        }
+        ++$scanned;
+        my $samples = eval { $self->{instance_manager}->fleet_metrics_history($candidate->{account}) };
+        next if !_valid_history_series($samples, $now);
+        for my $sample (@{$samples}) {
+            my $sampled_at = 0 + $sample->{sampled_at};
+            next if $sampled_at < $first_hour || $sampled_at > $now;
+            my $index = int(($sampled_at - $first_hour) / 3600);
+            my $bucket = $buckets[$index];
+            $bucket->{memory_used_bytes} = 0 if !defined($bucket->{memory_used_bytes});
+            $bucket->{connected_clients} = 0 if !defined($bucket->{connected_clients});
+            $bucket->{memory_used_bytes} += 0 + $sample->{memory_used_bytes};
+            $bucket->{connected_clients} += 0 + $sample->{connected_clients};
+            ++$bucket->{measured_count};
+            $bucket->{sampled_at} = $sampled_at
+                if !defined($bucket->{sampled_at}) || $sampled_at > $bucket->{sampled_at};
+        }
+    }
+
+    my $measured_any = 0;
+    my $complete = $scanned > 0 && !$unverified && !$unscanned;
+    for my $bucket (@buckets) {
+        $bucket->{missing_count} = $scanned - $bucket->{measured_count};
+        $bucket->{coverage} = $bucket->{measured_count} == 0 ? 'unavailable'
+            : $bucket->{missing_count} == 0 && !$unverified && !$unscanned ? 'complete' : 'partial';
+        $measured_any ||= $bucket->{measured_count} > 0;
+        $complete &&= $bucket->{coverage} eq 'complete';
+    }
+    my $coverage = $complete ? 'complete' : $measured_any ? 'partial' : 'unavailable';
+    return {
+        bucket_seconds => 3600,
+        buckets => \@buckets,
+        coverage => $coverage,
+        partial => $complete ? JSON::PP::false : JSON::PP::true,
+        range => $range,
+        scanned_count => $scanned,
+        source => 'orm_managed_direct',
+        success => JSON::PP::true,
+        unscanned_count => 0 + $unscanned,
+        unverified_count => 0 + $unverified,
+        version => 1,
+    };
+}
+
+sub _valid_history_series {
+    my ($samples, $now) = @_;
+    return 0 if ref($samples) ne 'ARRAY' || @{$samples} > $MAX_HISTORY_SAMPLES;
+    my $previous_hour = -1;
+    for my $sample (@{$samples}) {
+        return 0 if ref($sample) ne 'HASH';
+        for my $field (qw(sampled_at memory_used_bytes connected_clients)) {
+            return 0 if !defined($sample->{$field}) || ref($sample->{$field})
+                || $sample->{$field} !~ /\A[0-9]{1,15}\z/;
+        }
+        return 0 if $sample->{sampled_at} > $now + 300;
+        my $hour = int($sample->{sampled_at} / 3600);
+        return 0 if $hour <= $previous_hour;
+        $previous_hour = $hour;
+    }
+    return 1;
+}
+
 sub _verified_accounts {
-    my ($self) = @_;
+    my ($self, $max_accounts, $max_identity_checks, $deadline) = @_;
     return (undef, 'operation_failed', 0) if !eval { $self->{resolver}->can('resolve_account') };
     my @root_stat = lstat($self->{instance_root});
     return (undef, 'operation_failed', 0) if !@root_stat || !S_ISDIR($root_stat[2])
@@ -872,12 +984,25 @@ sub _verified_accounts {
     }
     return (undef, 'operation_failed', 0) if @names > $MAX_METADATA_ENTRIES;
     my @accounts;
+    my @candidate_names;
     my $unverified = 0;
     for my $name (@names) {
         if (!defined($name) || ref($name) || $name !~ /\A[a-zA-Z0-9_-]{1,16}\z/) {
             ++$unverified if defined($name) && !ref($name) && $name ne '.orm-reseller-quota.lock';
             next;
         }
+        push @candidate_names, $name;
+    }
+    my $identity_checks = 0;
+    my $unscanned = 0;
+    for my $name (sort @candidate_names) {
+        if (defined($max_accounts) && (@accounts >= $max_accounts
+            || (defined($max_identity_checks) && $identity_checks >= $max_identity_checks)
+            || (defined($deadline) && Time::HiRes::time() >= $deadline))) {
+            ++$unscanned;
+            next;
+        }
+        ++$identity_checks;
         my @directory_stat = lstat("$self->{instance_root}/$name");
         if (!@directory_stat || !S_ISDIR($directory_stat[2])
             || $directory_stat[4] != $self->{expected_owner_uid} || ($directory_stat[2] & 0027) != 0) {
@@ -903,7 +1028,7 @@ sub _verified_accounts {
         return (undef, 'operation_failed', 0) if $seen{$candidate->{username}}++;
     }
     @accounts = sort { $a->{username} cmp $b->{username} } @accounts;
-    return (\@accounts, undef, $unverified);
+    return (\@accounts, undef, $unverified, $unscanned);
 }
 
 sub _failure {

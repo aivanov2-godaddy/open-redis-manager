@@ -825,6 +825,48 @@ ok($isolatedRateResult->{partial} && $isolatedRateResult->{results}[0]->{error} 
 my $globalRateResult = $batchInventory->backup_batch('create', [{ username => 'acct02' }]);
 is($globalRateResult->{results}[0]->{error}, 'rate_limited', 'apply a short global cooldown to repeated batches');
 
+{
+    package Local::HistoryCapResolver;
+    sub resolve_account {
+        my ($self, $uid) = @_;
+        return undef if $uid < 20001 || $uid > 20070;
+        return { name => sprintf('hist%02d', $uid - 20000), uid => $uid, gid => 1000 };
+    }
+    package Local::HistoryCapManager;
+    our @CALLS;
+    sub fleet_metrics_history { push @CALLS, $_[1]->{name}; return []; }
+}
+my $history_root = "$tmp/history-cap-instances";
+make_path($history_root);
+chmod(0755, $history_root) or die "chmod history cap root: $!";
+for my $number (1 .. 70) {
+    my $name = sprintf('hist%02d', $number);
+    make_path("$history_root/$name");
+    chmod(0750, "$history_root/$name") or die "chmod history cap account: $!";
+}
+my $history_cap_inventory = Orm::Broker::FleetInventory->new(
+    instance_root => $history_root, expected_owner_uid => $<,
+    resolver => bless({}, 'Local::HistoryCapResolver'),
+    instance_manager => bless({}, 'Local::HistoryCapManager'),
+    lookup_name => sub { $_[0] =~ /\Ahist([0-9]{2})\z/ ? { uid => 20000 + $1 } : undef },
+    clock => sub { 1_800_000_300 },
+);
+my $history_cap = $history_cap_inventory->history('24h');
+is($history_cap->{scanned_count}, 64, 'open no more than 64 verified account histories');
+is($history_cap->{unscanned_count}, 6, 'report the remaining verified candidate names as unscanned');
+is(scalar @Local::HistoryCapManager::CALLS, 64, 'enforce the history read cap before contacting the manager');
+ok($history_cap->{partial} && $history_cap->{coverage} eq 'unavailable',
+    'report capped histories without samples as unavailable and partial');
+my $identity_cap_inventory = Orm::Broker::FleetInventory->new(
+    instance_root => $history_root, expected_owner_uid => $<,
+    resolver => bless({}, 'Local::HistoryCapResolver'),
+    read_names => sub { map { sprintf('extra%04d', $_) } 1 .. 300 },
+);
+my ($capped_accounts, $capped_error, $capped_unverified, $capped_unscanned) =
+    $identity_cap_inventory->_verified_accounts(64, 256);
+is_deeply([scalar @{$capped_accounts}, $capped_error, $capped_unverified, $capped_unscanned],
+    [0, undef, 256, 44], 'bound metadata identity checks and expose unchecked candidate entries');
+
 chmod(0777, $instance_root) or die "weaken instance root: $!";
 ok(!$inventory->page(0)->{success}, 'fail closed when the metadata root is writable by others');
 

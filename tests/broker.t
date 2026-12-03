@@ -2171,9 +2171,12 @@ is($replaced_history->{history}->[-1]->{connected_clients}, 9, 'keep the latest 
 my $history_lock_path = "$etc_instances/ormtest/metrics-history.lock";
 open(my $held_history_lock, '+<', $history_lock_path) or die "open metrics history lock: $!";
 flock($held_history_lock, LOCK_EX) or die "hold metrics history lock: $!";
-is($manager->dispatch('metrics.history', $account, undef, undef, undef, '24h')->{error}, 'metrics_history_unavailable',
-    'fail closed while another process is writing the history file');
+ok($manager->dispatch('metrics.history', $account, undef, undef, undef, '24h')->{success},
+    'read the atomically replaced history while another process holds the writer lock');
 close($held_history_lock) or die "release metrics history lock: $!";
+unlink($history_lock_path) or die "remove disposable history lock: $!";
+ok($manager->dispatch('metrics.history', $account, undef, undef, undef, '24h')->{success}
+    && !-e $history_lock_path, 'a history GET does not create the writer lock');
 my @history_fixture;
 my $history_now = time;
 for my $index (0 .. 719) {
@@ -2201,6 +2204,33 @@ chmod(0600, $invalid_history_path) or die "chmod invalid history fixture: $!";
 chown($<, $<, $invalid_history_path) or die "chown invalid history fixture: $!";
 is($manager->dispatch('metrics.history', $account, undef, undef, undef, '24h')->{error}, 'metrics_history_unavailable',
     'reject malformed history instead of returning partial data');
+my @future_history = @history_fixture;
+push @future_history, {
+    commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
+    memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
+    sampled_at => time + 3600,
+};
+open(my $future_history_file, '>', $history_file) or die "write future history fixture: $!";
+print {$future_history_file} JSON::PP->new->canonical(1)->encode(\@future_history) . "\n";
+close($future_history_file) or die "close future history fixture: $!";
+chmod(0600, $history_file) or die "chmod future history fixture: $!";
+chown($<, $<, $history_file) or die "chown future history fixture: $!";
+ok(!defined($manager->fleet_metrics_history($account)), 'exclude a future-dated protected history');
+unlink($history_file) or die "remove disposable future history fixture: $!";
+my $history_target = "$history_file.target";
+open(my $history_target_file, '>', $history_target) or die "write history symlink target: $!";
+print {$history_target_file} "[]\n";
+close($history_target_file) or die "close history symlink target: $!";
+symlink($history_target, $history_file) or die "create history symlink fixture: $!";
+ok(!defined($manager->fleet_metrics_history($account)), 'exclude a symlinked protected history');
+unlink($history_file) or die "remove disposable history symlink: $!";
+unlink($history_target) or die "remove disposable history symlink target: $!";
+open(my $oversized_history_file, '>', $history_file) or die "write oversized history fixture: $!";
+print {$oversized_history_file} ' ' x 1_048_577;
+close($oversized_history_file) or die "close oversized history fixture: $!";
+chmod(0600, $history_file) or die "chmod oversized history fixture: $!";
+chown($<, $<, $history_file) or die "chown oversized history fixture: $!";
+ok(!defined($manager->fleet_metrics_history($account)), 'exclude an oversized protected history');
 is($manager->dispatch('instance.status', { name => 'ormother', uid => $< + 1, gid => $account->{gid} })->{state},
     'not_configured', 'another account cannot see the first account manifest');
 my $stop_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.stop', version => 1 }) . "\n";
