@@ -504,7 +504,7 @@ orm_native_install_is_idle() {
         exit 1 if grep { $_ ne q{lock} && $_ ne q{state.json} } @names;
         my $lock="$dir/lock"; my $state="$dir/state.json";
         my %names=map { $_=>1 } @names;
-        exit 0 if !@names;
+        exit 1 if !@names;
         exit 1 if !$names{lock};
         sysopen(my $lf,$lock,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
         my @l=stat($lf); my @ln=lstat($lock);
@@ -518,7 +518,7 @@ orm_native_install_is_idle() {
         %names=map { $_=>1 } @names;
         my @locked_name=lstat($lock);
         exit 1 if !$names{lock} || !@locked_name || $l[0]!=$locked_name[0] || $l[1]!=$locked_name[1];
-        exit 0 if !$names{"state.json"};
+        exit 1 if !$names{"state.json"};
         sysopen(my $sf,$state,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 1;
         my @s=stat($sf); my @sn=lstat($state);
         exit 1 if !@s || !@sn || !S_ISREG($s[2]) || $s[4]!=0 || $s[3]!=1
