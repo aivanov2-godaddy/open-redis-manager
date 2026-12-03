@@ -1085,7 +1085,7 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-report-button-secondary:hover{background:#fff1ef;color:#7a1b14}
 .orm-report-generate-form{margin:0 0 14px}
 .orm-support-report{margin:16px 0;padding:16px;border:1px solid #dbe5f1;border-radius:9px;background:#f8fafc}
-.orm-support-report pre{max-height:28rem;overflow:auto;padding:14px;border:1px solid #dbe5f1;border-radius:7px;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere}
+.orm-support-report pre{max-height:28rem;overflow:auto;padding:14px;border:1px solid #dbe5f1;border-radius:7px;background:#fff;font-size:14px;line-height:1.55;white-space:pre}
 .orm-report-message,.orm-report-result-status,.orm-report-empty{margin:12px 0;padding:11px 13px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc;color:#344054}
 .orm-report-result-status{border-left:4px solid #3867e8}
 .orm-report-results{margin-top:18px;padding-top:16px;border-top:1px solid #e7ebf0}

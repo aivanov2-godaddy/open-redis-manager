@@ -23,8 +23,19 @@ namespace Orm\Cpanel {
         public static array $historyCalls = [];
         public static bool $historyAvailable = true;
         public static array $supportCalls = [];
+        public static bool $supportPreviewEntry = false;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
+            if (self::$supportPreviewEntry) {
+                return ['entries' => [[
+                    'username' => 'ormfixture', 'backend' => 'redis', 'state' => 'unhealthy',
+                    'usage' => [
+                        'state' => 'unknown', 'memory_used_bytes' => null, 'memory_limit_bytes' => null,
+                        'connected_clients' => null, 'client_limit' => null, 'sampled_at' => null,
+                    ],
+                    'backups_available' => false, 'backups' => [],
+                ]], 'offset' => 0, 'total' => 1, 'success' => true, 'version' => 1];
+            }
             if ($offset > 9) { return null; }
             $entry = static function (string $username, string $state, string $backend): array {
                 return [
@@ -121,6 +132,23 @@ namespace {
         exit(0);
     }
 
+    if (($argv[1] ?? null) === '--support-preview') {
+        \Orm\Cpanel\BrokerClient::$supportPreviewEntry = true;
+        $page = $render([], 'root', [
+            'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
+        ]);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<form method="post" class="orm-fleet-actions">\s*<input type="hidden" name="orm_action" value="fleet\.support_export">.*?<\/form>/s', $page, $form) !== 1
+            || preg_match('/<section class="orm-support-report".*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract WHM support report preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM WHM support report synthetic preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-preview{max-width:1180px;margin:auto}.orm-preview-label{margin:0 0 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}.orm-preview-account{padding:18px 22px;border:1px solid #dbe5f1;border-radius:9px;background:#fff}.orm-preview-account h2{margin:2px 0 6px;font-size:22px}.orm-preview-account p{margin:0 0 14px;color:#526071}.orm-fleet-actions{display:flex;flex-wrap:wrap;gap:10px}.orm-fleet-actions button{min-height:40px;padding:8px 14px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:650 14px system-ui;cursor:pointer}.orm-fleet-actions button+button{background:#fff;color:#912018}.orm-support-report{margin-top:20px}.orm-support-report h3{margin:0 0 8px;font-size:20px}.orm-support-report p{margin:0 0 12px}</style></head><body><main class="orm-preview">';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic composite of WHM account controls and report preview</p><section class="orm-preview-account"><h2>Selected ORM-managed account: <code>ormfixture</code></h2><p>Redis · service state unavailable · root-only support diagnostics</p>', $form[0], '</section>', $card[0], '</main></body></html>', "\n";
+        exit(0);
+    }
+
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
     $assert(str_contains($first, '2 match or have an unverifiable state')
@@ -206,5 +234,15 @@ namespace {
     ]);
     $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture'],
         'non-root WHM users cannot invoke support export');
+    \Orm\Cpanel\BrokerClient::$supportPreviewEntry = true;
+    $accountPage = $render([], 'root', [
+        'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
+    ]);
+    $assert(str_contains($accountPage, 'name="orm_action" value="fleet.support_export"')
+        && str_contains($accountPage, 'Preview support JSON')
+        && str_contains($accountPage, 'Download support JSON'),
+        'show both explicit support actions in the selected account row');
+    $assert(str_contains($accountPage, 'Support report preview for <code>ormfixture</code>'),
+        'show the support preview alongside the account row');
     fwrite(STDOUT, "WHM fleet page render checks passed: {$checks}\n");
 }
