@@ -461,6 +461,8 @@ while IFS='|' read -r key action source target mode digest previous; do
             && "$(sha256sum -- "$candidate_file" | awk '{print $1}')" == "$digest" ]] \
             || orm_die 'registered WHM AppConfig or signed candidate differs from its manifest or preview.'
         orm_appconfig_registration_state || orm_die 'WHM AppConfig registration is missing or could not be verified.'
+        [[ "$(sha256sum -- "$physical" | awk '{print $1}')" == "${installed_digest[$key]:-}" ]] \
+            || orm_die 'registered WHM AppConfig changed during locked preflight.'
         candidate_appconfig_digest[$key]="$(orm_appconfig_rendered_digest "$candidate_file")" \
             || orm_die 'could not calculate the registered WHM AppConfig digest.'
         if [[ "$(sha256sum -- "$physical" | awk '{print $1}')" != "${candidate_appconfig_digest[$key]}" ]]; then
