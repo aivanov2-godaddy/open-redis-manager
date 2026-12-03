@@ -24,9 +24,25 @@ namespace Orm\Cpanel {
         public static bool $historyAvailable = true;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
-            if ($offset > 5) { return null; }
-            $page = ['entries' => [], 'offset' => $offset, 'total' => 5, 'success' => true, 'version' => 1];
-            if ($query !== null) { $page += ['scanned' => min(4, 5 - $offset), 'unverified' => 1]; }
+            if ($offset > 9) { return null; }
+            $entry = static function (string $username, string $state, string $backend): array {
+                return [
+                    'backups' => [], 'backups_available' => false, 'backend' => $backend,
+                    'package_policy' => null, 'username' => $username, 'state' => $state,
+                    'usage' => [
+                        'connected_clients' => null, 'client_limit' => null,
+                        'memory_limit_bytes' => null, 'memory_used_bytes' => null,
+                        'sampled_at' => null, 'state' => 'unknown',
+                    ],
+                ];
+            };
+            $entries = match ($offset) {
+                0 => [$entry('ormfixture1', 'running', 'valkey'), $entry('ormfixture3', 'unhealthy', 'unknown')],
+                8 => [$entry('ormfixture9', 'running', 'valkey')],
+                default => [],
+            };
+            $page = ['entries' => $entries, 'offset' => $offset, 'total' => 9, 'success' => true, 'version' => 1];
+            if ($query !== null) { $page += ['scanned' => min(4, 9 - $offset), 'unverified' => 1]; }
             return $page;
         }
         public function providerEventStatus(): ?array { return null; }
@@ -70,7 +86,9 @@ namespace {
         try { eval('?>' . $source); return (string) ob_get_clean(); }
         catch (\Throwable $e) { ob_end_clean(); throw $e; }
     };
-    $assert = static function (bool $ok, string $message): void {
+    $checks = 0;
+    $assert = static function (bool $ok, string $message) use (&$checks): void {
+        ++$checks;
         if (!$ok) { throw new RuntimeException($message); }
     };
 
@@ -87,19 +105,43 @@ namespace {
         exit(0);
     }
 
-    $first = $render(['fleet_query' => 'fixture', 'fleet_state' => 'running'], 'root');
+    $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
-    $assert(str_contains($first, '?offset=4&amp;fleet_query=fixture&amp;fleet_state=running'), 'next page preserves filters');
+    $assert(str_contains($first, '2 match or have an unverifiable state')
+        && str_contains($first, 'data-account="ormfixture1" data-state="running"')
+        && str_contains($first, 'data-account="ormfixture3" data-state="unhealthy"'),
+        'running filter includes a running row and an unverifiable row without claiming whole-fleet state totals');
+    $assert(str_contains($first, '?offset=4&amp;fleet_query=ormfixture&amp;fleet_state=running'), 'next page preserves filters');
     $assert(!str_contains($first, '>Previous page</a>'), 'first page omits previous link');
-    $second = $render(['offset' => '4', 'fleet_query' => 'fixture', 'fleet_state' => 'running'], 'root');
-    $assert(str_contains($second, 'Checked 5–5'), 'second page reports the last scanned identity');
-    $assert(str_contains($second, '?offset=0&amp;fleet_query=fixture&amp;fleet_state=running'), 'previous page preserves filters');
-    $assert(!str_contains($second, '>Next page</a>'), 'last page omits next link');
+    $second = $render(['offset' => '4', 'fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
+    $assert(str_contains($second, 'Checked 5–8') && str_contains($second, '0 match or have an unverifiable state')
+        && str_contains($second, 'If no rows appear, use Next page to continue checking.')
+        && str_contains($second, 'No displayed accounts match the selected state on this scanned page.')
+        && !str_contains($second, 'data-account="'),
+        'empty filtered page reports scanned identities and keeps the continuation guidance');
+    $assert(str_contains($second, '?offset=0&amp;fleet_query=ormfixture&amp;fleet_state=running')
+        && str_contains($second, '?offset=8&amp;fleet_query=ormfixture&amp;fleet_state=running'),
+        'empty filtered page preserves both navigation directions and filters');
+    $third = $render(['offset' => '8', 'fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
+    $assert(str_contains($third, 'Checked 9–9') && str_contains($third, 'data-account="ormfixture9" data-state="running"'),
+        'final page recovers a matching row after an empty filtered page');
+    $assert(str_contains($third, '?offset=4&amp;fleet_query=ormfixture&amp;fleet_state=running')
+        && !str_contains($third, '>Next page</a>'), 'final page preserves backward filters and omits next');
+    $allStates = $render(['offset' => '4', 'fleet_query' => 'ormfixture', 'fleet_state' => 'all'], 'root');
+    $assert(!str_contains($allStates, 'No displayed accounts match the selected state on this scanned page.'),
+        'unfiltered pages do not show the state-filter empty message');
+    $invalidOffset = $render(['offset' => '999999', 'fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
+    $assert(str_contains($invalidOffset, 'Checked 1–4')
+        && end(\Orm\Cpanel\BrokerClient::$calls) === [0, 'ormfixture', 'running'],
+        'invalid page offset resets to the first bounded page without losing filters');
     $before = count(\Orm\Cpanel\BrokerClient::$calls);
     $invalid = $render(['fleet_query' => '<script>', 'fleet_state' => 'running'], 'root');
     $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before && !str_contains($invalid, 'value="<script>"')
         && str_contains($invalid, 'Enter up to 16 account-name'), 'invalid search is rejected before the broker');
-    $render(['fleet_query' => 'fixture', 'fleet_state' => 'all'], 'reseller');
+    $invalidState = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'anything'], 'root');
+    $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before
+        && str_contains($invalidState, 'choose a valid state.'), 'unknown state filter is rejected before the broker');
+    $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'all'], 'reseller');
     $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before, 'non-root request does not query fleet');
     $assert(\Orm\Cpanel\BrokerClient::$historyCalls === [], 'GET navigation does not query fleet history');
     $history = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
@@ -122,5 +164,5 @@ namespace {
     $unavailable = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '7d']);
     $assert(str_contains($unavailable, 'could not be verified') && !str_contains($unavailable, 'View hourly values'),
         'older or unavailable broker produces no fabricated history');
-    fwrite(STDOUT, "WHM fleet page render checks passed: 16\n");
+    fwrite(STDOUT, "WHM fleet page render checks passed: {$checks}\n");
 }
