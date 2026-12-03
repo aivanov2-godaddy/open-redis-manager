@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Errno qw(ENOENT);
 use Cwd qw(realpath);
+use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW :mode :flock);
 use File::Spec;
@@ -436,6 +437,7 @@ sub fleet_usage {
         || !_is_integer($manifest->{settings}->{maxclients})
         || $manifest->{settings}->{maxclients} < 1;
 
+    my $configGeneration = $self->_config_generation($account, $manifest);
     my $usage = {
         connected_clients => undef,
         client_limit => 0 + $manifest->{settings}->{maxclients},
@@ -457,6 +459,15 @@ sub fleet_usage {
     $usage->{sampled_at} = 0 + $sample->{sampled_at};
     $usage->{state} = $sample->{sampled_at} >= $now - $FLEET_METRICS_FRESH_SECONDS
         ? 'fresh' : 'stale';
+    my $processGeneration = $self->_process_generation($account);
+    my $configGenerationAfter = $self->_config_generation($account, $manifest);
+    $usage->{generation} = defined($configGeneration) && defined($configGenerationAfter)
+        && defined($processGeneration) && defined($sample->{config_generation})
+        && defined($sample->{process_generation})
+        ? ($configGeneration eq $configGenerationAfter
+            && $configGeneration eq $sample->{config_generation}
+            && $processGeneration eq $sample->{process_generation} ? 'verified' : 'changed')
+        : 'unknown';
     return $usage;
 }
 
@@ -2460,6 +2471,8 @@ sub metrics {
         return _failure(!$active && ($state eq 'inactive' || $state eq 'failed') ? 'not_running' : 'instance_unavailable');
     }
     $self->_ensure_metrics_timer($account);
+    my $configGeneration = $self->_config_generation($account, $manifest);
+    my $processGeneration = $self->_process_generation($account);
 
     my $info;
     if (ref($self->{metrics_probe}) eq 'CODE') {
@@ -2481,7 +2494,15 @@ sub metrics {
     my $sample = { %metrics, sampled_at => time };
     my $ping_latency_us = $self->_ping_latency_us($account, $manifest);
     $sample->{ping_latency_us} = $ping_latency_us if defined($ping_latency_us);
-    my $retained = $self->_write_metrics_snapshot($account, $sample);
+    my $configGenerationAfter = $self->_config_generation($account, $manifest);
+    my $processGenerationAfter = $self->_process_generation($account);
+    my $generation = defined($configGeneration) && defined($configGenerationAfter)
+        && defined($processGeneration) && defined($processGenerationAfter)
+        && $configGeneration eq $configGenerationAfter
+        && $processGeneration eq $processGenerationAfter
+        ? { config_generation => $configGeneration, process_generation => $processGeneration }
+        : undef;
+    my $retained = $self->_write_metrics_snapshot($account, $sample, $generation);
     $self->_write_metrics_history($account, $sample);
     my %securityCounters = (sampled_at => $sample->{sampled_at}, uptime_seconds => $sample->{uptime_seconds});
     for my $field (qw(evicted_keys total_commands_processed acl_access_denied_auth)) {
@@ -3142,14 +3163,16 @@ sub _stale_metrics {
     my ($self, $account) = @_;
     my $sample = $self->_read_metrics_snapshot($account);
     return undef if !$sample;
+    my %public = map { $_ => $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
+    $public{ping_latency_us} = $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
     return {
-        %{$sample}, retained => JSON::PP::true,
+        %public, retained => JSON::PP::true,
         stale => JSON::PP::true, success => JSON::PP::true, version => 1,
     };
 }
 
 sub _write_metrics_snapshot {
-    my ($self, $account, $sample) = @_;
+    my ($self, $account, $sample, $generation) = @_;
     return 0 if ref($sample) ne 'HASH';
     return 0 if !_valid_metrics({ map { $_ => $sample->{$_} } @METRIC_FIELDS });
     return 0 if exists($sample->{ping_latency_us}) && !_valid_ping_latency_us($sample->{ping_latency_us});
@@ -3158,6 +3181,16 @@ sub _write_metrics_snapshot {
     my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'metrics.json');
     my %stored = map { $_ => 0 + $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
     $stored{ping_latency_us} = 0 + $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
+    if (ref($generation) eq 'HASH'
+        && defined($generation->{config_generation})
+        && !ref($generation->{config_generation})
+        && $generation->{config_generation} =~ /\A[0-9a-f]{64}\z/
+        && defined($generation->{process_generation})
+        && !ref($generation->{process_generation})
+        && $generation->{process_generation} =~ /\A[0-9a-f]{32}\z/) {
+        $stored{config_generation} = $generation->{config_generation};
+        $stored{process_generation} = $generation->{process_generation};
+    }
     my $snapshot = JSON::PP->new->canonical(1)->encode(\%stored) . "\n";
     return $self->_atomic_write($path, $snapshot, 0600, $self->{expected_owner_uid}, $self->{expected_owner_uid});
 }
@@ -3481,6 +3514,15 @@ sub _read_metrics_snapshot {
     return undef if ref($snapshot) ne 'HASH';
     my @expected = (@METRIC_FIELDS, 'sampled_at');
     push @expected, 'ping_latency_us' if exists($snapshot->{ping_latency_us});
+    if (exists($snapshot->{config_generation}) || exists($snapshot->{process_generation})) {
+        return undef if !defined($snapshot->{config_generation})
+            || ref($snapshot->{config_generation})
+            || $snapshot->{config_generation} !~ /\A[0-9a-f]{64}\z/
+            || !defined($snapshot->{process_generation})
+            || ref($snapshot->{process_generation})
+            || $snapshot->{process_generation} !~ /\A[0-9a-f]{32}\z/;
+        push @expected, qw(config_generation process_generation);
+    }
     return undef if join(',', sort keys %{$snapshot}) ne join(',', sort @expected);
     return undef if !_valid_metrics({ map { $_ => $snapshot->{$_} } @METRIC_FIELDS });
     return undef if exists($snapshot->{ping_latency_us}) && !_valid_ping_latency_us($snapshot->{ping_latency_us});
@@ -3494,6 +3536,8 @@ sub _read_metrics_snapshot {
     my %result = map { $_ => 0 + $snapshot->{$_} } @METRIC_FIELDS;
     $result{sampled_at} = 0 + $snapshot->{sampled_at};
     $result{ping_latency_us} = 0 + $snapshot->{ping_latency_us} if exists($snapshot->{ping_latency_us});
+    $result{config_generation} = $snapshot->{config_generation} if exists($snapshot->{config_generation});
+    $result{process_generation} = $snapshot->{process_generation} if exists($snapshot->{process_generation});
     return \%result;
 }
 
@@ -3774,6 +3818,57 @@ sub _available_binary {
 sub _systemctl {
     my ($self, @args) = @_;
     return $self->_systemctl_with_timeout(5, @args);
+}
+
+# The service invocation changes on every systemd restart. Query one bounded,
+# read-only property response; a missing/unsupported property withholds WHM scoring.
+sub _process_generation {
+    my ($self, $account) = @_;
+    return undef if !_valid_account($account);
+    my ($ok, $output) = $self->_systemctl_with_timeout(2,
+        'show', '-p', 'ActiveState', '-p', 'InvocationID', $self->_unit_name($account->{name}));
+    return undef if !$ok || !defined($output) || ref($output);
+    my @lines = split(/\r?\n/, $output);
+    return undef if @lines != 2;
+    my %properties;
+    for my $line (@lines) {
+        return undef if $line !~ /\A(ActiveState|InvocationID)=([^\r\n]*)\z/
+            || exists($properties{$1});
+        $properties{$1} = $2;
+    }
+    return undef if ($properties{ActiveState} // '') ne 'active'
+        || ($properties{InvocationID} // '') !~ /\A[0-9a-f]{32}\z/
+        || $properties{InvocationID} eq '0' x 32;
+    return $properties{InvocationID};
+}
+
+# Bind a snapshot to the exact validated config file generation without sending
+# its bytes, AUTH secret, hash, inode, or path to the WHM response.
+sub _config_generation {
+    my ($self, $account, $manifest) = @_;
+    return undef if !_valid_account($account) || ref($manifest) ne 'HASH';
+    my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'redis.conf');
+    return undef if ($manifest->{config} // '') ne $path;
+    return undef if !sysopen(my $handle, $path, O_RDONLY | O_NOFOLLOW);
+    my @before = stat($handle);
+    if (!@before || !S_ISREG($before[2]) || $before[4] != $self->{expected_owner_uid}
+        || $before[5] != $account->{gid} || $before[3] != 1
+        || ($before[2] & 0037) != 0 || $before[7] > 16384) {
+        close($handle);
+        return undef;
+    }
+    my $content = '';
+    my $read = read($handle, $content, 16385);
+    my @after = stat($handle);
+    my $closed = close($handle);
+    my @path_stat = lstat($path);
+    return undef if !defined($read) || !$closed || $read != $before[7]
+        || !@after || !@path_stat;
+    for my $field (0, 1, 2, 3, 4, 5, 7, 9, 10) {
+        return undef if $before[$field] != $after[$field]
+            || $before[$field] != $path_stat[$field];
+    }
+    return sha256_hex(join("\0", @before[0, 1, 7, 9, 10], $content));
 }
 
 sub _systemctl_with_timeout {

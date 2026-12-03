@@ -668,6 +668,7 @@ my @metrics_calls;
 my @latency_calls;
 my $latency_probe_result = 1250;
 my @systemctl_calls;
+my $invocation_id = 'a' x 32;
 my @config_calls;
 my $fail_config_once;
 my $fail_config_always;
@@ -833,6 +834,10 @@ my $manager = Orm::Broker::InstanceManager->new(
         if ($args[0] eq 'is-active') {
             return ($timer_state eq 'active', $timer_state) if ($args[1] // '') =~ /\.timer\z/;
             return ($unit_state eq 'active' || $unit_state eq 'activating' || $unit_state eq 'deactivating', $unit_state);
+        }
+        if ($args[0] eq 'show' && ($args[2] // '') eq 'ActiveState'
+            && ($args[4] // '') eq 'InvocationID') {
+            return (1, "ActiveState=$unit_state\nInvocationID=$invocation_id");
         }
         if ($args[0] eq 'start') {
             if (($args[1] // '') =~ /\.timer\z/) { $timer_state = 'active'; return (1, ''); }
@@ -1911,9 +1916,44 @@ my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
     connected_clients => 3, client_limit => 100, memory_limit_bytes => 64 * 1024 * 1024,
     memory_used_bytes => 1048576, sampled_at => 0 + $metrics->{sampled_at}, state => 'fresh',
+    generation => 'verified',
 }, 'show fresh account usage and validated limits from the root-owned snapshot');
 is(scalar @metrics_calls, $probe_calls_before_fleet_usage,
     'read fleet row usage without probing Redis or Valkey');
+$invocation_id = 'b' x 32;
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation after a service invocation changes');
+$invocation_id = '0' x 32;
+is($manager->fleet_usage($account)->{generation}, 'unknown',
+    'withhold sample generation when systemd cannot supply a valid invocation ID');
+$invocation_id = 'a' x 32;
+my $config_path = "$etc_instances/ormtest/redis.conf";
+open(my $config_read, '<', $config_path) or die "read config fixture: $!";
+my $same_config = do { local $/; <$config_read> };
+close($config_read) or die "close config fixture: $!";
+ok($manager->_atomic_write($config_path, $same_config, 0640, $<, $account->{gid}),
+    'write an identical but new config file generation');
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation even when a config rewrite preserves setting values');
+my $refreshed_metrics = $manager->dispatch('instance.metrics', $account);
+ok($refreshed_metrics->{success} && $manager->fleet_usage($account)->{generation} eq 'verified',
+    'restore generation verification only after a new sample');
+my $private_generation_sample = $manager->_read_metrics_snapshot($account);
+ok(ref($private_generation_sample) eq 'HASH'
+    && exists($private_generation_sample->{config_generation})
+    && exists($private_generation_sample->{process_generation}),
+    'retain generation tokens only in the root-owned metrics snapshot');
+my $good_info_before_stale = $metrics_info;
+$metrics_info = "used_memory:not-a-number\n";
+my $generation_stale_metrics = $manager->dispatch('instance.metrics', $account);
+$metrics_info = $good_info_before_stale;
+is_deeply([sort keys %{$generation_stale_metrics}], [sort qw(
+    commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes
+    memory_used_bytes ping_latency_us retained sampled_at stale success uptime_seconds version
+)], 'stale broker metrics project the public allowlist without generation tokens');
+ok($generation_stale_metrics->{success} && $generation_stale_metrics->{stale}
+    && $generation_stale_metrics->{retained},
+    'serve the generation-bound snapshot through the public stale fallback');
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
