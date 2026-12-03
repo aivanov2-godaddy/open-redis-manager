@@ -321,9 +321,17 @@ while IFS='|' read -r key source target mode; do
     mkdir -p "$test_root/orm-0.2.0/$(dirname -- "$source")"
     printf 'future fixture %s\n' "$key" >"$test_root/orm-0.2.0/$source"
     chmod 0644 "$test_root/orm-0.2.0/$source"
-    printf '%s\n' "$source" >>"$test_root/orm-0.2.0/packaging/release-required-files.txt"
+    if ! grep -Fqx -- "$source" "$test_root/orm-0.2.0/packaging/release-required-files.txt"; then
+        printf '%s\n' "$source" >>"$test_root/orm-0.2.0/packaging/release-required-files.txt"
+    fi
 done <"$future_map"
-cat "$future_map" >>"$test_root/orm-0.2.0/packaging/release-install-map.txt"
+while IFS='|' read -r key source target mode; do
+    if ! awk -F'|' -v candidate_key="$key" '$1 == candidate_key { found = 1 } END { exit !found }' \
+        "$test_root/orm-0.2.0/packaging/release-install-map.txt"; then
+        printf '%s|%s|%s|%s\n' "$key" "$source" "$target" "$mode" \
+            >>"$test_root/orm-0.2.0/packaging/release-install-map.txt"
+    fi
+done <"$future_map"
 tar -czf "$artifact" -C "$test_root" orm-0.2.0
 sed -i -e "s/^artifact_size|.*/artifact_size|$(stat -c '%s' "$artifact")/" \
     -e "s/^artifact_sha256|.*/artifact_sha256|$(sha256sum "$artifact" | awk '{print $1}')/" "$metadata"
