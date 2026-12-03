@@ -2654,18 +2654,18 @@ my $handler_settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lru', ma
 is_deeply(\%runtime_settings, $handler_settings, 'apply the canonical handler request values');
 my @whm_settings_audit;
 my $whm_settings_inventory = Orm::Broker::FleetInventory->new(
-    resolver => $resolver, instance_manager => $manager, expected_owner_uid => $<,
+    resolver => $configure_resolver, instance_manager => $manager, expected_owner_uid => $<,
     audit => sub { push @whm_settings_audit, [@_]; return 1; },
 );
 my $whm_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
-    $fleet_settings_preview_frame, 0, $resolver, $manager, $whm_settings_inventory,
+    $fleet_settings_preview_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 ok($whm_settings_preview->{success} && $whm_settings_preview->{username} eq 'ormtest'
     && $whm_settings_preview->{config}->{maxmemory_policy} eq 'allkeys-lru'
     && $whm_settings_preview->{revision} ne $first_settings_revision,
     'root WHM preview reads one verified direct instance and refreshes the revision');
 my $denied_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
-    $fleet_settings_preview_frame, $account->{uid}, $resolver, $manager, $whm_settings_inventory,
+    $fleet_settings_preview_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($denied_settings_preview->{error}, 'not_authorized', 'deny a non-root WHM settings preview');
 is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
@@ -2673,7 +2673,7 @@ is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.config
 my $stale_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$first_settings_revision/r;
 my $calls_before_whm_apply = scalar @config_calls;
 my $stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
-    $stale_whm_frame, 0, $resolver, $manager, $whm_settings_inventory,
+    $stale_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($stale_whm->{error}, 'stale_request', 'reject a WHM edit based on an older saved configuration');
 is(scalar @config_calls, $calls_before_whm_apply, 'stale WHM edit does not touch the live instance');
@@ -2683,7 +2683,7 @@ close($whm_policy_file) or die "close changed WHM policy fixture: $!";
 chmod(0600, $configure_policy_path) or die "chmod changed WHM policy fixture: $!";
 my $policy_stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r,
-    0, $resolver, $manager, $whm_settings_inventory,
+    0, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($policy_stale_whm->{error}, 'stale_request',
     'reject WHM form data after the verified package policy changes');
@@ -2696,7 +2696,7 @@ is(scalar @config_calls, $calls_before_whm_apply, 'package change and cap denial
 unlink($configure_policy_path) or die "remove changed WHM policy fixture: $!";
 my $current_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r;
 my $whm_apply = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
-    $current_whm_frame, 0, $resolver, $manager, $whm_settings_inventory,
+    $current_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 ok($whm_apply->{success} && $whm_apply->{audit_logged}
     && $whm_apply->{username} eq 'ormtest' && $whm_apply->{state} eq 'running'
@@ -2705,7 +2705,7 @@ ok($whm_apply->{success} && $whm_apply->{audit_logged}
 is_deeply($whm_settings_audit[-1], [0, 'ormtest', 'instance.configure', 'success', 'running'],
     'audit successful WHM settings changes with fixed metadata only');
 my $denied_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
-    $current_whm_frame, $account->{uid}, $resolver, $manager, $whm_settings_inventory,
+    $current_whm_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($denied_whm->{error}, 'not_authorized', 'deny a non-root WHM settings apply');
 my $cross_account_whm = $whm_settings_inventory->settings_preview('ormother');
