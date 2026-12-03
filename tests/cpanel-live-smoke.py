@@ -220,10 +220,12 @@ def run(
                 if route_status != 200:
                     print(f"The authenticated {mode} setup view returned HTTP {route_status}.")
                     return 1
+                if not page_has_verified_account(route_body, account):
+                    print(f"The authenticated {mode} setup view did not verify the requested account identity.")
+                    return 1
                 if not page_has_setup_route(route_body, mode):
                     query_preserved = url_has_setup_mode(final_url, mode)
                     choices_still_visible = page_has_first_run_setup(route_body)
-                    identity_verified = page_has_verified_account(route_body, account)
                     section_heading = "Native service readiness" if mode == "native" else "cPanel EA Podman readiness"
                     heading_present = section_heading in route_body
                     back_link_present = "Back to setup choices" in route_body
@@ -232,8 +234,7 @@ def run(
                         f"(setup selector preserved: {'yes' if query_preserved else 'no'}; "
                         f"section heading: {'yes' if heading_present else 'no'}; "
                         f"back link: {'yes' if back_link_present else 'no'}; "
-                        f"choice page still visible: {'yes' if choices_still_visible else 'no'}; "
-                        f"account identity still rendered: {'yes' if identity_verified else 'no'})."
+                        f"choice page still visible: {'yes' if choices_still_visible else 'no'})."
                     )
                     return 1
         except Exception as error:
