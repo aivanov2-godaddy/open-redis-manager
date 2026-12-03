@@ -6,7 +6,7 @@ This page summarizes the public documentation and update pages for the commercia
 
 The reference documentation and update page displayed **v2.6.11** when reviewed on 2026-11-16. The documentation describes v2.6.8–v2.6.11 as a stability series covering configuration ownership and live memory changes, preserving useful metrics under load, avoiding latency spikes from automatic RDB snapshots, and expanding redacted diagnostics. It also describes report-only abuse findings, stronger AUTH protections, WHMCS licensing automation, and a faster WHM dashboard as v2.6.x capabilities. These are vendor claims, not ORM behavior.
 
-The vendor's [update page](https://cpanelredismanager.com/upgrade.php) describes release visibility and an in-WHM update workflow. ORM now has a root-only WHM workflow for manually staged, locally signed releases, with explicit preview and confirmation, asynchronous apply, and bounded recovery status. It does not fetch updates automatically, and release signing plus live cPanel validation remain open. See [ORM's update lifecycle](guides/update-lifecycle.md) for its exact limits.
+The vendor's [update page](https://cpanelredismanager.com/upgrade.php) describes release visibility and an in-WHM update workflow. ORM has a root-only WHM workflow for signed releases staged manually by an operator, with explicit preview and confirmation, asynchronous apply, and bounded recovery status. It does not discover or fetch a published release; that work is tracked in [issue #431](https://github.com/aivanov2-godaddy/open-redis-manager/issues/431). Release signing and live cPanel validation remain open. See [ORM's update lifecycle](guides/update-lifecycle.md) for its exact limits.
 
 ## Reference release phases
 
@@ -36,4 +36,4 @@ The reference documentation also describes provider hook events for backend chan
 
 ## ORM planning rule
 
-ORM's implementation roadmap is maintained separately under [`project/README.md`](../project/README.md), and its verified feature state is in the [feature catalog](features/catalog.md). Reference ideas inform discovery; they do not establish implementation, compatibility, or production readiness. ORM release claims must be backed by repository and environment evidence. In particular, migration code exists but still requires disposable-host validation, and a general in-panel updater remains unimplemented.
+ORM's implementation roadmap is maintained separately under [`project/README.md`](../project/README.md), and its verified feature state is in the [feature catalog](features/catalog.md). Reference ideas inform discovery; they do not establish implementation, compatibility, or production readiness. ORM release claims must be backed by repository and environment evidence. In particular, migration code exists but still requires disposable-host validation. The WHM update flow can preview and apply a manually staged signed bundle; it cannot discover or fetch a published release.
