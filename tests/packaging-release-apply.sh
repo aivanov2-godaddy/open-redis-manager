@@ -11,10 +11,21 @@ export ORM_LIFECYCLE_LOCK
 helper_root="$(mktemp -d "${HOME:-/root}/.orm-release-apply-helpers.XXXXXXXX")"
 chmod 0700 "$helper_root"
 checkpoint='test initialization'
+remove_owned_fixture() {
+    local path="$1" parent="$2" prefix="$3" resolved_parent resolved_path
+    [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%a' -- "$path")" == 0:700 ]] || return 1
+    resolved_parent="$(realpath -e -- "$parent")" || return 1
+    resolved_path="$(realpath -e -- "$path")" || return 1
+    [[ "$resolved_path" == "$resolved_parent/$prefix"* ]] || return 1
+    rm -rf -- "$path"
+}
 cleanup_test() {
     local status=$?
     if [[ "$status" -ne 0 ]]; then printf 'release apply fixture failed during: %s\n' "$checkpoint" >&2; fi
-    rm -rf -- "$test_root" "$helper_root"
+    remove_owned_fixture "$test_root" "${TMPDIR:-/tmp}" orm-release-apply-test. \
+        || printf 'retained release apply fixture because its cleanup boundary was not verified.\n' >&2
+    remove_owned_fixture "$helper_root" "${HOME:-/root}" .orm-release-apply-helpers. \
+        || printf 'retained release apply helper because its cleanup boundary was not verified.\n' >&2
 }
 trap cleanup_test EXIT
 key_dir="$test_root/trusted-keys"
@@ -61,13 +72,66 @@ chmod 0600 "$metadata"
 openssl dgst -sha256 -sign "$private_key" -out "$signature" "$metadata"
 chmod 0600 "$signature"
 
+fixture_target_is_confined() {
+    local root="$1" target="$2" resolved_root resolved_target
+    [[ "$target" == /* && "$target" != *//* && "$target" != */../* \
+        && "$target" != */.. && "$target" != */./* && "$target" != */. ]] || return 1
+    resolved_root="$(realpath -m -- "$root")" || return 1
+    resolved_target="$(realpath -m -- "$root$target")" || return 1
+    [[ "$resolved_target" == "$resolved_root/"* ]]
+}
+
+fixture_source_is_confined() {
+    local source="$1" resolved_release resolved_source
+    [[ -n "$source" && "$source" != /* ]] || return 1
+    resolved_release="$(realpath -e -- "$release_root")" || return 1
+    resolved_source="$(realpath -e -- "$release_root/$source")" || return 1
+    [[ "$resolved_source" == "$resolved_release/"* ]]
+}
+
+fixture_install_map_is_confined() {
+    local root="$1" key source target mode count=0
+    while IFS='|' read -r key source target mode; do
+        [[ "$key" =~ ^[a-z_]+$ && "$mode" =~ ^(600|644|755)$ \
+            && "$source" != /* ]] || return 1
+        fixture_target_is_confined "$root" "$target" || return 1
+        fixture_source_is_confined "$source" || return 1
+        ((count += 1))
+    done <"$repo_root/packaging/release-install-map.txt"
+    ((count > 0))
+}
+
+if fixture_target_is_confined "$target_root" '/../../orm-escape' \
+    || fixture_target_is_confined "$target_root" 'relative/path' \
+    || fixture_target_is_confined "$target_root" '/other/../orm-escape'; then
+    printf 'release apply fixture accepted an out-of-root map path.\n' >&2
+    exit 1
+fi
+
 prepare_installation() {
     local root="$1" target_manifest="$2" omit_manifest_key="${3:-}" key source target mode installed_file digest
-    rm -rf -- "$root" "$target_manifest"
+    [[ -d "$test_root" && ! -L "$test_root" \
+        && "$(stat -c '%u:%a' -- "$test_root")" == 0:700 \
+        && ! -L "$root" \
+        && "$(realpath -m -- "$root")" == "$(realpath -e -- "$test_root")/targets" \
+        && "$target_manifest" == "$root/usr/local/cpanel/3rdparty/orm/install-manifest" ]] || {
+        printf 'release apply fixture target is outside its verified disposable root.\n' >&2
+        exit 1
+    }
+    fixture_install_map_is_confined "$root" || {
+        printf 'release apply fixture map escapes its disposable root.\n' >&2
+        exit 1
+    }
+    rm -rf -- "$root"
     mkdir -m 0700 "$root"
     mkdir -p "$(dirname -- "$target_manifest")"
     printf 'orm-install-manifest-v3\nversion|%s\n' "$installed_version" >"$target_manifest"
     while IFS='|' read -r key source target mode; do
+        fixture_target_is_confined "$root" "$target" \
+            && fixture_source_is_confined "$source" || {
+            printf 'release apply fixture map changed outside its disposable roots.\n' >&2
+            exit 1
+        }
         installed_file="$root$target"
         mkdir -p "$(dirname -- "$installed_file")"
         case "$key" in
@@ -84,9 +148,9 @@ prepare_installation() {
         [[ "$key" == "$omit_manifest_key" ]] || printf '%s|%s|%s|%s\n' "$key" "$mode" "$digest" "$target" >>"$target_manifest"
     done <"$repo_root/packaging/release-install-map.txt"
     chmod 0600 "$target_manifest"
-    mkdir -p "$root/etc/orm-instances" "$root/var/lib/orm-instances/send" "$root/var/cpanel/orm"
-    printf 'account-state-fixture\n' >"$root/etc/orm-instances/send.json"
-    printf 'redis-rdb-fixture\n' >"$root/var/lib/orm-instances/send/dump.rdb"
+    mkdir -p "$root/etc/orm-instances" "$root/var/lib/orm-instances/ormfixture" "$root/var/cpanel/orm"
+    printf 'account-state-fixture\n' >"$root/etc/orm-instances/ormfixture.json"
+    printf 'redis-rdb-fixture\n' >"$root/var/lib/orm-instances/ormfixture/dump.rdb"
     printf 'podman\n' >"$root/var/cpanel/orm/provider-backend-policy"
     setup_appconfig_mocks "$root"
 }
@@ -179,6 +243,165 @@ if [[ -e "$mock_dir/fail-restart-after-once" ]]; then rm -f "$mock_dir/fail-rest
 SH
     chmod 0755 "$mock_dir/is_registered_appconfig" "$mock_dir/unregister_appconfig" \
         "$mock_dir/register_appconfig" "$mock_dir/restartsrv_cpsrvd"
+}
+
+setup_hook_registration_mock() {
+    local root="$1" mock_dir="$1/.orm-test" hook_cli="$1/usr/local/cpanel/bin/manage_hooks"
+    mkdir -p -- "$(dirname -- "$hook_cli")"
+    printf '%s|Accounts::Create|post|0\n' \
+        "$root/usr/local/cpanel/3rdparty/bin/orm-account-create-hook.php" >"$mock_dir/hooks"
+    cat >"$root/usr/local/cpanel/bin/is_registered_with_appconfig" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+exec "$BASH" "${ORM_TEST_TARGET_ROOT:?}/.orm-test/is_registered_appconfig" "$@"
+SH
+    cat >"$mock_dir/deny-systemctl" <<'SH'
+#!/usr/bin/env bash
+printf 'unexpected systemctl call in post-update installer fixture.\n' >&2
+exit 90
+SH
+    cat >"$hook_cli" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+mock_dir="${ORM_TEST_TARGET_ROOT:?}/.orm-test"
+case "${1:-}" in
+    list)
+        printf 'Whostmgr:\n'
+        while IFS='|' read -r hook event stage escalate; do
+            printf '   %s:\n      stage: %s\n      exectype: script\n' "$event" "$stage"
+            printf '      escalateprivs: %s\n      hook: %s --run\n      --\n' "$escalate" "$hook"
+        done <"$mock_dir/hooks"
+        ;;
+    add)
+        [[ "$2" == script && "$3" == "$ORM_TEST_TARGET_ROOT/usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php" ]]
+        [[ " $* " == *' --manual '* && " $* " == *' --category Whostmgr '* \
+            && " $* " == *' --event Accounts::Remove '* && " $* " == *' --stage post '* \
+            && " $* " == *' --action=--run '* && " $* " != *' --escalateprivs '* ]]
+        printf '%s|Accounts::Remove|post|0\n' "$3" >>"$mock_dir/hooks"
+        printf 'add|Accounts::Remove\n' >>"$mock_dir/hook-actions"
+        ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod 0755 "$hook_cli" "$root/usr/local/cpanel/bin/is_registered_with_appconfig" \
+        "$mock_dir/deny-systemctl"
+}
+
+require_expected_removal_hook_row() {
+    local key="$1" actual_row
+    case "$key" in
+        account_remove_hook)
+            hook_source='src/Orm/Cpanel/AccountRemoveHook.php'
+            hook_target='/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountRemoveHook.php'
+            hook_mode=644
+            ;;
+        account_remove_hook_bin)
+            hook_source='bin/orm-account-remove-hook.php'
+            hook_target='/usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php'
+            hook_mode=755
+            ;;
+        *) return 1 ;;
+    esac
+    actual_row="$(awk -F'|' -v key="$key" '$1 == key { print $0 }' \
+        "$repo_root/packaging/release-install-map.txt")" || return 1
+    [[ "$actual_row" == "$key|$hook_source|$hook_target|$hook_mode" ]] \
+        && fixture_target_is_confined "$target_root" "$hook_target"
+}
+
+write_post_update_installer_runner() {
+    local runner="$test_root/post-update-installer.sh"
+    {
+        printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
+        printf 'source %q\n' "$release_root/packaging/lib.sh"
+        printf 'export ORM_TEST_TARGET_ROOT=%q\nTEST_FIXTURE_ROOT=%q\n' "$target_root" "$test_root"
+        cat <<'SH'
+for path_var in ORM_CPANEL_ROOT ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN \
+    ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG ORM_IS_REGISTERED ORM_RESTART_CPANELD \
+    ORM_MANAGE_HOOKS ORM_ACCOUNT_CREATE_HOOK ORM_ACCOUNT_REMOVE_HOOK ORM_CPanel_LIVE \
+    ORM_WHM_CGI ORM_WHM_ICONS ORM_3RDPARTY ORM_INSTALL_MANIFEST ORM_APPCONFIG \
+    ORM_BROKER_SOCKET ORM_BROKER_BIN ORM_BROKER_LIB ORM_BROKER_UNIT \
+    ORM_INSTANCE_ROOT ORM_INSTANCE_DATA ORM_INSTANCE_UNIT ORM_INSTANCE_LAUNCHER \
+    ORM_METRICS_COLLECTOR ORM_METRICS_SERVICE ORM_METRICS_TIMER \
+    ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX \
+    ORM_PROVIDER_EVENTS_SERVICE ORM_PROVIDER_EVENTS_TIMER \
+    ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER; do
+    printf -v "$path_var" '%s%s' "$ORM_TEST_TARGET_ROOT" "${!path_var}"
+    export "$path_var"
+done
+ORM_LIFECYCLE_LOCK="$ORM_TEST_TARGET_ROOT/run/lock/orm-lifecycle.lock"
+ORM_UPDATE_STATE_ROOT="$ORM_TEST_TARGET_ROOT/var/cpanel/orm/updates"
+ORM_SYSTEMCTL="$ORM_TEST_TARGET_ROOT/.orm-test/deny-systemctl"
+export ORM_LIFECYCLE_LOCK ORM_UPDATE_STATE_ROOT ORM_SYSTEMCTL
+orm_require_root_and_platform() {
+    [[ "$(id -u)" -eq 0 && "$ORM_TEST_TARGET_ROOT" == "$TEST_FIXTURE_ROOT/targets" \
+        && -d "$ORM_TEST_TARGET_ROOT" && ! -L "$ORM_TEST_TARGET_ROOT" \
+        && "$(stat -c '%u:%a' -- "$TEST_FIXTURE_ROOT")" == 0:700 \
+        && "$(stat -c '%u' -- "$ORM_TEST_TARGET_ROOT")" == 0 \
+        && "$ORM_SYSTEMCTL" == "$ORM_TEST_TARGET_ROOT/.orm-test/deny-systemctl" \
+        && -x "$ORM_SYSTEMCTL" ]] || return 1
+    local key source target mode
+    while IFS='|' read -r key source target mode; do
+        [[ "$target" == "$ORM_TEST_TARGET_ROOT/"* ]] || return 1
+    done < <(orm_package_file_map)
+}
+# The production helper defaults to the real /var/cpanel tree; bind it to the
+# disposable root for this installer execution and its lock-driven re-exec.
+eval "$(declare -f orm_no_retained_update_transaction \
+    | sed '1s/^orm_no_retained_update_transaction/orm_no_retained_update_transaction_fixture_impl/')"
+orm_no_retained_update_transaction() {
+    orm_no_retained_update_transaction_fixture_impl "$ORM_TEST_TARGET_ROOT"
+}
+# The signed updater records logical cPanel targets even when its fixture mode
+# writes below the disposable root. The installer maps those same targets to
+# physical fixture paths, so validate a checked, translated copy only.
+eval "$(declare -f orm_validate_install_manifest \
+    | sed '1s/^orm_validate_install_manifest/orm_validate_install_manifest_fixture_impl/')"
+orm_validate_install_manifest() {
+    local original="$1" validation_mode="${2:-strict}" translated key source physical mode
+    local header version_line recorded_mode digest logical extra status=0
+    local -A expected_targets=()
+    orm_require_root_and_platform || return 1
+    [[ "$original" == "$ORM_INSTALL_MANIFEST" \
+        && -f "$original" && ! -L "$original" \
+        && "$(stat -c '%u:%a' -- "$original")" == 0:600 \
+        && -d "$TEST_FIXTURE_ROOT" && ! -L "$TEST_FIXTURE_ROOT" \
+        && "$(stat -c '%u:%a' -- "$TEST_FIXTURE_ROOT")" == 0:700 ]] || return 1
+    while IFS='|' read -r key source physical mode; do
+        [[ "$physical" == "$ORM_TEST_TARGET_ROOT/"* ]] || return 1
+        expected_targets[$key]="$physical"
+    done < <(orm_package_file_map)
+    translated="$(mktemp "$TEST_FIXTURE_ROOT/.orm-physical-manifest.XXXXXXXX")" || return 1
+    if ! (
+        IFS= read -r header && IFS= read -r version_line \
+            && printf '%s\n%s\n' "$header" "$version_line" || exit 1
+        while IFS='|' read -r key recorded_mode digest logical extra; do
+            [[ "$key" =~ ^[a-z_]+$ && -z "${extra:-}" && "$logical" == /* \
+                && "${expected_targets[$key]:-}" == "$ORM_TEST_TARGET_ROOT$logical" ]] || exit 1
+            printf '%s|%s|%s|%s\n' "$key" "$recorded_mode" "$digest" "$ORM_TEST_TARGET_ROOT$logical"
+        done
+    ) < "$original" > "$translated"; then
+        rm -f -- "$translated"
+        return 1
+    fi
+    orm_validate_install_manifest_fixture_impl "$translated" "$validation_mode" || status=$?
+    rm -f -- "$translated"
+    return "$status"
+}
+if ! orm_installation_matches_current_package; then
+    failed_checks=''
+    orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || failed_checks+=' manifest'
+    orm_installed_files_match_current_package || failed_checks+=' files'
+    orm_current_install_directory_inventory_matches || failed_checks+=' inventory'
+    orm_registration_state || failed_checks+=' registration'
+    printf 'signed candidate did not exactly match the installed fixture before hook registration (checks:%s).\n' "$failed_checks" >&2
+    exit 1
+fi
+SH
+        # Execute the installer's exact signed-release body after fixture-only path overrides.
+        tail -n +4 "$release_root/packaging/install.sh"
+    } >"$runner"
+    bash -n "$runner"
+    chmod 0755 "$runner"
 }
 
 tree_snapshot() {
@@ -358,6 +581,75 @@ grep -q "^$add_key|" "$manifest" && [[ -f "$add_file" ]] || {
     exit 1
 }
 
+# A pre-removal-hook v3 installation receives the hook files through a signed
+# candidate-source apply, but its cPanel hook registry remains unchanged until
+# the operator runs the exact signed release's installer separately.
+checkpoint='registering account-removal hook after signed update'
+prepare_installation "$target_root" "$manifest"
+setup_hook_registration_mock "$target_root"
+hook_registry="$target_root/.orm-test/hooks"
+hook_actions="$target_root/.orm-test/hook-actions"
+create_hook="$target_root/usr/local/cpanel/3rdparty/bin/orm-account-create-hook.php"
+remove_hook="$target_root/usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php"
+registry_before_update="$(cat -- "$hook_registry")"
+[[ "$registry_before_update" == "$create_hook|Accounts::Create|post|0" ]] || {
+    printf 'pre-hook fixture did not start with only the account-create registration.\n' >&2
+    exit 1
+}
+for hook_key in account_remove_hook account_remove_hook_bin; do
+    require_expected_removal_hook_row "$hook_key" \
+        && [[ -f "$target_root$hook_target" && ! -L "$target_root$hook_target" ]] || {
+        printf 'pre-hook fixture target is missing or unsafe: %s.\n' "$hook_key" >&2
+        exit 1
+    }
+    rm -- "$target_root$hook_target"
+done
+awk -F'|' '$1 != "account_remove_hook" && $1 != "account_remove_hook_bin"' "$manifest" >"$manifest.next"
+mv -- "$manifest.next" "$manifest"
+chmod 0600 "$manifest"
+bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" \
+    "$installed_version" "$manifest" "$target_root" >"$test_root/pre-hook-update.out"
+for hook_key in account_remove_hook account_remove_hook_bin; do
+    require_expected_removal_hook_row "$hook_key" \
+        && cmp -s -- "$release_root/$hook_source" "$target_root$hook_target" \
+        && [[ "$(stat -c '%a' -- "$target_root$hook_target")" == "$hook_mode" ]] \
+        && grep -Fqx "$hook_key|$hook_mode|$(sha256sum -- "$target_root$hook_target" | awk '{print $1}')|$hook_target" "$manifest" || {
+        printf 'signed update did not install and manifest %s.\n' "$hook_key" >&2
+        exit 1
+    }
+done
+[[ "$(cat -- "$hook_registry")" == "$registry_before_update" && ! -e "$hook_actions" ]] || {
+    printf 'signed file update changed the cPanel hook registry.\n' >&2
+    exit 1
+}
+tar -xOf "$artifact" "orm-$release_version/packaging/install.sh" \
+    | cmp -s - "$release_root/packaging/install.sh"
+tar -xOf "$artifact" "orm-$release_version/packaging/lib.sh" \
+    | cmp -s - "$release_root/packaging/lib.sh"
+chmod 0711 "$target_root/etc/orm-instances" "$target_root/var/lib/orm-instances"
+signed_manifest_digest="$(sha256sum -- "$manifest" | awk '{print $1}')"
+write_post_update_installer_runner
+bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer.out"
+[[ "$(wc -l <"$hook_registry")" -eq 2 \
+    && "$(grep -Fxc "$registry_before_update" "$hook_registry")" -eq 1 \
+    && "$(grep -Fxc "$remove_hook|Accounts::Remove|post|0" "$hook_registry")" -eq 1 \
+    && "$(cat -- "$hook_actions")" == 'add|Accounts::Remove' ]] || {
+    printf 'post-update installer did not register exactly one account-removal hook.\n' >&2
+    exit 1
+}
+[[ "$(sha256sum -- "$manifest" | awk '{print $1}')" == "$signed_manifest_digest" ]] || {
+    printf 'post-update hook registration changed the signed installed manifest.\n' >&2
+    exit 1
+}
+registry_after_install="$(cat -- "$hook_registry")"
+bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer-repeat.out"
+[[ "$(cat -- "$hook_registry")" == "$registry_after_install" \
+    && "$(cat -- "$hook_actions")" == 'add|Accounts::Remove' \
+    && "$(sha256sum -- "$manifest" | awk '{print $1}')" == "$signed_manifest_digest" ]] || {
+    printf 'repeated post-update installer changed the hook registry.\n' >&2
+    exit 1
+}
+
 # An exact root-owned candidate file omitted from an older v3 manifest is
 # explicitly adopted. Apply records it without replacing the existing inode.
 prepare_installation "$target_root" "$manifest" 'application_discovery'
@@ -417,8 +709,8 @@ for target in "$first_target" "$second_target"; do
         exit 1
     }
 done
-[[ "$(cat "$target_root/etc/orm-instances/send.json")" == account-state-fixture
-    && "$(cat "$target_root/var/lib/orm-instances/send/dump.rdb")" == redis-rdb-fixture
+[[ "$(cat "$target_root/etc/orm-instances/ormfixture.json")" == account-state-fixture
+    && "$(cat "$target_root/var/lib/orm-instances/ormfixture/dump.rdb")" == redis-rdb-fixture
     && "$(cat "$target_root/var/cpanel/orm/provider-backend-policy")" == podman ]] || {
     printf 'apply changed account state, Redis data, or backend selection.\n' >&2
     exit 1
@@ -664,8 +956,8 @@ grep -Fq 'application_discovery|normalize|' "$interrupted_workspace/journal" || 
     printf 'process interruption unexpectedly advanced the installed package version.\n' >&2
     exit 1
 }
-[[ "$(cat "$target_root/etc/orm-instances/send.json")" == account-state-fixture \
-    && "$(cat "$target_root/var/lib/orm-instances/send/dump.rdb")" == redis-rdb-fixture \
+[[ "$(cat "$target_root/etc/orm-instances/ormfixture.json")" == account-state-fixture \
+    && "$(cat "$target_root/var/lib/orm-instances/ormfixture/dump.rdb")" == redis-rdb-fixture \
     && "$(cat "$target_root/var/cpanel/orm/provider-backend-policy")" == podman ]] || {
     printf 'process interruption changed account state, Redis data, or backend selection.\n' >&2
     exit 1
@@ -843,8 +1135,8 @@ fi
     printf 'a repeated recovery attempt changed the restored installation.\n' >&2
     exit 1
 }
-[[ "$(cat "$target_root/etc/orm-instances/send.json")" == account-state-fixture \
-    && "$(cat "$target_root/var/lib/orm-instances/send/dump.rdb")" == redis-rdb-fixture \
+[[ "$(cat "$target_root/etc/orm-instances/ormfixture.json")" == account-state-fixture \
+    && "$(cat "$target_root/var/lib/orm-instances/ormfixture/dump.rdb")" == redis-rdb-fixture \
     && "$(cat "$target_root/var/cpanel/orm/provider-backend-policy")" == podman ]] || {
     printf 'recovery changed account state, Redis data, or backend selection.\n' >&2
     exit 1
