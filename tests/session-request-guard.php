@@ -232,6 +232,80 @@ $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\Session
 $assert(str_contains($whmPage, "\$fleetRecoveryAction = \$_POST['orm_action'] ?? null;\nif (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)")
     && str_contains($whmPage, "in_array(\$fleetRecoveryAction, ['fleet.recovery.scan', 'fleet.recovery.repair'], true)"),
     'guard both fleet recovery actions behind root authorization and the WHM session guard');
+$recoveryStart = strpos($whmPage, '$fleetRecoveryMessage = null;');
+$recoveryEnd = is_int($recoveryStart)
+    ? strpos($whmPage, '$fleetAuthRotationMessage = null;', $recoveryStart) : false;
+$assert(is_int($recoveryStart) && is_int($recoveryEnd) && $recoveryEnd > $recoveryStart,
+    'locate the real WHM recovery dispatcher');
+$recoveryController = substr($whmPage, $recoveryStart, $recoveryEnd - $recoveryStart);
+$dispatchRecovery = static function (array $server, array $post, bool $isRoot) use ($recoveryController): array {
+    $previousServer = $_SERVER;
+    $previousPost = $_POST;
+    $_SERVER = $server;
+    $_POST = $post;
+    $rootAuthorized = $isRoot;
+    $fleetClient = new class {
+        public array $calls = [];
+        public function scanFleetRecovery(string $username): array
+        {
+            $this->calls[] = ['scan', $username];
+            return ['success' => false, 'error' => 'repair_not_applicable', 'audit_logged' => true];
+        }
+        public function repairFleetAccount(string $username, string $repair): array
+        {
+            $this->calls[] = ['repair', $username, $repair];
+            return ['success' => false, 'error' => 'repair_not_applicable', 'audit_logged' => true];
+        }
+    };
+    try {
+        eval($recoveryController);
+        return [$fleetClient->calls, $fleetRecoveryMessage];
+    } finally {
+        $_SERVER = $previousServer;
+        $_POST = $previousPost;
+    }
+};
+$validWhmServer = ['REQUEST_METHOD' => 'POST',
+    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+foreach (['start', 'config_rebuild', 'config_reset', 'ownership_fix'] as $repairType) {
+    $confirmedRepair = ['orm_action' => 'fleet.recovery.repair', 'username' => 'demo',
+        'repair' => $repairType, 'confirm_repair' => '1'];
+    [$calls, $message] = $dispatchRecovery($validWhmServer, $confirmedRepair, true);
+    $assert($calls === [['repair', 'demo', $repairType]] && ($message['type'] ?? null) === 'error',
+        "confirmed {$repairType} reaches the broker exactly once");
+    foreach ([null, '0', true, ['1']] as $invalidConfirmation) {
+        $unconfirmedRepair = $confirmedRepair;
+        if ($invalidConfirmation === null) {
+            unset($unconfirmedRepair['confirm_repair']);
+        } else {
+            $unconfirmedRepair['confirm_repair'] = $invalidConfirmation;
+        }
+        [$calls, $message] = $dispatchRecovery($validWhmServer, $unconfirmedRepair, true);
+        $assert($calls === [] && ($message['type'] ?? null) === 'error',
+            "unconfirmed {$repairType} cannot call the broker");
+    }
+}
+$confirmedRepair = ['orm_action' => 'fleet.recovery.repair', 'username' => 'demo',
+    'repair' => 'ownership_fix', 'confirm_repair' => '1'];
+foreach ([
+    [['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $validWhmServer['REQUEST_URI']], true],
+    [['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cgi/addon_open_redis_manager.php'], true],
+    [$validWhmServer, false],
+] as [$server, $isRoot]) {
+    [$calls, $message] = $dispatchRecovery($server, $confirmedRepair, $isRoot);
+    $assert($calls === [] && $message === null,
+        'recovery repair requires root and an authenticated WHM POST');
+}
+[$calls, $message] = $dispatchRecovery($validWhmServer,
+    ['orm_action' => 'fleet.recovery.scan', 'username' => 'demo'], true);
+$assert($calls === [['scan', 'demo']] && ($message['type'] ?? null) === 'error',
+    'read-only recovery scan does not require repair confirmation');
+$repairFormStart = strpos($whmPage, '<input type="hidden" name="orm_action" value="fleet.recovery.repair">');
+$repairFormEnd = is_int($repairFormStart) ? strpos($whmPage, '</form>', $repairFormStart) : false;
+$assert(is_int($repairFormStart) && is_int($repairFormEnd)
+    && str_contains(substr($whmPage, $repairFormStart, $repairFormEnd - $repairFormStart),
+        '<input type="checkbox" name="confirm_repair" value="1" required>'),
+    'the WHM recovery form submits explicit confirmation');
 $auditActions = $actionsForInput($whmPage, 'orm_audit_action');
 $assert($auditActions === ['export', 'search']
     && str_contains($whmPage, "\$auditRequest = \$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && in_array(\$_POST['orm_audit_action'] ?? null, ['search', 'export'], true)"),

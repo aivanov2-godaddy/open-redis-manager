@@ -183,7 +183,8 @@ $form = match ($mode) {
     'provision' => ['orm_action' => 'provision', 'orm_preset' => 'generic'],
     'stop' => ['orm_action' => 'stop'],
     'scan' => ['orm_action' => 'fleet.recovery.scan', 'username' => $username],
-    'repair' => ['orm_action' => 'fleet.recovery.repair', 'username' => $username, 'repair' => 'ownership_fix'],
+    'repair' => ['orm_action' => 'fleet.recovery.repair', 'username' => $username, 'repair' => 'ownership_fix',
+        'confirm_repair' => '1'],
 };
 $expectedText = match ($mode) {
     'backend-select' => 'The default backend for new ORM instances has been updated.',
