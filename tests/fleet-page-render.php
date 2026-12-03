@@ -22,6 +22,7 @@ namespace Orm\Cpanel {
         public static array $calls = [];
         public static array $historyCalls = [];
         public static bool $historyAvailable = true;
+        public static array $supportCalls = [];
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
             if ($offset > 9) { return null; }
@@ -70,9 +71,24 @@ namespace Orm\Cpanel {
                 'unverified_count' => 0, 'coverage' => 'partial', 'partial' => true, 'buckets' => $buckets];
         }
         public function request(string $operation): ?array { return null; }
+        public function requestFleetSupportExport(string $username): ?array {
+            self::$supportCalls[] = $username;
+            return [
+                'action' => 'diagnostics.export', 'audit_logged' => true, 'backend' => 'redis',
+                'configuration' => null, 'diagnostics' => null, 'diagnostics_captured_at' => null,
+                'diagnostics_coverage' => 'unavailable', 'preset' => null, 'state' => 'unavailable',
+                'status_coverage' => 'unavailable', 'success' => true, 'username' => $username,
+                'usage' => [
+                    'connected_clients' => null, 'client_limit' => null, 'memory_limit_bytes' => null,
+                    'memory_used_bytes' => null, 'sampled_at' => null, 'state' => 'unknown',
+                ],
+                'raw_secret' => 'must-not-appear', 'version' => 1,
+            ];
+        }
     }
 }
 namespace {
+    require dirname(__DIR__) . '/src/Orm/Security/WhmSupportReport.php';
     final class WHM { public static function header(...$args): void {} public static function footer(): void {} }
     $source = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
     if (!is_string($source)) { throw new RuntimeException('Cannot read WHM page'); }
@@ -175,5 +191,20 @@ namespace {
     $unavailable = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '7d']);
     $assert(str_contains($unavailable, 'could not be verified') && !str_contains($unavailable, 'View hourly values'),
         'older or unavailable broker produces no fabricated history');
+    $preview = $render([], 'root', [
+        'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
+    ]);
+    $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture']
+        && str_contains($preview, 'Support report preview for <code>ormfixture</code>'),
+        'root can preview a selected account with explicit unavailable coverage');
+    preg_match('/<section class="orm-support-report".*?<pre><code>(.*?)<\/code><\/pre>/s', $preview, $supportJson);
+    $assert(isset($supportJson[1]) && !str_contains($supportJson[1], 'ormfixture')
+        && !str_contains($supportJson[1], 'must-not-appear'),
+        'preview JSON drops account identifiers and unexpected broker data');
+    $render([], 'reseller', [
+        'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
+    ]);
+    $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture'],
+        'non-root WHM users cannot invoke support export');
     fwrite(STDOUT, "WHM fleet page render checks passed: {$checks}\n");
 }

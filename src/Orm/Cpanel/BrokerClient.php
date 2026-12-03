@@ -1587,6 +1587,95 @@ final class BrokerClient
         ];
     }
 
+    /** @return array<string,mixed>|null A validated broker response; the report builder removes the account identifier. */
+    public function requestFleetSupportExport(string $username): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $request = json_encode(
+            ['operation' => 'fleet.support_export', 'username' => $username, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 35)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 16384
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($decoded['success']) {
+            if ($keys !== [
+                'action', 'audit_logged', 'backend', 'configuration', 'diagnostics',
+                'diagnostics_captured_at', 'diagnostics_coverage', 'preset', 'state',
+                'status_coverage', 'success', 'usage', 'username', 'version',
+            ] || ($decoded['action'] ?? null) !== 'diagnostics.export'
+                || ($decoded['username'] ?? null) !== $username
+                || !is_bool($decoded['audit_logged'] ?? null)
+                || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
+                || !in_array($decoded['status_coverage'] ?? null, ['verified', 'unavailable'], true)
+                || !in_array($decoded['state'] ?? null,
+                    ['running', 'stopped', 'starting', 'stopping', 'failed', 'unavailable'], true)
+                || !self::validSupportUsage($decoded['usage'] ?? null)) {
+                return null;
+            }
+            if ($decoded['status_coverage'] === 'verified') {
+                if ($decoded['state'] === 'unavailable'
+                    || !in_array($decoded['preset'] ?? null,
+                        ['wordpress', 'laravel', 'magento', 'session', 'generic'], true)
+                    || !self::validSupportConfiguration($decoded['configuration'] ?? null)) {
+                    return null;
+                }
+            } elseif ($decoded['state'] !== 'unavailable' || $decoded['preset'] !== null
+                || $decoded['configuration'] !== null) {
+                return null;
+            }
+            if (!in_array($decoded['diagnostics_coverage'] ?? null,
+                ['fresh', 'not_running', 'unavailable'], true)) {
+                return null;
+            }
+            if ($decoded['diagnostics_coverage'] === 'fresh') {
+                if ($decoded['state'] !== 'running'
+                    || !is_int($decoded['diagnostics_captured_at'] ?? null)
+                    || $decoded['diagnostics_captured_at'] < 1
+                    || $decoded['diagnostics_captured_at'] > 9_999_999_999
+                    || !self::validSupportDiagnostics($decoded['diagnostics'] ?? null, $decoded['backend'])) {
+                    return null;
+                }
+            } elseif ($decoded['diagnostics'] !== null || $decoded['diagnostics_captured_at'] !== null
+                || ($decoded['diagnostics_coverage'] === 'not_running'
+                    && ($decoded['state'] === 'running' || $decoded['state'] === 'unavailable'))) {
+                return null;
+            }
+            return $decoded;
+        }
+        if (!in_array($keys, [
+            ['error', 'success', 'version'],
+            ['action', 'audit_logged', 'error', 'success', 'username', 'version'],
+        ], true) || !in_array($decoded['error'] ?? null, [
+            'invalid_request', 'not_authorized', 'operation_failed', 'account_unavailable',
+            'not_configured', 'instance_unavailable', 'rate_limited',
+        ], true)) {
+            return null;
+        }
+        if (isset($decoded['action']) && ($decoded['action'] !== 'diagnostics.export'
+            || ($decoded['username'] ?? null) !== $username || !is_bool($decoded['audit_logged'] ?? null))) {
+            return null;
+        }
+        return $decoded;
+    }
+
     /** @param list<string> $arguments
      *  @return array{success:bool,version:int,username?:string,audit_logged?:bool,output?:string,error?:string}|null
      */
@@ -1955,6 +2044,84 @@ final class BrokerClient
             'username' => $username,
             'version' => 1,
         ];
+    }
+
+    private static function validSupportConfiguration(mixed $configuration): bool
+    {
+        if (!is_array($configuration)) {
+            return false;
+        }
+        $keys = array_keys($configuration);
+        sort($keys);
+        return $keys === ['maxclients', 'maxmemory_policy', 'memory_mib', 'timeout']
+            && is_int($configuration['memory_mib']) && $configuration['memory_mib'] >= 8 && $configuration['memory_mib'] <= 64
+            && is_int($configuration['maxclients']) && $configuration['maxclients'] >= 10 && $configuration['maxclients'] <= 100
+            && is_int($configuration['timeout']) && $configuration['timeout'] >= 0 && $configuration['timeout'] <= 300
+            && in_array($configuration['maxmemory_policy'], [
+                'allkeys-lru', 'allkeys-lfu', 'allkeys-random', 'volatile-lru',
+                'volatile-lfu', 'volatile-random', 'volatile-ttl', 'noeviction',
+            ], true);
+    }
+
+    private static function validSupportUsage(mixed $usage): bool
+    {
+        if (!is_array($usage)) {
+            return false;
+        }
+        $keys = array_keys($usage);
+        sort($keys);
+        if ($keys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
+            || !in_array($usage['state'], ['fresh', 'stale', 'unknown'], true)) {
+            return false;
+        }
+        foreach (['connected_clients', 'memory_used_bytes', 'sampled_at', 'client_limit', 'memory_limit_bytes'] as $field) {
+            if ($usage[$field] !== null && (!is_int($usage[$field]) || $usage[$field] < 0)) {
+                return false;
+            }
+        }
+        if (($usage['connected_clients'] !== null && $usage['connected_clients'] > 9_000_000_000_000_000)
+            || ($usage['memory_used_bytes'] !== null && $usage['memory_used_bytes'] > 9_000_000_000_000_000)
+            || ($usage['sampled_at'] !== null && $usage['sampled_at'] > 9_999_999_999)
+            || ($usage['client_limit'] !== null && ($usage['client_limit'] < 10 || $usage['client_limit'] > 100))
+            || ($usage['memory_limit_bytes'] !== null && ($usage['memory_limit_bytes'] < 8_388_608
+                || $usage['memory_limit_bytes'] > 67_108_864 || $usage['memory_limit_bytes'] % 1_048_576 !== 0))) {
+            return false;
+        }
+        return $usage['state'] === 'unknown'
+            ? $usage['connected_clients'] === null && $usage['memory_used_bytes'] === null && $usage['sampled_at'] === null
+            : $usage['connected_clients'] !== null && $usage['memory_used_bytes'] !== null
+                && $usage['sampled_at'] !== null && $usage['sampled_at'] > 0
+                && $usage['client_limit'] !== null && $usage['memory_limit_bytes'] !== null;
+    }
+
+    private static function validSupportDiagnostics(mixed $diagnostics, string $backend): bool
+    {
+        if (!is_array($diagnostics)) {
+            return false;
+        }
+        $keys = array_keys($diagnostics);
+        sort($keys);
+        if ($keys !== [
+            'backend', 'blocked_clients', 'commands_per_second', 'connected_clients', 'database_keys',
+            'evicted_keys', 'expired_keys', 'keyspace_hits', 'keyspace_misses', 'maxclients',
+            'maxmemory_bytes', 'memory_peak_bytes', 'memory_used_bytes', 'server_version', 'uptime_seconds',
+        ] || ($diagnostics['backend'] ?? null) !== $backend
+            || !is_string($diagnostics['server_version'] ?? null)
+            || preg_match('/\A[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:[-+][A-Za-z0-9.-]{1,24})?\z/', $diagnostics['server_version']) !== 1) {
+            return false;
+        }
+        foreach ($keys as $field) {
+            if ($field === 'backend' || $field === 'server_version') {
+                continue;
+            }
+            if (!is_int($diagnostics[$field]) || $diagnostics[$field] < 0
+                || $diagnostics[$field] > 9_000_000_000_000_000) {
+                return false;
+            }
+        }
+        return $diagnostics['memory_peak_bytes'] >= $diagnostics['memory_used_bytes']
+            && $diagnostics['connected_clients'] <= $diagnostics['maxclients']
+            && $diagnostics['maxclients'] >= 1 && $diagnostics['maxclients'] <= 100_000;
     }
 
     private static function decodeSingleBrokerResponse(?string $response): ?array

@@ -16,6 +16,7 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReportPolicyStore.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
@@ -273,6 +274,55 @@ if ($fleetDiagnosticsRequest) {
                 . (array_key_exists('audit_logged', $result) && !$result['audit_logged']
                     ? ' The denial could not be confirmed in the audit log.' : ''),
         ];
+    }
+}
+$supportReport = null;
+$supportReportJson = null;
+$supportReportAccount = null;
+$supportReportMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.support_export') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $username = $_POST['username'] ?? null;
+    $mode = $_POST['support_export_mode'] ?? null;
+    if (!is_string($username) || !is_string($mode) || !in_array($mode, ['preview', 'download'], true)) {
+        $supportReportMessage = ['type' => 'error', 'text' => 'Choose a valid account and report action.'];
+    } else {
+        $source = $fleetClient->requestFleetSupportExport($username);
+        if ($source === null) {
+            $supportReportMessage = ['type' => 'error', 'text' => 'The support report response could not be verified. No report was released.'];
+        } elseif (!$source['success']) {
+            $errors = [
+                'account_unavailable' => 'The selected cPanel account could not be verified.',
+                'not_configured' => 'The selected account has no verified ORM-managed direct instance.',
+                'instance_unavailable' => 'The selected ORM instance manifest could not be verified.',
+                'rate_limited' => 'Wait before requesting another support report for this account.',
+            ];
+            $supportReportMessage = ['type' => 'error', 'text' => $errors[$source['error']] ?? 'The support report request was rejected.'];
+        } else {
+            $supportReport = \Orm\Security\WhmSupportReport::build($source);
+            $supportReportJson = $supportReport === null ? null : \Orm\Security\WhmSupportReport::toJson($supportReport);
+            if ($supportReportJson === null) {
+                $supportReport = null;
+                $supportReportMessage = ['type' => 'error', 'text' => 'The report or its metadata-only audit could not be verified. No report was released.'];
+            } elseif ($mode === 'download') {
+                header('Content-Type: application/json; charset=utf-8');
+                header('Content-Disposition: attachment; filename="orm-support-diagnostics-' . gmdate('Ymd-His') . '.json"');
+                header('Content-Length: ' . strlen($supportReportJson));
+                echo $supportReportJson;
+                exit;
+            } else {
+                $supportReportAccount = $source['username'];
+                $supportReportMessage = [
+                    'type' => 'success',
+                    'text' => 'A redacted, account-neutral support report was generated for '
+                        . $supportReportAccount . ($supportReport['partial'] ? ' with partial coverage.' : '.'),
+                ];
+            }
+        }
     }
 }
 $fleetCommandMessage = null;
@@ -1034,6 +1084,8 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-report-button-secondary{grid-column:2;background:#fff;color:#912018}
 .orm-report-button-secondary:hover{background:#fff1ef;color:#7a1b14}
 .orm-report-generate-form{margin:0 0 14px}
+.orm-support-report{margin:16px 0;padding:16px;border:1px solid #dbe5f1;border-radius:9px;background:#f8fafc}
+.orm-support-report pre{max-height:28rem;overflow:auto;padding:14px;border:1px solid #dbe5f1;border-radius:7px;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere}
 .orm-report-message,.orm-report-result-status,.orm-report-empty{margin:12px 0;padding:11px 13px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc;color:#344054}
 .orm-report-result-status{border-left:4px solid #3867e8}
 .orm-report-results{margin-top:18px;padding-top:16px;border-top:1px solid #e7ebf0}
@@ -1257,6 +1309,16 @@ WHM::header('Open Redis Manager', 0, 0);
         </tbody></table>
         <?php endif; ?>
         <p>Only the selected fixed, read-only Redis/Valkey command class was run. This view never returns keys, values, credentials, or raw command output.</p>
+      <?php endif; ?>
+      <?php if ($supportReportMessage !== null): ?>
+        <p role="<?= $supportReportMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($supportReportMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
+      <?php if ($supportReport !== null && $supportReportJson !== null): ?>
+        <section class="orm-support-report" aria-labelledby="orm-support-report-title">
+          <h3 id="orm-support-report-title">Support report preview for <code><?= htmlspecialchars($supportReportAccount, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></h3>
+          <p>Generated <?= htmlspecialchars($supportReport['generated_at_utc'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. <?= $supportReport['partial'] ? 'Some sources are stale or unavailable; their coverage is marked in the JSON.' : 'All report sources were available.' ?> The JSON omits account identifiers, credentials, paths, key names and values, client addresses, logs, and raw command output.</p>
+          <pre><code><?= htmlspecialchars($supportReportJson, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+        </section>
       <?php endif; ?>
         <?php if ($fleetSummaryMessage !== null): ?><p role="<?= $fleetSummaryMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetSummaryMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
         <form method="post" class="orm-fleet-actions">
@@ -1488,6 +1550,12 @@ WHM::header('Open Redis Manager', 0, 0);
                       </select>
                     </label>
                     <button type="submit"<?= $entry['state'] === 'running' ? '' : ' disabled' ?>>Run read-only probe</button>
+                  </form>
+                  <form method="post" class="orm-fleet-actions">
+                    <input type="hidden" name="orm_action" value="fleet.support_export">
+                    <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                    <button type="submit" name="support_export_mode" value="preview">Preview support JSON</button>
+                    <button type="submit" name="support_export_mode" value="download">Download support JSON</button>
                   </form>
                   <details class="orm-command-console">
                     <summary><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="m4 5 4 5-4 5m6 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Redis/Valkey command console</summary>
@@ -2028,7 +2096,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>
