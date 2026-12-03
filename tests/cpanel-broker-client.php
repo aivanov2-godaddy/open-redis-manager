@@ -1015,6 +1015,13 @@ $podmanMeasuredClient = new BrokerClient(static fn (string $request): string =>
     json_encode($podmanMeasuredPayload, JSON_THROW_ON_ERROR) . "\n");
 $assert(($podmanMeasuredClient->requestFleetSummary()['podman_metrics']['counter_window']['process_count'] ?? null) === 2,
     'Accept a measured Podman window whose process count matches reached containers.');
+$partialMeasuredPayload = $podmanMeasuredPayload;
+$partialMeasuredPayload['podman_metrics']['partial'] = true;
+$partialMeasuredPayload['podman_metrics']['scan_complete'] = false;
+$partialMeasuredClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($partialMeasuredPayload, JSON_THROW_ON_ERROR) . "\n");
+$assert($partialMeasuredClient->requestFleetSummary() === null,
+    'Reject a measured Podman window attached to an incomplete scan even when process counts match.');
 foreach (['too few' => 1, 'too many' => 3] as $case => $processCount) {
     $mismatchedProcessPayload = $podmanMeasuredPayload;
     $mismatchedProcessPayload['podman_metrics']['counter_window']['process_count'] = $processCount;
