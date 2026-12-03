@@ -675,6 +675,10 @@ my @auth_audit;
 my @account_operation_audit;
 my @rdb_check_calls;
 my $fail_config_get;
+my $fail_config_get_once;
+my $fail_config_get_after_set_once;
+my $fail_config_get_after_set_always;
+my $ack_without_apply_once;
 my $safe_checker_mode = S_IFREG | 0755;
 ok(Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
     '/usr/bin/valkey-check-rdb', S_IFLNK | 0777, 0, $safe_checker_mode, 0,
@@ -701,10 +705,26 @@ ok(!Orm::Broker::InstanceManager::_rdb_checker_candidate_is_trusted(
     '/usr/bin/valkey-server', 0, 1),
     'reject checker symlinks within writable or untrusted system directories');
 my %runtime_settings = (memory_mib => 64, maxmemory_policy => 'allkeys-lru', maxclients => 100, timeout => 0);
+my $configure_uid = $test_uid;
+my $configure_gid = $test_gid;
+my $configure_name = 'ormtest';
+my $configure_account_present = 1;
+my $configure_resolver = Orm::Broker::AccountResolver->new(
+    account_root => $account_root,
+    expected_owner_uid => $<,
+    lookup => sub {
+        return { name => $configure_name, uid => $_[0], gid => $configure_gid };
+    },
+    lookup_name => sub {
+        return undef if !$configure_account_present || $_[0] ne 'ormtest';
+        return { name => 'ormtest', uid => $configure_uid, gid => $configure_gid };
+    },
+);
 my $manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances,
     data_root => $data_instances,
     policy => $policy,
+    resolver => $configure_resolver,
     provider_policy => Orm::Broker::ProviderPolicy->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
@@ -746,18 +766,32 @@ my $manager = Orm::Broker::InstanceManager->new(
     config_set => sub {
         my ($backend, $socket, $parameter, $value) = @_;
         push @config_calls, [$backend, $socket, $parameter, $value];
+        if ($fail_config_get_after_set_once) {
+            $fail_config_get_once = 1;
+            undef $fail_config_get_after_set_once;
+        }
+        $fail_config_get = 1 if $fail_config_get_after_set_always;
         if (defined($fail_config_once) && $parameter eq $fail_config_once) {
             undef $fail_config_once;
             return 0;
         }
         return 0 if defined($fail_config_always) && $parameter eq $fail_config_always;
+        if (ref($ack_without_apply_once) eq 'ARRAY'
+            && $parameter eq $ack_without_apply_once->[0] && $value eq $ack_without_apply_once->[1]) {
+            undef $ack_without_apply_once;
+            return 1;
+        }
         if ($parameter eq 'maxmemory') { $runtime_settings{memory_mib} = $value / (1024 * 1024); }
         elsif ($parameter eq 'maxmemory-policy') { $runtime_settings{maxmemory_policy} = $value; }
         elsif ($parameter eq 'maxclients') { $runtime_settings{maxclients} = 0 + $value; }
         elsif ($parameter eq 'timeout') { $runtime_settings{timeout} = 0 + $value; }
         return 1;
     },
-    config_get => sub { return undef if $fail_config_get; return { %runtime_settings }; },
+    config_get => sub {
+        if ($fail_config_get_once) { undef $fail_config_get_once; return undef; }
+        return undef if $fail_config_get;
+        return { %runtime_settings };
+    },
     auth_probe => sub {
         my ($backend, $socket) = @_;
         push @auth_probe_calls, [$backend, $socket];
@@ -821,7 +855,8 @@ is_deeply([map { [@{$_}[2 .. $#$_]] } @config_get_cli_calls], [
     ['CONFIG', 'GET', 'maxmemory'], ['CONFIG', 'GET', 'maxmemory-policy'],
     ['CONFIG', 'GET', 'maxclients'], ['CONFIG', 'GET', 'timeout'],
 ], 'use one CONFIG GET pattern per command for pre-7.0 compatibility');
-my $account = { name => 'ormtest', uid => $test_uid, gid => $test_gid };
+my $account = { name => 'ormtest', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 is($manager->dispatch('instance.status', $account)->{state}, 'not_configured', 'status is scoped to an unconfigured account');
 my $diskfull_account = { name => 'ormdiskfull', uid => $test_uid, gid => $test_gid };
 my $write_calls_before_diskfull = scalar @systemctl_calls;
@@ -2285,6 +2320,78 @@ my $config_calls_before_invalid = scalar @config_calls;
 is($manager->dispatch('instance.configure', $account, undef, { %{$settings}, memory_mib => 65 })->{error},
     'invalid_request', 'reject an over-cap configuration in the manager');
 is(scalar @config_calls, $config_calls_before_invalid, 'do not call Redis for invalid settings');
+my $saved_config_before_identity_checks;
+open(my $identity_config, '<', "$etc_instances/ormtest/redis.conf") or die "read identity fixture config: $!";
+$saved_config_before_identity_checks = do { local $/; <$identity_config> };
+close($identity_config);
+my %live_before_identity_checks = %runtime_settings;
+my $locked_acquire = Orm::Broker::InstanceManager->can('_acquire_instance_lock');
+my $write_account_record = sub {
+    my ($plan, $owner) = @_;
+    open(my $record, '>', $account_file) or die "rewrite account fixture: $!";
+    print {$record} "SHELL=/bin/bash\nPLAN=$plan\nOWNER=$owner\n";
+    close($record) or die "close account fixture: $!";
+    chmod(0644, $account_file) or die "chmod account fixture: $!";
+};
+for my $identity_case (
+    ['removed', sub { $configure_account_present = 0 }],
+    ['UID rebound', sub { $configure_uid = $test_uid + 1 }],
+    ['GID changed', sub { $configure_gid = $test_gid + 1 }],
+    ['name rebound', sub { $configure_name = 'otheraccount' }],
+    ['plan changed', sub { $write_account_record->('restricted', 'reseller1') }],
+    ['owner changed', sub { $write_account_record->('starter', 'reseller2') }],
+) {
+    my ($label, $change) = @{$identity_case};
+    my $result;
+    {
+        no warnings 'redefine';
+        local *Orm::Broker::InstanceManager::_acquire_instance_lock = sub {
+            my $lock = $locked_acquire->(@_);
+            $change->() if defined($lock);
+            return $lock;
+        };
+        $result = $manager->dispatch('instance.configure', $account, undef, $settings);
+    }
+    is($result->{error}, 'account_unavailable', "reject configure after $label while acquiring the account lock");
+    $configure_account_present = 1;
+    $configure_uid = $test_uid;
+    $configure_gid = $test_gid;
+    $configure_name = 'ormtest';
+    $write_account_record->('starter', 'reseller1');
+}
+my $restricted_configure_policy = JSON::PP->new->decode(JSON::PP->new->encode($enforced_package_policy));
+$restricted_configure_policy->{mode} = 'enforce';
+$restricted_configure_policy->{packages}->{starter}->{max_memory_mib} = 32;
+my $configure_policy_path = "$tmp/etc/missing-instance-policy.json";
+my $policy_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_instance_lock = sub {
+        my $lock = $locked_acquire->(@_);
+        if (defined($lock)) {
+            open(my $policy_record, '>', $configure_policy_path) or die "write changed policy fixture: $!";
+            print {$policy_record} JSON::PP->new->canonical(1)->encode($restricted_configure_policy) . "\n";
+            close($policy_record) or die "close changed policy fixture: $!";
+            chmod(0600, $configure_policy_path) or die "chmod changed policy fixture: $!";
+        }
+        return $lock;
+    };
+    $policy_result = $manager->dispatch('instance.configure', $account, undef, $settings);
+}
+is($policy_result->{error}, 'provider_policy_denied',
+    'use the current package ceiling when policy changes after the request identity was resolved');
+unlink($configure_policy_path) or die "remove changed policy fixture: $!";
+is(scalar @config_calls, $config_calls_before_invalid, 'identity and changed policy rejection issue no CONFIG SET');
+is_deeply(\%runtime_settings, \%live_before_identity_checks,
+    'identity and changed policy rejection preserve the previous live values');
+open($identity_config, '<', "$etc_instances/ormtest/redis.conf") or die "reread identity fixture config: $!";
+my $saved_config_after_identity_checks = do { local $/; <$identity_config> };
+close($identity_config);
+is($saved_config_after_identity_checks, $saved_config_before_identity_checks,
+    'identity and changed policy rejection preserve the saved config');
+my @identity_staged_configs = glob("$etc_instances/ormtest/redis.conf.tmp-*");
+is(scalar @identity_staged_configs, 0,
+    'identity and changed policy rejection leave no staged config');
 $unit_state = 'activating';
 is($manager->dispatch('instance.configure', $account, undef, $settings)->{error},
     'instance_unavailable', 'reject configuration while the service is changing state');
@@ -2311,6 +2418,26 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.c
     'audit successful cPanel configuration without recording submitted setting values');
 my $handler_settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lru', maxclients => 50, timeout => 0 };
 is_deeply(\%runtime_settings, $handler_settings, 'apply the canonical handler request values');
+my $readback_settings = { memory_mib => 56, maxmemory_policy => 'allkeys-lfu', maxclients => 60, timeout => 90 };
+$ack_without_apply_once = ['timeout', 90];
+is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
+    'configuration_failed', 'reject acknowledged CONFIG SET when the live readback does not match');
+is_deeply(\%runtime_settings, $handler_settings,
+    'verify restoration of the previous live values after an acknowledged no-op');
+is($manager->dispatch('instance.status', $account)->{config}->{timeout}, 0,
+    'do not persist settings whose live readback mismatched');
+$fail_config_get_after_set_once = 1;
+is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
+    'configuration_failed', 'reject unavailable post-SET readback after verified rollback');
+is_deeply(\%runtime_settings, $handler_settings,
+    'restore live values after a one-time post-SET readback failure');
+$fail_config_get_after_set_always = 1;
+is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
+    'configuration_uncertain', 'report uncertainty when rollback readback is also unavailable');
+$fail_config_get_after_set_always = 0;
+undef $fail_config_get;
+is($manager->dispatch('instance.status', $account)->{config}->{timeout}, 0,
+    'keep the saved configuration after an unverified rollback');
 $fail_config_once = 'timeout';
 my $failed_settings = { memory_mib => 56, maxmemory_policy => 'allkeys-lru', maxclients => 60, timeout => 90 };
 my $failed_config_frame = JSON::PP->new->canonical(1)->encode({
@@ -2348,6 +2475,15 @@ is($manager->dispatch('instance.configure', $account, undef, $commit_failure_set
 is_deeply(\%runtime_settings, $settings, 'restore live values after a config-file commit failure');
 is($manager->dispatch('instance.status', $account)->{config}->{memory_mib}, 48,
     'keep the prior saved config when the atomic commit fails');
+
+$fail_config_commit_once = 1;
+$ack_without_apply_once = ['timeout', 60];
+is($manager->dispatch('instance.configure', $account, undef, $commit_failure_settings)->{error},
+    'configuration_uncertain', 'detect a falsely acknowledged rollback after config-file commit failure');
+is($runtime_settings{timeout}, 90, 'observe the unrestored live timeout in the test fixture');
+is($manager->dispatch('instance.status', $account)->{config}->{timeout}, 60,
+    'retain the previous saved timeout when rollback readback fails');
+%runtime_settings = %{$settings};
 
 my $config_calls_before_uncertain = scalar @config_calls;
 $fail_config_always = 'timeout';

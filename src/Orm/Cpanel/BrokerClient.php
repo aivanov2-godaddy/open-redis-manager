@@ -466,6 +466,7 @@ final class BrokerClient
         if ($keys !== ['error', 'success', 'version']
             || !in_array($decoded['error'], [
                 'invalid_request', 'not_authorized', 'operation_failed', 'invalid_destination', 'operation_in_progress', 'instance_unavailable',
+                'account_unavailable',
                 'instance_exists', 'storage_unavailable', 'backend_policy_required', 'backend_unavailable',
                 'provider_policy_denied', 'provider_policy_unavailable',
                 'service_failed', 'not_configured', 'not_running', 'metrics_unavailable', 'rate_limited',
