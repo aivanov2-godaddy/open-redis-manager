@@ -6,7 +6,7 @@ Treat Redis and Valkey as distinct backend implementations behind a common manag
 
 ## New installs and upgrades
 
-An administrator may configure Auto-detect, Redis or Valkey for new provisioning. OS/package detection may inform an automatic choice, but the supported matrix must come from ORM validation. Existing installations retain their current backend during upgrade unless the administrator deliberately migrates them.
+Root WHM currently requires an explicit Redis or Valkey selection for new ORM-managed instances. The cPanel first-run wizard reports whether the selected backend's fixed-path server and client binaries are available and guides the administrator when prerequisites are missing. Automatic backend selection based on OS and package availability is planned but is not implemented. Existing installations retain their current backend during upgrade unless the administrator deliberately migrates them; the supported matrix must come from ORM validation.
 
 ## Explicit migration
 
