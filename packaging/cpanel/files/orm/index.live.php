@@ -746,8 +746,9 @@ try {
                 <?php endif; ?>
                 <?php $litespeedMarkerMessage = match ($applicationScan['litespeed_cache']['marker_status']) {
                     'detected' => 'Found in a verified WordPress domain root. Installation and activation are not verified.',
-                    'not_detected' => 'Not found in the inspected domain roots.',
-                    default => 'Unknown because the scan was unavailable or incomplete.',
+                    'not_detected' => 'Not found in the verified WordPress roots inspected.',
+                    'not_applicable' => 'No verified WordPress root was found in the inspected domain roots.',
+                    default => 'Unknown because root coverage was unavailable, incomplete, or unsafe.',
                 }; ?>
                 <?php if ($applicationPreference === 'dismissed'): ?>
                   <p><strong>LiteSpeed Cache suggestion:</strong> Dismissed by this account owner.</p>
