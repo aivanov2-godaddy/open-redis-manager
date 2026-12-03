@@ -27,6 +27,11 @@ $privateKey = openssl_pkey_new([
     'private_key_bits' => 3072,
     'config' => $configPath,
 ]);
+$rotatedPrivate = openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_RSA,
+    'private_key_bits' => 3072,
+    'config' => $configPath,
+]);
 $weakPrivate = openssl_pkey_new([
     'private_key_type' => OPENSSL_KEYTYPE_RSA,
     'private_key_bits' => 2048,
@@ -187,5 +192,90 @@ $assert(($verify($makeIndex([$row('0.2.0', '0.1.0', '0.1.9', 'stable', 'orm-rele
     === 'invalid_index', 'persistent state migration cannot enter this updater');
 $assert(($verify($makeIndex([$row('0.2.0', '0.1.0', '0.1.9', 'stable', 'orm-release-fixture', 'none', '134217729')]))['reason'] ?? null)
     === 'invalid_index', 'artifact over existing release size cap is rejected');
+
+$metadataFor = static function (array $changes = []) use ($created, $expires, $digestC): string {
+    $fields = array_replace([
+        'product' => 'orm', 'key_id' => 'orm-release-fixture', 'version' => '0.2.0',
+        'channel' => 'stable', 'source_commit' => str_repeat('d', 40),
+        'state_migrations' => 'none', 'artifact' => 'orm-0.2.0.tar.gz',
+        'artifact_size' => '1024', 'artifact_sha256' => $digestC,
+        'min_from_version' => '0.1.0', 'max_from_version' => '0.1.9',
+        'created_at' => $created, 'expires_at' => $expires,
+    ], $changes);
+    $lines = ['orm-release-metadata-v2'];
+    foreach ($fields as $name => $value) {
+        $lines[] = $name . '|' . $value;
+    }
+    return implode("\n", $lines) . "\n";
+};
+$indexForMetadata = static function (string $metadata, string $metadataSignature, string $releaseKeyId = 'orm-release-fixture') use ($row, $makeIndex): string {
+    $parts = explode('|', $row('0.2.0', '0.1.0', '0.1.9', 'stable', $releaseKeyId));
+    $parts[6] = hash('sha256', $metadata);
+    $parts[7] = hash('sha256', $metadataSignature);
+    return $makeIndex([implode('|', $parts)]);
+};
+$verifyBinding = static function (
+    string $index, string $metadata, string $metadataSignature,
+    ?array $keys = null, string $installedVersion = '0.1.0',
+    int $previousGeneration = 0, ?string $previousDigest = null
+) use ($sign, $trusted, $now): array {
+    return SignedReleaseIndex::verifyCandidateMetadata(
+        $index, $sign($index), $metadata, $metadataSignature,
+        $keys ?? $trusted, $installedVersion, 3,
+        $previousGeneration, $previousDigest, $now
+    );
+};
+$metadata = $metadataFor();
+$metadataSignature = $sign($metadata);
+$boundIndex = $indexForMetadata($metadata, $metadataSignature);
+$bound = $verifyBinding($boundIndex, $metadata, $metadataSignature);
+$assert((SignedReleaseIndex::verifyCandidateMetadata(
+    $boundIndex, $sign($valid), $metadata, $metadataSignature,
+    $trusted, '0.1.0', 3, 0, null, $now
+)['reason'] ?? null) === 'invalid_index_signature',
+    'metadata binding never trusts an unsigned or substituted index result');
+$assert(($bound['ok'] ?? false) === true
+    && ($bound['metadataSignatureVerified'] ?? false) === true
+    && ($bound['archiveVerified'] ?? true) === false
+    && ($bound['bundleVerified'] ?? true) === false,
+    'signed index and release metadata bind without claiming archive verification');
+$assert(($bound['metadataSha256'] ?? null) === hash('sha256', $metadata)
+    && ($bound['signatureSha256'] ?? null) === hash('sha256', $metadataSignature)
+    && ($bound['artifactSha256'] ?? null) === $digestC,
+    'binding exposes only signed candidate identity and digests');
+$assert(($verifyBinding($boundIndex, str_replace('artifact_size|1024', 'artifact_size|2048', $metadata), $metadataSignature)['reason'] ?? null)
+    === 'index_release_digest_mismatch', 'metadata byte tampering is rejected before parsing');
+$changedSource = $metadataFor(['source_commit' => str_repeat('e', 40)]);
+$changedSourceSignature = $sign($changedSource);
+$assert(($verifyBinding($indexForMetadata($changedSource, $changedSourceSignature), $changedSource, $changedSourceSignature)['reason'] ?? null)
+    === 'index_release_metadata_mismatch', 'individually signed metadata cannot substitute a different source commit');
+$badSignature = str_repeat("\x01", strlen($metadataSignature));
+$assert(($verifyBinding($indexForMetadata($metadata, $badSignature), $metadata, $badSignature)['reason'] ?? null)
+    === 'invalid_release_metadata_signature', 'index-bound but invalid metadata signature is refused');
+$expiredMetadata = $metadataFor(['expires_at' => gmdate('Y-m-d\TH:i:s\Z', $now - 1)]);
+$expiredSignature = $sign($expiredMetadata);
+$assert(($verifyBinding($indexForMetadata($expiredMetadata, $expiredSignature), $expiredMetadata, $expiredSignature)['reason'] ?? null)
+    === 'expired_or_invalid_release_metadata_time', 'a valid index cannot revive expired release metadata');
+$assert(($verifyBinding($indexForMetadata(str_replace("\n", "\r\n", $metadata), $metadataSignature),
+    str_replace("\n", "\r\n", $metadata), $metadataSignature)['reason'] ?? null)
+    === 'invalid_release_metadata', 'CRLF release metadata is rejected');
+$assert(($verifyBinding($boundIndex, $metadata, $metadataSignature, null, '0.0.9')['reason'] ?? null)
+    === 'no_compatible_release', 'incompatible installed versions cannot bind a candidate');
+$assert(($verifyBinding($boundIndex, $metadata, $metadataSignature, null, '0.1.0', 8, $digestA)['reason'] ?? null)
+    === 'index_replay_or_equivocation', 'candidate binding retains protected index rollback checks');
+$rotatedPublic = $rotatedPrivate === false ? null : (openssl_pkey_get_details($rotatedPrivate)['key'] ?? null);
+$assert(is_string($rotatedPublic), 'fixture release-key rotation key is available');
+if (is_string($rotatedPublic)) {
+    $rotatedMetadata = $metadataFor(['key_id' => 'rotated-release']);
+    if (!openssl_sign($rotatedMetadata, $rotatedSignature, $rotatedPrivate, OPENSSL_ALGO_SHA256)) {
+        throw new RuntimeException('fixture rotation signature failed');
+    }
+    $rotatedIndex = $indexForMetadata($rotatedMetadata, $rotatedSignature, 'rotated-release');
+    $assert(($verifyBinding($rotatedIndex, $rotatedMetadata, $rotatedSignature,
+        $trusted + ['rotated-release' => $rotatedPublic])['ok'] ?? false) === true,
+        'index signer and rotated release signer may be distinct pinned keys');
+    $assert(($verifyBinding($rotatedIndex, $rotatedMetadata, $rotatedSignature)['reason'] ?? null)
+        === 'invalid_index', 'an unpinned rotated release key is never accepted');
+}
 
 echo "Signed release index: {$checks} checks passed\n";
