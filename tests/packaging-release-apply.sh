@@ -72,6 +72,42 @@ chmod 0600 "$metadata"
 openssl dgst -sha256 -sign "$private_key" -out "$signature" "$metadata"
 chmod 0600 "$signature"
 
+fixture_target_is_confined() {
+    local root="$1" target="$2" resolved_root resolved_target
+    [[ "$target" == /* && "$target" != *//* && "$target" != */../* \
+        && "$target" != */.. && "$target" != */./* && "$target" != */. ]] || return 1
+    resolved_root="$(realpath -m -- "$root")" || return 1
+    resolved_target="$(realpath -m -- "$root$target")" || return 1
+    [[ "$resolved_target" == "$resolved_root/"* ]]
+}
+
+fixture_source_is_confined() {
+    local source="$1" resolved_release resolved_source
+    [[ -n "$source" && "$source" != /* ]] || return 1
+    resolved_release="$(realpath -e -- "$release_root")" || return 1
+    resolved_source="$(realpath -e -- "$release_root/$source")" || return 1
+    [[ "$resolved_source" == "$resolved_release/"* ]]
+}
+
+fixture_install_map_is_confined() {
+    local root="$1" key source target mode count=0
+    while IFS='|' read -r key source target mode; do
+        [[ "$key" =~ ^[a-z_]+$ && "$mode" =~ ^(600|644|755)$ \
+            && "$source" != /* ]] || return 1
+        fixture_target_is_confined "$root" "$target" || return 1
+        fixture_source_is_confined "$source" || return 1
+        ((count += 1))
+    done <"$repo_root/packaging/release-install-map.txt"
+    ((count > 0))
+}
+
+if fixture_target_is_confined "$target_root" '/../../orm-escape' \
+    || fixture_target_is_confined "$target_root" 'relative/path' \
+    || fixture_target_is_confined "$target_root" '/other/../orm-escape'; then
+    printf 'release apply fixture accepted an out-of-root map path.\n' >&2
+    exit 1
+fi
+
 prepare_installation() {
     local root="$1" target_manifest="$2" omit_manifest_key="${3:-}" key source target mode installed_file digest
     [[ -d "$test_root" && ! -L "$test_root" \
@@ -82,11 +118,20 @@ prepare_installation() {
         printf 'release apply fixture target is outside its verified disposable root.\n' >&2
         exit 1
     }
+    fixture_install_map_is_confined "$root" || {
+        printf 'release apply fixture map escapes its disposable root.\n' >&2
+        exit 1
+    }
     rm -rf -- "$root"
     mkdir -m 0700 "$root"
     mkdir -p "$(dirname -- "$target_manifest")"
     printf 'orm-install-manifest-v3\nversion|%s\n' "$installed_version" >"$target_manifest"
     while IFS='|' read -r key source target mode; do
+        fixture_target_is_confined "$root" "$target" \
+            && fixture_source_is_confined "$source" || {
+            printf 'release apply fixture map changed outside its disposable roots.\n' >&2
+            exit 1
+        }
         installed_file="$root$target"
         mkdir -p "$(dirname -- "$installed_file")"
         case "$key" in
@@ -210,6 +255,11 @@ setup_hook_registration_mock() {
 set -Eeuo pipefail
 exec "$BASH" "${ORM_TEST_TARGET_ROOT:?}/.orm-test/is_registered_appconfig" "$@"
 SH
+    cat >"$mock_dir/deny-systemctl" <<'SH'
+#!/usr/bin/env bash
+printf 'unexpected systemctl call in post-update installer fixture.\n' >&2
+exit 90
+SH
     cat >"$hook_cli" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -233,7 +283,29 @@ case "${1:-}" in
     *) exit 2 ;;
 esac
 SH
-    chmod 0755 "$hook_cli" "$root/usr/local/cpanel/bin/is_registered_with_appconfig"
+    chmod 0755 "$hook_cli" "$root/usr/local/cpanel/bin/is_registered_with_appconfig" \
+        "$mock_dir/deny-systemctl"
+}
+
+require_expected_removal_hook_row() {
+    local key="$1" actual_row
+    case "$key" in
+        account_remove_hook)
+            hook_source='src/Orm/Cpanel/AccountRemoveHook.php'
+            hook_target='/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountRemoveHook.php'
+            hook_mode=644
+            ;;
+        account_remove_hook_bin)
+            hook_source='bin/orm-account-remove-hook.php'
+            hook_target='/usr/local/cpanel/3rdparty/bin/orm-account-remove-hook.php'
+            hook_mode=755
+            ;;
+        *) return 1 ;;
+    esac
+    actual_row="$(awk -F'|' -v key="$key" '$1 == key { print $0 }' \
+        "$repo_root/packaging/release-install-map.txt")" || return 1
+    [[ "$actual_row" == "$key|$hook_source|$hook_target|$hook_mode" ]] \
+        && fixture_target_is_confined "$target_root" "$hook_target"
 }
 
 write_post_update_installer_runner() {
@@ -258,12 +330,15 @@ for path_var in ORM_CPANEL_ROOT ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN \
 done
 ORM_LIFECYCLE_LOCK="$ORM_TEST_TARGET_ROOT/run/lock/orm-lifecycle.lock"
 ORM_UPDATE_STATE_ROOT="$ORM_TEST_TARGET_ROOT/var/cpanel/orm/updates"
-export ORM_LIFECYCLE_LOCK ORM_UPDATE_STATE_ROOT
+ORM_SYSTEMCTL="$ORM_TEST_TARGET_ROOT/.orm-test/deny-systemctl"
+export ORM_LIFECYCLE_LOCK ORM_UPDATE_STATE_ROOT ORM_SYSTEMCTL
 orm_require_root_and_platform() {
     [[ "$(id -u)" -eq 0 && "$ORM_TEST_TARGET_ROOT" == "$TEST_FIXTURE_ROOT/targets" \
         && -d "$ORM_TEST_TARGET_ROOT" && ! -L "$ORM_TEST_TARGET_ROOT" \
         && "$(stat -c '%u:%a' -- "$TEST_FIXTURE_ROOT")" == 0:700 \
-        && "$(stat -c '%u' -- "$ORM_TEST_TARGET_ROOT")" == 0 ]] || return 1
+        && "$(stat -c '%u' -- "$ORM_TEST_TARGET_ROOT")" == 0 \
+        && "$ORM_SYSTEMCTL" == "$ORM_TEST_TARGET_ROOT/.orm-test/deny-systemctl" \
+        && -x "$ORM_SYSTEMCTL" ]] || return 1
     local key source target mode
     while IFS='|' read -r key source target mode; do
         [[ "$target" == "$ORM_TEST_TARGET_ROOT/"* ]] || return 1
@@ -488,9 +563,9 @@ registry_before_update="$(cat -- "$hook_registry")"
     exit 1
 }
 for hook_key in account_remove_hook account_remove_hook_bin; do
-    hook_target="$(awk -F'|' -v key="$hook_key" '$1 == key { print $3 }' "$repo_root/packaging/release-install-map.txt")"
-    [[ -n "$hook_target" && -f "$target_root$hook_target" ]] || {
-        printf 'pre-hook fixture target is missing: %s.\n' "$hook_key" >&2
+    require_expected_removal_hook_row "$hook_key" \
+        && [[ -f "$target_root$hook_target" && ! -L "$target_root$hook_target" ]] || {
+        printf 'pre-hook fixture target is missing or unsafe: %s.\n' "$hook_key" >&2
         exit 1
     }
     rm -- "$target_root$hook_target"
@@ -501,10 +576,8 @@ chmod 0600 "$manifest"
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" \
     "$installed_version" "$manifest" "$target_root" >"$test_root/pre-hook-update.out"
 for hook_key in account_remove_hook account_remove_hook_bin; do
-    hook_source="$(awk -F'|' -v key="$hook_key" '$1 == key { print $2 }' "$repo_root/packaging/release-install-map.txt")"
-    hook_target="$(awk -F'|' -v key="$hook_key" '$1 == key { print $3 }' "$repo_root/packaging/release-install-map.txt")"
-    hook_mode="$(awk -F'|' -v key="$hook_key" '$1 == key { print $4 }' "$repo_root/packaging/release-install-map.txt")"
-    cmp -s -- "$release_root/$hook_source" "$target_root$hook_target" \
+    require_expected_removal_hook_row "$hook_key" \
+        && cmp -s -- "$release_root/$hook_source" "$target_root$hook_target" \
         && [[ "$(stat -c '%a' -- "$target_root$hook_target")" == "$hook_mode" ]] \
         && grep -Fqx "$hook_key|$hook_mode|$(sha256sum -- "$target_root$hook_target" | awk '{print $1}')|$hook_target" "$manifest" || {
         printf 'signed update did not install and manifest %s.\n' "$hook_key" >&2
