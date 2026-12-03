@@ -335,6 +335,78 @@ is($last->{entries}[1]->{username}, 'acct34', 'retain sorted account names on th
 is($last->{entries}[1]->{state}, 'stopped', 'retain a verifiable stopped service state');
 ok(!$inventory->page(36)->{success}, 'reject out-of-range page offsets');
 ok(!$inventory->page(-1)->{success}, 'reject negative page offsets');
+my $status_calls_before_plan = scalar @Local::FleetManager::STATUS_CALLS;
+my $usage_calls_before_plan = scalar @Local::FleetManager::USAGE_CALLS;
+my $backup_calls_before_plan = scalar @Local::FleetManager::BACKUP_CALLS;
+my $plan_first = $inventory->backup_plan_page(0);
+ok($plan_first->{success}, 'prepare a read-only bounded backup candidate page');
+my $plan_total = $has_symlink ? 36 : 35;
+is($plan_first->{total}, $plan_total, 'count valid candidate names before identity checks');
+is($plan_first->{malformed}, 1, 'disclose malformed metadata names without returning them');
+is($plan_first->{scanned}, 16, 'scan no more than sixteen candidates per plan page');
+is($plan_first->{unverified}, 0, 'report no unverified candidates on the first page');
+ok($plan_first->{has_more}, 'flag remaining candidate pages');
+is($plan_first->{next_offset}, 16, 'give the next bounded candidate offset');
+is_deeply($plan_first->{entries}[0], {
+    backend => 'redis', package_backup_retention => 2, gid => 1000, uid => 10001, username => 'acct01',
+}, 'return verified account identity, backend, and retention metadata');
+my $plan_last = $inventory->backup_plan_page(32);
+is($plan_last->{scanned}, $has_symlink ? 4 : 3,
+    'scan only the remaining candidates on the last page');
+is($plan_last->{unverified}, $has_symlink ? 1 : 0,
+    'exclude symlinked metadata and disclose incomplete coverage');
+is_deeply([map { $_->{username} } @{$plan_last->{entries}}],
+    ['acct33', 'acct34', 'acct35'], 'return only verified identities on the last page');
+ok(!$plan_last->{has_more} && $plan_last->{next_offset} == $plan_total,
+    'finish at the candidate total without treating unverified entries as backups');
+is(scalar @Local::FleetManager::STATUS_CALLS, $status_calls_before_plan,
+    'planning performs no service-state probes');
+is(scalar @Local::FleetManager::USAGE_CALLS, $usage_calls_before_plan,
+    'planning performs no usage probes');
+is(scalar @Local::FleetManager::BACKUP_CALLS, $backup_calls_before_plan,
+    'planning never creates a backup');
+ok(!$inventory->backup_plan_page(-1)->{success}
+    && !$inventory->backup_plan_page($plan_total + 1)->{success},
+    'reject invalid and out-of-range plan offsets');
+my $invalid_plan_policy = Orm::Broker::FleetInventory->new(
+    instance_root => $instance_root, expected_owner_uid => $<,
+    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(),
+    provider_policy => bless({}, 'Local::InvalidFleetPackagePolicy'),
+    lookup_name => sub { $_[0] =~ /\Aacct([0-9]{2})\z/ ? { uid => 10000 + $1 } : undef },
+);
+is($invalid_plan_policy->backup_plan_page(0)->{unverified}, 16,
+    'exclude every account when effective retention policy cannot be verified');
+my $reused_plan_identity = Orm::Broker::FleetInventory->new(
+    instance_root => $instance_root, expected_owner_uid => $<,
+    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(),
+    provider_policy => Local::FleetPackagePolicy->new(),
+    read_names => sub { 'acct01' }, lookup_name => sub { { uid => 10002 } },
+);
+my $reused_plan_page = $reused_plan_identity->backup_plan_page(0);
+is($reused_plan_page->{unverified}, 1,
+    'exclude a candidate whose current cPanel UID resolves to a different account');
+is(scalar @{$reused_plan_page->{entries}}, 0,
+    'never return reused account identity as a backup candidate');
+my $oversized_plan = Orm::Broker::FleetInventory->new(
+    instance_root => $instance_root, expected_owner_uid => $<,
+    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(),
+    provider_policy => Local::FleetPackagePolicy->new(),
+    read_names => sub { map { sprintf('extra%05d', $_) } 1 .. 10001 },
+);
+is($oversized_plan->backup_plan_page(0)->{error}, 'operation_failed',
+    'fail closed before identity checks when metadata exceeds the ten-thousand-name cap');
+my $plan_request = '{"offset":0,"operation":"fleet.backup.plan","version":1}' . "\n";
+is(parse_request($plan_request)->{operation}, 'fleet.backup.plan',
+    'parse the fixed read-only fleet backup plan request');
+ok(!parse_request('{"offset":10001,"operation":"fleet.backup.plan","version":1}' . "\n")
+    && !parse_request('{"offset":0,"operation":"fleet.backup.plan","scope":"all","version":1}' . "\n"),
+    'reject out-of-range and extended plan frames');
+like(Orm::Broker::Handler->handle_frame($plan_request, 0, undef, undef, $inventory),
+    qr/"scanned":16/, 'allow root to read a bounded backup candidate page');
+like(Orm::Broker::Handler->handle_frame($plan_request, 10001, undef, undef, $inventory),
+    qr/"error":"not_authorized"/, 'deny account peers from reading fleet backup candidates');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.plan' }, 1),
+    'fleet.backup.plan', 'rate-limit planning separately from backup mutations');
 @Local::FleetManager::STATUS_CALLS = ();
 my $search = $inventory->search_page(0, 'ACCT3', 'running');
 ok($search->{success}, 'search the full verified inventory case-insensitively');

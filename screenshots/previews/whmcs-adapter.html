@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORM WHMCS adapter — synthetic preview</title>
+<style>
+  :root { font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif; color: #17243b; background: #f3f5f9; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  header { height: 66px; padding: 0 32px; display: flex; align-items: center; gap: 14px; color: white; background: #152840; }
+  header img { width: 36px; height: 36px; border-radius: 9px; }
+  header strong { font-size: 19px; letter-spacing: -.025em; }
+  header span { margin-left: auto; font-size: 13px; color: #b6c4d7; }
+  .layout { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 66px); }
+  nav { padding: 32px 16px; background: #fff; border-right: 1px solid #dfe5ec; }
+  nav small { display: block; padding: 0 14px 12px; color: #7d8ba0; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  nav div { padding: 12px 14px; border-radius: 8px; color: #516178; font-size: 14px; }
+  nav .selected { color: #c82727; background: #fff0ef; font-weight: 700; }
+  main { padding: 34px 46px; max-width: 1220px; }
+  .eyebrow { color: #b92627; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+  h1 { font-size: 30px; letter-spacing: -.045em; margin: 8px 0 8px; }
+  .sub { margin: 0 0 24px; color: #64748b; font-size: 15px; }
+  .sample { display: inline-block; padding: 7px 10px; border: 1px solid #e8c879; border-radius: 6px; background: #fff7dd; color: #80621c; font-size: 12px; font-weight: 700; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 20px 0 22px; }
+  .card, .panel { background: white; border: 1px solid #dfe5ec; border-radius: 12px; box-shadow: 0 5px 16px #27364d08; }
+  .card { padding: 20px 22px; }
+  .label { font-size: 12px; color: #6a7b90; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+  .value { display: block; margin-top: 9px; font-size: 28px; font-weight: 750; letter-spacing: -.035em; }
+  .value.good { color: #19745d; }
+  .value.neutral { color: #52657d; }
+  .panel { padding: 24px; }
+  .panel h2 { font-size: 18px; margin: 0 0 6px; }
+  .panel p { color: #687a8e; font-size: 13px; margin: 0 0 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { padding: 11px 12px; background: #f8fafc; color: #586981; text-align: left; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+  td { padding: 15px 12px; border-bottom: 1px solid #edf1f5; }
+  tr:last-child td { border-bottom: 0; }
+  .pill { display: inline-block; border-radius: 999px; padding: 5px 9px; color: #167153; background: #e8f7f0; font-size: 12px; font-weight: 700; }
+  .note { margin-top: 18px; padding: 14px 16px; border-left: 3px solid #d4332e; background: #fff; color: #596c82; font-size: 13px; }
+</style>
+<header><img src="../orm-logo.png" alt="ORM"><strong>Open Redis Manager Events</strong><span>Administrator addon preview</span></header>
+<div class="layout">
+  <nav><small>WHMCS admin</small><div>Overview</div><div>Clients</div><div>Services</div><div>System logs</div><div class="selected">ORM event activity</div></nav>
+  <main>
+    <div class="eyebrow">Addons / Operations</div>
+    <h1>Provider event activity</h1>
+    <p class="sub">Fixed, signed ORM events selected for operator review.</p>
+    <span class="sample">SYNTHETIC PREVIEW · SAMPLE DATA · NOT A WHMCS CAPTURE</span>
+    <div class="cards">
+      <div class="card"><span class="label">Receiver</span><strong class="value good">Enabled</strong></div>
+      <div class="card"><span class="label">Accepted receipts · 24h</span><strong class="value">14</strong></div>
+      <div class="card"><span class="label">Customer actions</span><strong class="value neutral">None</strong></div>
+    </div>
+    <section class="panel">
+      <h2>Recent recorded events</h2>
+      <p>Only event type, receipt time, and action are retained. Up to 50 entries appear here.</p>
+      <table><thead><tr><th>UTC receipt</th><th>Event</th><th>Action</th></tr></thead><tbody>
+        <tr><td>2026-12-03 14:31:06 UTC</td><td>instance.started</td><td><span class="pill">record</span></td></tr>
+        <tr><td>2026-12-03 14:29:11 UTC</td><td>quota.reached</td><td><span class="pill">record</span></td></tr>
+        <tr><td>2026-12-03 14:07:45 UTC</td><td>policy.denied</td><td><span class="pill">record</span></td></tr>
+      </tbody></table>
+    </section>
+    <p class="note">Provider event v1 contains no customer or service identifier. This addon cannot change billing or service state.</p>
+  </main>
+</div>
+</html>

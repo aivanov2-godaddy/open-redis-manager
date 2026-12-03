@@ -17,6 +17,18 @@ repos:
         entry: python bin/lint-php.py
         language: system
         types: [php]
+      - id: php-whmcs-adapter
+        name: WHMCS provider event adapter checks
+        entry: php tests/whmcs-adapter.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-whmcs-adapter-module
+        name: WHMCS addon configuration and redaction checks
+        entry: php tests/whmcs-adapter-module.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: packaging-fixture-identity
         name: Release-apply synthetic account fixture identity
         entry: python tests/packaging-fixture-identity.py --self-test
