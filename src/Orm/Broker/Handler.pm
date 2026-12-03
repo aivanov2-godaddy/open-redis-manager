@@ -165,6 +165,22 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, 'global', 'maintenance.scan') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
+                    : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
+                    : 'maintenance_cancel';
+                my $result = eval { $fleet_inventory->$method($request->{job_id}) };
+                $response = ref($result) eq 'HASH' ? $result
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.auto_provision') {
             if ($peer_uid != 0) {
                 eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'auto_provision') }

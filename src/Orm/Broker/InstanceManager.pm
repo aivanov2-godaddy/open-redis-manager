@@ -38,6 +38,7 @@ my $FLEET_METRICS_FRESH_SECONDS = 15 * 60;
 my $MAX_SECURITY_METRICS_AGE_SECONDS = 26 * 60 * 60;
 my $MAX_SECURITY_METRICS_BYTES = 2048;
 my $MAX_FLEET_SUMMARY_ACCOUNTS = 10_000;
+my $MAX_MAINTENANCE_PAGE_ACCOUNTS = 16;
 my $MAX_FLEET_STATE_OUTPUT_BYTES = 262144;
 my $MAX_METRICS_HISTORY_SAMPLES = 2160;
 my $MAX_METRICS_HISTORY_BYTES = 1048576;
@@ -461,6 +462,83 @@ sub fleet_usage {
     $usage->{state} = $sample->{sampled_at} >= $now - $FLEET_METRICS_FRESH_SECONDS
         ? 'fresh' : 'stale';
     return $usage;
+}
+
+# A fleet page reads trusted manifests, one batched service state, and protected
+# snapshots. It does not open a Redis socket or change a service, even when a
+# stored sample has expired.
+sub maintenance_rows {
+    my ($self, $accounts) = @_;
+    return undef if ref($accounts) ne 'ARRAY' || @{$accounts} > $MAX_MAINTENANCE_PAGE_ACCOUNTS;
+    my (%seen, @prepared, @names);
+    for my $account (@{$accounts}) {
+        return undef if !_valid_account($account) || $seen{$account->{name}}++;
+        my $manifest = $self->_read_maintenance_manifest($account);
+        push @prepared, { account => $account, manifest => $manifest };
+        push @names, $account->{name} if ref($manifest) eq 'HASH';
+    }
+    my $raw_states = @names ? $self->_fleet_systemctl_states(\@names) : {};
+    my $now = time;
+    my @rows;
+    for my $item (@prepared) {
+        my $name = $item->{account}->{name};
+        my $manifest = $item->{manifest};
+        if (ref($manifest) ne 'HASH') {
+            push @rows, { username => $name, backend => 'unknown', state => 'unavailable',
+                metrics_coverage => 'unknown', finding => 'manifest_unavailable' };
+            next;
+        }
+        my $raw = ref($raw_states) eq 'HASH' ? $raw_states->{$name} : undef;
+        my $state = defined($raw) ? _normalize_fleet_state($raw) : 'unavailable';
+        my $coverage = 'unknown';
+        if ($state eq 'running') {
+            my $sample = $self->_read_metrics_snapshot($item->{account}, 1);
+            if (ref($sample) eq 'HASH' && $sample->{sampled_at} <= $now) {
+                $coverage = $sample->{sampled_at} >= $now - $FLEET_METRICS_FRESH_SECONDS
+                    ? 'fresh' : 'stale';
+            }
+        }
+        my $finding = $state eq 'unavailable' ? 'service_unavailable'
+            : $state eq 'failed' ? 'service_failed'
+            : $state eq 'stopped' ? 'service_stopped'
+            : $state eq 'starting' || $state eq 'stopping' ? 'service_transitioning'
+            : $coverage eq 'stale' ? 'metrics_stale'
+            : $coverage eq 'unknown' ? 'metrics_unavailable' : 'service_running';
+        push @rows, { username => $name, backend => $manifest->{backend}, state => $state,
+            metrics_coverage => $coverage, finding => $finding };
+    }
+    return \@rows;
+}
+
+# Validate the root-owned manifest without opening redis.conf, which may contain
+# AUTH material. Return only the backend needed by the fixed maintenance row.
+sub _read_maintenance_manifest {
+    my ($self, $account) = @_;
+    return undef if !$self->_trusted_directory($self->{etc_root});
+    my $directory = $self->_account_config_dir($account->{name});
+    my @dir_stat = lstat($directory);
+    return undef if !@dir_stat || !S_ISDIR($dir_stat[2])
+        || $dir_stat[4] != $self->{expected_owner_uid}
+        || $dir_stat[5] != $account->{gid} || ($dir_stat[2] & 0027) != 0;
+    my $path = $self->_manifest_path($account->{name});
+    return undef if !sysopen(my $handle, $path, O_RDONLY | O_NOFOLLOW);
+    my @stat = stat($handle);
+    if (!@stat || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
+        || $stat[5] != $account->{gid} || $stat[3] != 1
+        || ($stat[2] & 0037) != 0 || $stat[7] > 4096) {
+        close($handle);
+        return undef;
+    }
+    my $json = '';
+    my $read = read($handle, $json, 4097);
+    my $closed = close($handle);
+    return undef if !defined($read) || !$closed || length($json) > 4096;
+    my $manifest = eval { JSON::PP->new->decode($json) };
+    return undef if !validate_instance_manifest(
+        $manifest, $account->{name}, $account->{uid}, $account->{gid},
+        $self->{etc_root}, $self->{data_root}
+    );
+    return { backend => $manifest->{backend} };
 }
 
 sub _unknown_fleet_usage {
@@ -3665,7 +3743,7 @@ sub _read_metrics_history_file {
 }
 
 sub _read_metrics_snapshot {
-    my ($self, $account) = @_;
+    my ($self, $account, $preserve_expired) = @_;
     my $directory = $self->_account_config_dir($account->{name});
     my @directory_stat = lstat($directory);
     return undef if !@directory_stat || !S_ISDIR($directory_stat[2])
@@ -3695,7 +3773,7 @@ sub _read_metrics_snapshot {
         || $snapshot->{sampled_at} !~ /\A[0-9]{1,10}\z/ || $snapshot->{sampled_at} > time + 300;
     if ($snapshot->{sampled_at} < time - $MAX_METRICS_AGE_SECONDS) {
         # This exact root-owned file is expired and no longer useful.
-        unlink($path);
+        unlink($path) if !$preserve_expired;
         return undef;
     }
     my %result = map { $_ => 0 + $snapshot->{$_} } @METRIC_FIELDS;
