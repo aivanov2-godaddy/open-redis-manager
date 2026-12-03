@@ -9,6 +9,23 @@ Thanks for helping improve Open Redis Manager (ORM).
 - Describe which feature is implemented versus still mocked; the current `index.php` screens are demonstration-only.
 - For control-plane work, state the supported cPanel/WHM and operating-system environment and include safe, redacted validation evidence.
 
+## Validation safety boundary
+
+ORM validation that can create, change, restart, remove, or restore services or
+accounts must run only against a disposable fixture whose ownership and scope
+are verified immediately before the action. A host being described as a test
+host is not enough when it also contains customer or production data.
+
+- Do not use customer accounts, production domains, shared databases, or shared
+  Redis/Valkey instances as fixtures.
+- Before any destructive step, record the exact disposable fixture identity and
+  confirm that the target is isolated from unrelated accounts and services.
+- If isolation cannot be proven, keep the gate unverified and use a mocked or
+  containerized fixture instead. Do not guess, broaden the target, or clean up
+  an account to make the test pass.
+- Validation evidence must be redacted and must not contain credentials,
+  private hostnames, account names, socket paths, or customer data.
+
 ## Pull requests
 
 Keep each change focused and update the relevant docs. Privileged service actions need explicit authorization checks, input validation, CSRF protection, secret redaction, and a recovery path. Do not add shell command interpolation to request handlers. Do not claim production readiness based on the visual prototype.
