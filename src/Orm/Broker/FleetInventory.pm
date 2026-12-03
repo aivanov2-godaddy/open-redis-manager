@@ -89,6 +89,22 @@ sub control {
     };
 }
 
+sub transport_status {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    return _failure('account_unavailable') if ref($account) ne 'HASH'
+        || ($account->{name} // '') ne $username;
+    my $manager = $self->{instance_manager};
+    return _failure('operation_failed') if !defined($manager)
+        || !eval { $manager->can('transport_status') };
+    my $result = eval { $manager->transport_status($account) };
+    return _failure('instance_unavailable') if ref($result) ne 'HASH';
+    return $result if !$result->{success};
+    return { %{$result}, username => $username };
+}
+
 sub auto_provision {
     my ($self, $username) = @_;
     return _fleet_failure('invalid_request', 'invalid', 'auto_provision', 0)

@@ -1294,4 +1294,57 @@ $assert($batchRestoreRequests[0] === "{\"operation\":\"fleet.backup.batch.restor
     && ($batchRestoreResult['results'][0]['safety_backup_id'] ?? null) === 'snapshot-1794760001-b2c3d4e5.rdb',
     'Validate that a batch restore is account-scoped and returns its safety snapshot.');
 
+$transportReply = [
+    'backend' => 'redis', 'config_auth' => 'disabled', 'config_socket' => 'private_unix',
+    'config_tcp' => 'disabled', 'live_auth' => 'disabled', 'live_socket' => 'responding',
+    'live_tcp' => 'disabled', 'sampled_at' => time(), 'service_state' => 'running',
+    'success' => true, 'username' => 'demo', 'version' => 1,
+];
+$transportRequests = [];
+$transportClient = new BrokerClient(static function (string $request) use (&$transportReply, &$transportRequests): string {
+    $transportRequests[] = $request;
+    return json_encode($transportReply, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert(($transportClient->requestFleetTransportStatus('demo')['live_tcp'] ?? null) === 'disabled'
+    && $transportRequests === ["{\"operation\":\"fleet.transport.status\",\"username\":\"demo\",\"version\":1}\n"],
+    'Accept a fixed, path-free direct-instance transport response for one account.');
+$transportReply['live_tcp'] = 'unexpected';
+$assert(($transportClient->requestFleetTransportStatus('demo')['live_tcp'] ?? null) === 'unexpected',
+    'Preserve an unexpected live TCP state instead of claiming isolation.');
+$transportReply['backend'] = 'valkey';
+$assert(($transportClient->requestFleetTransportStatus('demo')['backend'] ?? null) === 'valkey',
+    'Accept the same bounded live transport contract for Valkey.');
+$transportReply['service_state'] = 'stopped';
+$transportReply['live_tcp'] = 'unknown';
+$transportReply['live_socket'] = 'unknown';
+$transportReply['live_auth'] = 'unknown';
+$assert(($transportClient->requestFleetTransportStatus('demo')['backend'] ?? null) === 'valkey',
+    'Accept a stopped Valkey instance only with unknown live observations.');
+$transportReply['live_tcp'] = 'disabled';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject invented live TCP evidence for a stopped service.');
+$transportReply['live_tcp'] = 'unknown';
+$transportReply['sampled_at'] = time() - 61;
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject stale transport evidence instead of presenting it as current.');
+$transportReply['sampled_at'] = time();
+$transportReply['socket_path'] = '/private/account/redis.sock';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject any private socket path in a status response.');
+unset($transportReply['socket_path']);
+$transportReply['secret'] = str_repeat('s', 43);
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject credential material in a status response.');
+unset($transportReply['secret']);
+$transportReply['live_auth'] = 'maybe';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject an unknown AUTH classification.');
+$assert($transportClient->requestFleetTransportStatus('../root') === null,
+    'Reject path-like account selectors before exchange.');
+$oldTransportClient = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n"
+);
+$assert(($oldTransportClient->requestFleetTransportStatus('demo')['error'] ?? null) === 'invalid_request',
+    'Keep an older broker rejection explicit rather than using saved defaults.');
+
 fwrite(STDOUT, "cPanel broker client checks passed: {$checks}\n");

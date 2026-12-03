@@ -101,6 +101,8 @@ sub new {
         config_get => $args{config_get},
         config_set => $args{config_set},
         auth_probe => $args{auth_probe},
+        transport_auth_probe => $args{transport_auth_probe},
+        transport_socket_probe => $args{transport_socket_probe},
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
@@ -546,6 +548,106 @@ sub auth_status {
         success => JSON::PP::true,
         version => 1,
     };
+}
+
+# A root-only WHM inspection. Saved configuration and live observations are
+# deliberately separate: a valid redis.conf does not prove a running process
+# still uses those settings, and neither result proves host firewall policy.
+sub transport_status {
+    my ($self, $account) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $status = $self->status($account);
+    return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
+    return _failure('not_configured') if $status->{state} eq 'not_configured';
+    my $manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($manifest) ne 'HASH';
+    my ($auth_valid, $secret) = $self->_read_auth_secret($account, $manifest);
+    return _failure('configuration_unavailable') if !$auth_valid;
+    my $saved_auth = defined($secret) ? 'enabled' : 'disabled';
+    my $sampled_at = time;
+    my %live = (socket => 'unknown', tcp => 'unknown', auth => 'unknown');
+    if ($status->{state} eq 'running') {
+        my $socket_posture = $self->_transport_socket_posture($account, $manifest->{socket});
+        if ($socket_posture eq 'verified') {
+            my $port = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'port');
+            $live{tcp} = $1 eq '0' ? 'disabled' : 'unexpected'
+                if defined($port) && $port =~ /\Aport\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/
+                    && $1 <= 65535;
+            my $socket = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'unixsocket');
+            if (defined($socket) && $socket =~ /\Aunixsocket\r?\n([^\r\n]{1,255})\r?\n\z/) {
+                $live{socket} = $1 eq $manifest->{socket} ? 'configured' : 'unexpected';
+            }
+            $live{auth} = $self->_transport_unauthenticated_ping($manifest->{socket});
+            $live{socket} = 'responding' if $live{socket} eq 'configured' && $live{auth} ne 'unknown';
+        } elsif ($socket_posture eq 'unexpected') {
+            $live{socket} = 'unexpected';
+        }
+        my $after = $self->status($account);
+        if (ref($after) ne 'HASH' || !$after->{success} || $after->{state} ne 'running') {
+            $status = ref($after) eq 'HASH' && $after->{success} ? $after : { state => 'unknown' };
+            %live = (socket => 'unknown', tcp => 'unknown', auth => 'unknown');
+        }
+    }
+    return {
+        backend => $manifest->{backend},
+        config_auth => $saved_auth,
+        config_socket => 'private_unix',
+        config_tcp => 'disabled',
+        live_auth => $live{auth},
+        live_socket => $live{socket},
+        live_tcp => $live{tcp},
+        sampled_at => $sampled_at,
+        service_state => $status->{state},
+        success => JSON::PP::true, version => 1,
+    };
+}
+
+sub _transport_socket_posture {
+    my ($self, $account, $socket) = @_;
+    if (ref($self->{transport_socket_probe}) eq 'CODE') {
+        my $posture = eval { $self->{transport_socket_probe}->($account, $socket) };
+        return defined($posture) && !ref($posture) && $posture =~ /\A(?:verified|unexpected)\z/
+            ? $posture : 'unknown';
+    }
+    return 'unknown' if !_valid_account($account) || !defined($socket) || ref($socket)
+        || $socket ne File::Spec->catfile($self->_account_data_dir($account->{name}), 'redis.sock');
+    my @stat = lstat($socket);
+    return 'unknown' if !@stat;
+    return S_ISSOCK($stat[2]) && $stat[4] == $account->{uid} && $stat[5] == $account->{gid}
+        && ($stat[2] & 0777) == 0700 ? 'verified' : 'unexpected';
+}
+
+sub _transport_unauthenticated_ping {
+    my ($self, $socket) = @_;
+    if (ref($self->{transport_auth_probe}) eq 'CODE') {
+        my $mode = eval { $self->{transport_auth_probe}->($socket) };
+        return defined($mode) && !ref($mode) && $mode =~ /\A(?:enabled|disabled)\z/
+            ? $mode : 'unknown';
+    }
+    return 'unknown' if !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
+    my ($client, $reply, $mode) = (undef, '', 'unknown');
+    eval {
+        local $SIG{ALRM} = sub { die "transport probe timeout\n" };
+        local $SIG{PIPE} = 'IGNORE';
+        alarm(2);
+        $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+        die "transport socket unavailable\n" if !$client;
+        binmode($client);
+        $client->autoflush(1);
+        die "transport ping write failed\n" if !print {$client} _redis_resp_command('PING');
+        while (length($reply) < 128 && $reply !~ /\r\n\z/) {
+            my $read = sysread($client, my $byte, 1);
+            die "transport reply unavailable\n" if !defined($read) || $read != 1;
+            $reply .= $byte;
+        }
+        $mode = 'disabled' if $reply eq "+PONG\r\n";
+        $mode = 'enabled' if $reply =~ /\A-NOAUTH(?: [^\r\n]{0,96})?\r\n\z/;
+        alarm(0);
+    };
+    alarm(0);
+    close($client) if $client;
+    return $mode;
 }
 
 sub rotate_auth {

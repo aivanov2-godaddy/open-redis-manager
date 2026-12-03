@@ -874,6 +874,72 @@ final class BrokerClient
         return $decoded;
     }
 
+    /** @return array<string,mixed>|null A fixed, path-free direct-instance transport observation. */
+    public function requestFleetTransportStatus(string $username): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $request = json_encode(
+            ['operation' => 'fleet.transport.status', 'username' => $username, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 25)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 1024
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 5, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            return $keys === ['error', 'success', 'version']
+                && in_array($decoded['error'], [
+                    'invalid_request', 'not_authorized', 'operation_failed', 'rate_limited',
+                    'account_unavailable', 'instance_unavailable', 'not_configured',
+                    'configuration_unavailable',
+                ], true) ? $decoded : null;
+        }
+        if ($keys !== [
+            'backend', 'config_auth', 'config_socket', 'config_tcp', 'live_auth',
+            'live_socket', 'live_tcp', 'sampled_at', 'service_state', 'success',
+            'username', 'version',
+        ] || ($decoded['username'] ?? null) !== $username
+            || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
+            || ($decoded['config_socket'] ?? null) !== 'private_unix'
+            || ($decoded['config_tcp'] ?? null) !== 'disabled'
+            || !in_array($decoded['config_auth'] ?? null, ['enabled', 'disabled'], true)
+            || !in_array($decoded['service_state'] ?? null,
+                ['running', 'stopped', 'starting', 'stopping', 'failed', 'unknown'], true)
+            || !in_array($decoded['live_socket'] ?? null,
+                ['responding', 'configured', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_tcp'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_auth'] ?? null, ['enabled', 'disabled', 'unknown'], true)
+            || !is_int($decoded['sampled_at'] ?? null)
+            || $decoded['sampled_at'] < time() - 60 || $decoded['sampled_at'] > time() + 5) {
+            return null;
+        }
+        if ($decoded['service_state'] !== 'running'
+            && ($decoded['live_socket'] !== 'unknown' || $decoded['live_tcp'] !== 'unknown'
+                || $decoded['live_auth'] !== 'unknown')) {
+            return null;
+        }
+        if ($decoded['live_socket'] === 'responding' && $decoded['live_auth'] === 'unknown') {
+            return null;
+        }
+        return $decoded;
+    }
+
     /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
     public function requestFleetSummary(bool $withOldest = false, bool $withRateOldest = false): ?array
     {
