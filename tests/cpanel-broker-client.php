@@ -619,6 +619,67 @@ $assert($controlClient->controlFleetAccount('../root', 'restart') === null
     && $controlClient->controlFleetAccount('demo', 'CONFIG') === null,
     'Reject unsafe target names and actions before broker I/O.');
 $assert(count($controlRequests) === 1, 'Do not send malformed fleet action requests.');
+$settingsRevision = str_repeat('a', 64);
+$settingsConfig = ['memory_mib' => 48, 'maxmemory_policy' => 'allkeys-lru', 'maxclients' => 50, 'timeout' => 0];
+$settingsPreviewPayload = [
+    'backend' => 'redis', 'config' => $settingsConfig,
+    'limits' => ['enabled' => true, 'max_clients' => 100, 'max_memory_mib' => 64, 'mode' => 'enforce'],
+    'preset' => 'generic', 'revision' => $settingsRevision, 'state' => 'running',
+    'success' => true, 'username' => 'demo', 'version' => 1,
+];
+$settingsPreviewRequests = [];
+$settingsPreviewClient = new BrokerClient(static function (string $request) use (&$settingsPreviewRequests, $settingsPreviewPayload): string {
+    $settingsPreviewRequests[] = $request;
+    return json_encode($settingsPreviewPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert($settingsPreviewClient->previewFleetSettings('demo') === $settingsPreviewPayload
+    && $settingsPreviewRequests === ["{\"operation\":\"fleet.settings.preview\",\"username\":\"demo\",\"version\":1}\n"],
+    'Preview one verified account with exact current config and package limits.');
+$assert($settingsPreviewClient->previewFleetSettings('../root') === null && count($settingsPreviewRequests) === 1,
+    'Reject unsafe WHM settings targets before broker I/O.');
+$settingsApplyRequests = [];
+$settingsApplyPayload = ['action' => 'instance.configure', 'audit_logged' => true,
+    'config' => $settingsConfig, 'state' => 'running', 'success' => true, 'username' => 'demo', 'version' => 1];
+$settingsApplyClient = new BrokerClient(static function (string $request) use (&$settingsApplyRequests, $settingsApplyPayload): string {
+    $settingsApplyRequests[] = $request;
+    return json_encode($settingsApplyPayload, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert($settingsApplyClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig) === $settingsApplyPayload,
+    'Accept a verified WHM settings receipt for the selected account and exact submitted values.');
+$assert($settingsApplyRequests === ['{"confirmed":true,"maxclients":50,"maxmemory_policy":"allkeys-lru","memory_mib":48,"operation":"fleet.settings.apply","revision":"'
+    . $settingsRevision . '","timeout":0,"username":"demo","version":1}' . "\n"],
+    'Send only the confirmed fixed settings fields and preview revision.');
+$assert($settingsApplyClient->applyFleetSettings('demo', 'bad', $settingsConfig) === null
+    && $settingsApplyClient->applyFleetSettings('demo', $settingsRevision, [...$settingsConfig, 'databases' => 2]) === null
+    && count($settingsApplyRequests) === 1,
+    'Reject stale-shaped revisions and unsupported fields before broker I/O.');
+$changedSettingsReceipt = $settingsApplyPayload;
+$changedSettingsReceipt['config']['timeout'] = 30;
+$changedSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($changedSettingsReceipt, JSON_THROW_ON_ERROR) . "\n");
+$assert($changedSettingsClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig) === null,
+    'Reject an apply receipt that does not match the submitted settings.');
+$otherSettingsPreview = $settingsPreviewPayload;
+$otherSettingsPreview['username'] = 'other';
+$otherSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($otherSettingsPreview, JSON_THROW_ON_ERROR) . "\n");
+$assert($otherSettingsClient->previewFleetSettings('demo') === null,
+    'Reject a settings preview for a different account.');
+$badSettingsLimits = $settingsPreviewPayload;
+$badSettingsLimits['limits']['max_clients'] = '100';
+$badSettingsClient = new BrokerClient(static fn (string $request): string =>
+    json_encode($badSettingsLimits, JSON_THROW_ON_ERROR) . "\n");
+$assert($badSettingsClient->previewFleetSettings('demo') === null,
+    'Reject malformed effective package limits.');
+$staleSettingsClient = new BrokerClient(static fn (string $request): string =>
+    "{\"action\":\"instance.configure\",\"audit_logged\":true,\"error\":\"stale_request\",\"success\":false,\"username\":\"demo\",\"version\":1}\n");
+$assert(($staleSettingsClient->applyFleetSettings('demo', $settingsRevision, $settingsConfig)['error'] ?? null) === 'stale_request',
+    'Report a broker-rejected stale WHM form without claiming a successful change.');
+$olderSettingsBroker = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"invalid_request\",\"success\":false,\"version\":1}\n");
+$assert(($olderSettingsBroker->previewFleetSettings('demo')['error'] ?? null) === 'invalid_request'
+    && ($olderSettingsBroker->applyFleetSettings('demo', $settingsRevision, $settingsConfig)['error'] ?? null) === 'invalid_request',
+    'Treat an older broker rejection as a verified failure without exposing an edit receipt.');
 $mismatchedControl = new BrokerClient(static fn (string $request): string =>
     "{\"action\":\"stop\",\"state\":\"stopped\",\"success\":true,\"username\":\"other\",\"version\":1}\n"
 );

@@ -21,6 +21,8 @@ namespace Orm\Cpanel {
     final class BrokerClient {
         public static array $calls = [];
         public static array $historyCalls = [];
+        public static array $settingsPreviewCalls = [];
+        public static array $settingsApplyCalls = [];
         public static bool $historyAvailable = true;
         public static array $supportCalls = [];
         public static bool $supportPreviewEntry = false;
@@ -59,6 +61,26 @@ namespace Orm\Cpanel {
         }
         public function providerEventStatus(): ?array { return null; }
         public function providerEventQueueStatus(): ?array { return null; }
+        public function previewFleetSettings(string $username): ?array {
+            self::$settingsPreviewCalls[] = $username;
+            if ($username !== 'ormfixture1') { return null; }
+            return [
+                'backend' => 'valkey', 'config' => ['memory_mib' => 48, 'maxmemory_policy' => 'allkeys-lru', 'maxclients' => 50, 'timeout' => 0],
+                'limits' => ['enabled' => true, 'max_clients' => 100, 'max_memory_mib' => 64, 'mode' => 'enforce'],
+                'preset' => 'generic', 'revision' => str_repeat('a', 64), 'state' => 'running',
+                'success' => true, 'username' => $username, 'version' => 1,
+            ];
+        }
+        public function applyFleetSettings(string $username, string $revision, array $settings): ?array {
+            self::$settingsApplyCalls[] = [$username, $revision, $settings];
+            if ($revision !== str_repeat('a', 64)) {
+                return ['action' => 'instance.configure', 'audit_logged' => true,
+                    'error' => 'stale_request', 'success' => false, 'username' => $username, 'version' => 1];
+            }
+            return ['action' => 'instance.configure', 'audit_logged' => true,
+                'config' => $settings, 'state' => 'running', 'success' => true,
+                'username' => $username, 'version' => 1];
+        }
         public function requestFleetHistory(string $range): ?array {
             self::$historyCalls[] = $range;
             if (!self::$historyAvailable) { return null; }
@@ -149,6 +171,20 @@ namespace {
         exit(0);
     }
 
+    if (($argv[1] ?? null) === '--settings-preview') {
+        $page = $render([], 'root', ['orm_action' => 'fleet.settings.preview', 'username' => 'ormfixture1']);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<details class="orm-fleet-settings" open>.*?<\/details>/s', $page, $settingsCard) !== 1) {
+            throw new RuntimeException('Cannot extract WHM account settings preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM account settings preview</title>';
+        echo $styles[0];
+        echo '<style>body{margin:0;padding:44px;background:#eef2f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#172536}main{max-width:520px;margin:0 auto}.orm-fleet-settings{width:100%;margin-top:22px;padding:20px;background:#fff;box-shadow:0 10px 30px #17253612}.orm-preview-label{color:#667085;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}h1{font-size:28px;margin:10px 0 7px}.orm-preview-note{color:#526071;font-size:14px;line-height:1.5;margin:0}</style></head><body><main>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM preview</p><h1>Settings for ormfixture1</h1><p class="orm-preview-note">Verified ORM-managed direct Valkey instance. Preview values and package limits are synthetic.</p>';
+        echo $settingsCard[0], '</main></body></html>';
+        exit(0);
+    }
+
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
     $assert(str_contains($first, 'Checked 1–4') && str_contains($first, 'Unverifiable states remain visible'), 'first page explains search coverage');
     $assert(str_contains($first, '2 match or have an unverifiable state')
@@ -198,6 +234,41 @@ namespace {
         && str_contains($invalidState, 'choose a valid state.'), 'unknown state filter is rejected before the broker');
     $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'all'], 'reseller');
     $assert(count(\Orm\Cpanel\BrokerClient::$calls) === $before, 'non-root request does not query fleet');
+    $settingsGet = $render([], 'root');
+    $assert(substr_count($settingsGet, '<summary>Account settings</summary>') === 1
+        && str_contains($settingsGet, 'Inspect current settings')
+        && !str_contains($settingsGet, 'name="revision"'),
+        'GET shows settings only for a verified direct instance and no unverified edit form');
+    $settingsPreview = $render([], 'root', ['orm_action' => 'fleet.settings.preview', 'username' => 'ormfixture1']);
+    $assert(\Orm\Cpanel\BrokerClient::$settingsPreviewCalls === ['ormfixture1']
+        && str_contains($settingsPreview, 'name="revision" value="' . str_repeat('a', 64) . '"')
+        && str_contains($settingsPreview, 'Package ceiling: 64 MiB and 100 clients')
+        && str_contains($settingsPreview, 'Reducing memory can evict cached keys')
+        && str_contains($settingsPreview, 'name="confirm_settings" value="1" required'),
+        'root preview renders verified values, current caps, and explicit live-change confirmation');
+    $render([], 'root', ['orm_action' => 'fleet.settings.preview', 'username' => 'other']);
+    $assert(\Orm\Cpanel\BrokerClient::$settingsPreviewCalls === ['ormfixture1'],
+        'hidden account name cannot inspect outside the verified fleet page');
+    $settingsPost = ['orm_action' => 'fleet.settings.apply', 'username' => 'ormfixture1',
+        'revision' => str_repeat('a', 64), 'memory_mib' => '48', 'maxmemory_policy' => 'allkeys-lru',
+        'maxclients' => '50', 'timeout' => '0'];
+    $missingConfirmation = $render([], 'root', $settingsPost);
+    $assert(str_contains($missingConfirmation, 'confirm the change')
+        && \Orm\Cpanel\BrokerClient::$settingsApplyCalls === [],
+        'server rejects settings POST without the explicit confirmation checkbox');
+    $settingsPost['confirm_settings'] = '1';
+    $successSettings = $render([], 'root', $settingsPost);
+    $assert(str_contains($successSettings, 'Settings for ormfixture1 were verified and saved.')
+        && count(\Orm\Cpanel\BrokerClient::$settingsApplyCalls) === 1,
+        'root settings POST reports verified apply receipt');
+    $settingsPost['revision'] = str_repeat('b', 64);
+    $staleSettings = $render([], 'root', $settingsPost);
+    $assert(str_contains($staleSettings, 'Inspect again before saving.')
+        && count(\Orm\Cpanel\BrokerClient::$settingsApplyCalls) === 2,
+        'stale settings POST explains why another preview is required');
+    $render([], 'reseller', $settingsPost);
+    $assert(count(\Orm\Cpanel\BrokerClient::$settingsApplyCalls) === 2,
+        'non-root WHM POST cannot invoke settings apply');
     $assert(\Orm\Cpanel\BrokerClient::$historyCalls === [], 'GET navigation does not query fleet history');
     $history = $render([], 'root', ['orm_action' => 'fleet.history', 'history_range' => '24h']);
     $assert(\Orm\Cpanel\BrokerClient::$historyCalls === ['24h'], 'root history action requests the selected range');
