@@ -16,6 +16,7 @@ An open-source Redis and Valkey control panel for cPanel and WHM. ORM manages di
 - Root WHM can view [24-hour and 7-day fleet usage history](docs/guides/whm-fleet-history.md) for verified ORM-managed direct instances. Charts and an hourly table disclose missing samples and partial coverage instead of presenting incomplete data as a full-fleet total.
 - Root WHM can migrate one running ORM-managed Redis 6.2–7.2 account to Valkey 7.2+, after acknowledging that application writers are paused. ORM snapshots, validates and attempts rollback; [migration limits and recovery](docs/guides/redis-valkey-migration.md) explain the remaining live validation gate.
 - Root WHM can generate a one-minute-rate-limited, report-only security review from current fleet snapshots and normalized AUTH management events. Bounded eviction, operation-rate, and optional authentication-failure findings show separate anonymous aggregates for verified ORM-managed Redis and Valkey backends; cPanel EA Podman evidence stays separate. Older brokers or incomplete per-backend samples remain explicitly unknown. Redis client login attribution and password-strength checks remain unavailable.
+- An optional [WHMCS event addon](docs/guides/whmcs-adapter.md) can record selected, signed provider event types as account-neutral administrator activity. It is disabled by default, separately packaged, and has no customer or billing actions; installed WHMCS validation remains open.
 - Original screenshots of the prototype in [`screenshots/`](screenshots/).
 - An implementation roadmap and GitHub issue drafts in [`project/`](project/).
 
@@ -62,6 +63,7 @@ See the [preset guide](docs/guides/configuration-presets.md), [instance lifecycl
 - [Product overview](docs/overview.md)
 - [Feature catalog](docs/features/catalog.md)
 - [Integration matrix](docs/integrations.md)
+- [Optional WHMCS event addon](docs/guides/whmcs-adapter.md)
 - [Installation and compatibility plan](docs/installation.md)
 - [Live cPanel smoke test](docs/validation/cpanel-smoke.md)
 - [Instance lifecycle](docs/guides/instance-lifecycle.md)

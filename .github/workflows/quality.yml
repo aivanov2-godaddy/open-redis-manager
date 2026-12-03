@@ -64,6 +64,8 @@ jobs:
           php tests/session-request-guard.php
           php tests/whm-acl.php
           php tests/whm-audit-log.php
+          php tests/whmcs-adapter.php
+          php tests/whmcs-adapter-module.php
           php tests/whm-security-report.php
           php tests/whm-support-report.php
           php tests/whm-security-report-cutoff.php
@@ -198,6 +200,8 @@ jobs:
         run: php tests/cpanel-podman-lifecycle.php
       - name: Check WHM fleet summary and batch UI guards
         run: php tests/fleet-ui.php
+      - name: Check optional WHMCS event adapter
+        run: php tests/whmcs-adapter.php && php tests/whmcs-adapter-module.php
       - name: Render WHM fleet search navigation
         run: php tests/fleet-page-render.php
       - name: Check WHM report-only security findings and throttling

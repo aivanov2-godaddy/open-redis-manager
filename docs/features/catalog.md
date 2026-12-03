@@ -55,6 +55,7 @@ See [integration matrix](../integrations.md) for PHP extensions, frameworks, con
 | Feature | Expected behavior | Current implementation |
 |---|---|---|
 | Provider event delivery | Send minimal, signed events for backend selection, enforced policy denials, quotas and instance lifecycle changes. | Root WHM configures a fixed HTTPS receiver, enables or disables delivery, rotates a root-only HMAC key, and inspects bounded queue state. A separate networked worker delivers signed, allowlisted events from a bounded retry queue; the broker remains network-isolated. Delivery is disabled by default. Disposable-host validation remains required. See the [operator guide](../guides/provider-events.md). |
+| WHMCS adapter | Map reviewed signed lifecycle/policy events to WHMCS operator actions without coupling cache operations to billing. | A separately packaged, disabled-by-default addon verifies the v1 signature, timestamp, schema, and replay ID and can record account-neutral event-type activity for administrators. The v1 event has no customer/service identifier, so no billing or service mutation is possible. Disposable WHMCS installation and concurrency validation remain open. See the [adapter guide](../guides/whmcs-adapter.md). |
 
 ## Public roadmap themes captured from the reference
 
