@@ -203,6 +203,20 @@ final class HealthGuidance
             && $usage['memory_used_bytes'] >= 0 && is_int($usage['connected_clients'] ?? null)
             && $usage['connected_clients'] >= 0;
         $fresh = $metricState === 'fresh' && $age !== null && $age <= self::FLEET_FRESH_SECONDS;
+        if ($state === 'running' && $fresh && $metricsAvailable
+            && ($usage['generation'] ?? null) !== 'verified') {
+            $changed = ($usage['generation'] ?? null) === 'changed';
+            $checks = self::unknownChecks();
+            $checks['service'] = 'pass';
+            return self::result('unavailable', [[
+                'severity' => 'info',
+                'title' => 'Sample generation is not current',
+                'detail' => $changed
+                    ? 'The saved metrics no longer match the current service invocation or configuration file.'
+                    : 'This sample has no verified service invocation and configuration file generation.',
+                'recommendation' => 'Wait for a new verified metrics sample before using memory or client guidance.',
+            ]], self::score(1, 1), $checks) + ['sample_age_seconds' => $age];
+        }
         $guidance = self::build(
             ['success' => true, 'state' => $state,
                 'config' => ['memory_mib' => $memoryMib, 'maxclients' => $clientLimit]],

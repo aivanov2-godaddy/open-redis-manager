@@ -486,6 +486,8 @@ final class BrokerClient
                 'invalid_request', 'not_authorized', 'operation_failed', 'invalid_destination', 'operation_in_progress', 'instance_unavailable',
                 'account_unavailable',
                 'instance_exists', 'storage_unavailable', 'backend_policy_required', 'backend_unavailable',
+                'backend_auto_unsupported', 'backend_auto_unknown', 'backend_auto_missing',
+                'backend_auto_incomplete', 'backend_auto_ambiguous',
                 'provider_policy_denied', 'provider_policy_unavailable',
                 'service_failed', 'not_configured', 'not_running', 'metrics_unavailable', 'rate_limited',
                 'configuration_unavailable', 'configuration_failed', 'configuration_storage_unavailable',
@@ -769,6 +771,11 @@ final class BrokerClient
             $usageKeys = array_keys($usage);
             sort($usageKeys);
             if ($usageKeys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
+                && $usageKeys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {
+                return null;
+            }
+            if ((array_key_exists('generation', $usage)
+                    && !in_array($usage['generation'], ['verified', 'changed', 'unknown'], true))
                 || !is_string($usage['state'] ?? null)
                 || !in_array($usage['state'], ['fresh', 'stale', 'unknown'], true)) {
                 return null;
@@ -870,6 +877,72 @@ final class BrokerClient
                 return null;
             }
             $previous = $entry['username'];
+        }
+        return $decoded;
+    }
+
+    /** @return array<string,mixed>|null A fixed, path-free direct-instance transport observation. */
+    public function requestFleetTransportStatus(string $username): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $request = json_encode(
+            ['operation' => 'fleet.transport.status', 'username' => $username, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 25)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 1024
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 5, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            return $keys === ['error', 'success', 'version']
+                && in_array($decoded['error'], [
+                    'invalid_request', 'not_authorized', 'operation_failed', 'rate_limited',
+                    'account_unavailable', 'instance_unavailable', 'not_configured',
+                    'configuration_unavailable',
+                ], true) ? $decoded : null;
+        }
+        if ($keys !== [
+            'backend', 'config_auth', 'config_plaintext_port', 'config_socket', 'live_auth',
+            'live_plaintext_port', 'live_socket', 'sampled_at', 'service_state', 'success',
+            'username', 'version',
+        ] || ($decoded['username'] ?? null) !== $username
+            || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
+            || ($decoded['config_socket'] ?? null) !== 'private_unix'
+            || ($decoded['config_plaintext_port'] ?? null) !== 'disabled'
+            || !in_array($decoded['config_auth'] ?? null, ['enabled', 'disabled'], true)
+            || !in_array($decoded['service_state'] ?? null,
+                ['running', 'stopped', 'starting', 'stopping', 'failed', 'unknown'], true)
+            || !in_array($decoded['live_socket'] ?? null,
+                ['responding', 'configured', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_plaintext_port'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_auth'] ?? null, ['enabled', 'disabled', 'unknown'], true)
+            || !is_int($decoded['sampled_at'] ?? null)
+            || $decoded['sampled_at'] < time() - 60 || $decoded['sampled_at'] > time() + 5) {
+            return null;
+        }
+        if ($decoded['service_state'] !== 'running'
+            && ($decoded['live_socket'] !== 'unknown' || $decoded['live_plaintext_port'] !== 'unknown'
+                || $decoded['live_auth'] !== 'unknown')) {
+            return null;
+        }
+        if ($decoded['live_socket'] === 'responding' && $decoded['live_auth'] === 'unknown') {
+            return null;
         }
         return $decoded;
     }
@@ -1669,6 +1742,139 @@ final class BrokerClient
         ];
     }
 
+    /** @return array<string,mixed>|null Strict root-only, bounded fleet maintenance result. */
+    public function requestFleetMaintenance(string $action, ?string $jobId = null): ?array
+    {
+        if (!in_array($action, ['start', 'next', 'cancel'], true)
+            || ($action === 'start' && $jobId !== null)
+            || ($action !== 'start' && (!is_string($jobId)
+                || preg_match('/\A[a-f0-9]{32}\z/', $jobId) !== 1))) {
+            return null;
+        }
+        $request = json_encode($action === 'start'
+            ? ['operation' => 'fleet.maintenance.start', 'version' => 1]
+            : ['job_id' => $jobId, 'operation' => 'fleet.maintenance.' . $action, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 35)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 32768
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            return $keys === ['error', 'success', 'version']
+                && in_array($decoded['error'], [
+                    'invalid_request', 'operation_failed', 'inventory_unavailable',
+                    'inventory_changed', 'job_unavailable', 'job_expired',
+                    'audit_unavailable', 'rate_limited', 'not_authorized',
+                ], true) ? $decoded : null;
+        }
+        if ($action === 'cancel') {
+            return $keys === ['cancelled', 'success', 'version']
+                && ($decoded['cancelled'] ?? null) === true ? $decoded : null;
+        }
+        if ($keys !== ['audit_logged', 'counts', 'coverage', 'entries', 'job_id',
+                'remaining', 'scanned', 'success', 'total', 'version']
+            || ($decoded['audit_logged'] ?? null) !== true
+            || !is_string($decoded['job_id'] ?? null)
+            || preg_match('/\A[a-f0-9]{32}\z/', $decoded['job_id']) !== 1
+            || ($jobId !== null && $decoded['job_id'] !== $jobId)
+            || !in_array($decoded['coverage'] ?? null, ['partial', 'complete'], true)
+            || !is_int($decoded['scanned'] ?? null) || !is_int($decoded['total'] ?? null)
+            || !is_int($decoded['remaining'] ?? null) || $decoded['total'] < 0
+            || $decoded['total'] > 10000 || $decoded['scanned'] < 0
+            || $decoded['scanned'] > $decoded['total']
+            || $decoded['remaining'] !== $decoded['total'] - $decoded['scanned']
+            || ($decoded['remaining'] > 0 && $decoded['coverage'] !== 'partial')
+            || !is_array($decoded['entries'] ?? null) || !array_is_list($decoded['entries'])
+            || count($decoded['entries']) > 16
+            || count($decoded['entries']) > $decoded['scanned']
+            || !is_array($decoded['counts'] ?? null)) {
+            return null;
+        }
+        $countFields = [
+            'identity_unavailable', 'manifest_unavailable', 'service_unavailable',
+            'service_failed', 'service_stopped', 'service_transitioning',
+            'metrics_stale', 'metrics_unavailable', 'service_running', 'scan_unavailable',
+        ];
+        sort($countFields);
+        $actualCountFields = array_keys($decoded['counts']);
+        sort($actualCountFields);
+        if ($actualCountFields !== $countFields) {
+            return null;
+        }
+        $sum = 0;
+        foreach ($countFields as $field) {
+            $count = $decoded['counts'][$field];
+            if (!is_int($count) || $count < 0 || $count > 10000) {
+                return null;
+            }
+            $sum += $count;
+        }
+        if ($sum !== $decoded['scanned']) {
+            return null;
+        }
+        $incomplete = 0;
+        foreach (['identity_unavailable', 'manifest_unavailable', 'service_unavailable',
+            'metrics_stale', 'metrics_unavailable', 'scan_unavailable'] as $field) {
+            $incomplete += $decoded['counts'][$field];
+        }
+        if (($decoded['coverage'] === 'complete') !== ($decoded['remaining'] === 0 && $incomplete === 0)) {
+            return null;
+        }
+        $previous = '';
+        foreach ($decoded['entries'] as $entry) {
+            if (!is_array($entry)) {
+                return null;
+            }
+            $entryKeys = array_keys($entry);
+            sort($entryKeys);
+            if ($entryKeys !== ['backend', 'finding', 'metrics_coverage', 'state', 'username']
+                || !is_string($entry['username'])
+                || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['username']) !== 1
+                || strcmp($entry['username'], $previous) <= 0
+                || !in_array($entry['backend'], ['redis', 'valkey', 'unknown'], true)
+                || !in_array($entry['state'], ['running', 'stopped', 'starting', 'stopping', 'failed', 'unavailable'], true)
+                || !in_array($entry['metrics_coverage'], ['fresh', 'stale', 'unknown'], true)
+                || !in_array($entry['finding'], $countFields, true)
+                || $entry['finding'] === 'identity_unavailable') {
+                return null;
+            }
+            $expected = match ($entry['finding']) {
+                'manifest_unavailable', 'scan_unavailable' => ['unknown', 'unavailable', 'unknown'],
+                'service_unavailable' => [$entry['backend'], 'unavailable', 'unknown'],
+                'service_failed' => [$entry['backend'], 'failed', 'unknown'],
+                'service_stopped' => [$entry['backend'], 'stopped', 'unknown'],
+                'service_transitioning' => [$entry['backend'], $entry['state'], 'unknown'],
+                'metrics_stale' => [$entry['backend'], 'running', 'stale'],
+                'metrics_unavailable' => [$entry['backend'], 'running', 'unknown'],
+                'service_running' => [$entry['backend'], 'running', 'fresh'],
+                default => null,
+            };
+            if ($expected === null || [$entry['backend'], $entry['state'], $entry['metrics_coverage']] !== $expected
+                || ($entry['finding'] === 'service_transitioning'
+                    && !in_array($entry['state'], ['starting', 'stopping'], true))
+                || (!in_array($entry['finding'], ['manifest_unavailable', 'scan_unavailable'], true)
+                    && $entry['backend'] === 'unknown')) {
+                return null;
+            }
+            $previous = $entry['username'];
+        }
+        return $decoded;
+    }
+
     /** @return array<string,mixed>|null A validated broker response; the report builder removes the account identifier. */
     public function requestFleetSupportExport(string $username): ?array
     {
@@ -2153,6 +2359,11 @@ final class BrokerClient
         $keys = array_keys($usage);
         sort($keys);
         if ($keys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
+            && $keys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {
+            return false;
+        }
+        if ((array_key_exists('generation', $usage)
+                && !in_array($usage['generation'], ['verified', 'changed', 'unknown'], true))
             || !in_array($usage['state'], ['fresh', 'stale', 'unknown'], true)) {
             return false;
         }
@@ -2372,6 +2583,134 @@ final class BrokerClient
             'version' => 1,
             ...(array_key_exists('audit_logged', $decoded) ? ['audit_logged' => $decoded['audit_logged']] : []),
         ];
+    }
+
+    /** @return array<string,mixed>|null */
+    public function previewFleetSettings(string $username): ?array
+    {
+        return $this->requestFleetSettings($username, null, null);
+    }
+
+    /** @param array<string,mixed> $settings @return array<string,mixed>|null */
+    public function applyFleetSettings(string $username, string $revision, array $settings): ?array
+    {
+        return $this->requestFleetSettings($username, $revision, $settings);
+    }
+
+    /** @param array<string,mixed>|null $settings @return array<string,mixed>|null */
+    private function requestFleetSettings(string $username, ?string $revision, ?array $settings): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $apply = $revision !== null || $settings !== null;
+        if ($apply && ($revision === null || preg_match('/\A[a-f0-9]{64}\z/', $revision) !== 1
+            || !self::validFleetSettingsConfig($settings))) {
+            return null;
+        }
+        $request = $apply ? [
+            'confirmed' => true,
+            'maxclients' => $settings['maxclients'],
+            'maxmemory_policy' => $settings['maxmemory_policy'],
+            'memory_mib' => $settings['memory_mib'],
+            'operation' => 'fleet.settings.apply', 'revision' => $revision,
+            'timeout' => $settings['timeout'], 'username' => $username, 'version' => 1,
+        ] : ['operation' => 'fleet.settings.preview', 'username' => $username, 'version' => 1];
+        $frame = json_encode($request, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($frame) : ($this->exchange)($frame);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            $expected = $apply
+                ? ['action', 'audit_logged', 'error', 'success', 'username', 'version']
+                : ['error', 'success', 'version'];
+            if ($keys !== $expected && $keys !== ['error', 'success', 'version']) {
+                return null;
+            }
+            if ($keys === $expected && $apply
+                && (($decoded['action'] ?? null) !== 'instance.configure'
+                    || ($decoded['username'] ?? null) !== $username
+                    || !is_bool($decoded['audit_logged'] ?? null))) {
+                return null;
+            }
+            if (!in_array($decoded['error'] ?? null, [
+                'invalid_request', 'not_authorized', 'operation_failed', 'rate_limited',
+                'account_unavailable', 'not_configured', 'instance_unavailable',
+                'operation_in_progress', 'stale_request', 'provider_policy_unavailable',
+                'provider_policy_denied', 'configuration_unavailable',
+                'configuration_storage_unavailable', 'configuration_failed',
+                'configuration_uncertain',
+            ], true)) {
+                return null;
+            }
+            return $decoded;
+        }
+        if (($decoded['username'] ?? null) !== $username) {
+            return null;
+        }
+        if ($apply) {
+            return $keys === ['action', 'audit_logged', 'config', 'state', 'success', 'username', 'version']
+                && $decoded['action'] === 'instance.configure'
+                && is_bool($decoded['audit_logged'])
+                && in_array($decoded['state'], ['running', 'stopped', 'failed'], true)
+                && self::validFleetSettingsConfig($decoded['config'] ?? null)
+                && $decoded['config']['memory_mib'] === $settings['memory_mib']
+                && $decoded['config']['maxmemory_policy'] === $settings['maxmemory_policy']
+                && $decoded['config']['maxclients'] === $settings['maxclients']
+                && $decoded['config']['timeout'] === $settings['timeout'] ? $decoded : null;
+        }
+        $limits = $decoded['limits'] ?? null;
+        if ($keys !== ['backend', 'config', 'limits', 'preset', 'revision', 'state', 'success', 'username', 'version']
+            || !in_array($decoded['backend'], ['redis', 'valkey'], true)
+            || !in_array($decoded['preset'], ['wordpress', 'laravel', 'magento', 'session', 'generic'], true)
+            || !in_array($decoded['state'], ['running', 'stopped', 'failed'], true)
+            || !self::validFleetSettingsConfig($decoded['config'] ?? null)
+            || !is_string($decoded['revision'] ?? null)
+            || preg_match('/\A[a-f0-9]{64}\z/', $decoded['revision']) !== 1
+            || !is_array($limits)) {
+            return null;
+        }
+        $limitKeys = array_keys($limits);
+        sort($limitKeys);
+        if ($limitKeys !== ['enabled', 'max_clients', 'max_memory_mib', 'mode']
+            || !is_bool($limits['enabled'])
+            || !is_int($limits['max_clients']) || $limits['max_clients'] < 10 || $limits['max_clients'] > 100
+            || !is_int($limits['max_memory_mib']) || $limits['max_memory_mib'] < 8 || $limits['max_memory_mib'] > 64
+            || !in_array($limits['mode'], ['report-only', 'warn', 'enforce'], true)) {
+            return null;
+        }
+        return $decoded;
+    }
+
+    private static function validFleetSettingsConfig(mixed $settings): bool
+    {
+        if (!is_array($settings)) {
+            return false;
+        }
+        $keys = array_keys($settings);
+        sort($keys);
+        return $keys === ['maxclients', 'maxmemory_policy', 'memory_mib', 'timeout']
+            && is_int($settings['memory_mib']) && $settings['memory_mib'] >= 8 && $settings['memory_mib'] <= 64
+            && is_int($settings['maxclients']) && $settings['maxclients'] >= 10 && $settings['maxclients'] <= 100
+            && is_int($settings['timeout']) && $settings['timeout'] >= 0 && $settings['timeout'] <= 300
+            && in_array($settings['maxmemory_policy'], [
+                'allkeys-lru', 'allkeys-lfu', 'allkeys-random', 'volatile-lru',
+                'volatile-lfu', 'volatile-random', 'volatile-ttl', 'noeviction',
+            ], true);
     }
 
     /** @return array{success:bool,version:int,username?:string,action?:string,source_backend?:string,target_backend?:string,state?:string,audit_logged?:bool,safety_backup_id?:string,error?:string}|null */

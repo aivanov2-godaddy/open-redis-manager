@@ -232,6 +232,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm

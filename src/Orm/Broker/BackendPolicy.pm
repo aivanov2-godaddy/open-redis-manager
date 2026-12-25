@@ -12,7 +12,7 @@ sub new {
     }, $class;
 }
 
-sub selected_backend {
+sub selected_mode {
     my ($self) = @_;
     my $path = $self->{path};
     my $directory = $path;
@@ -40,10 +40,25 @@ sub selected_backend {
     my $policy = eval { JSON::PP->new->decode($content) };
     return undef if ref($policy) ne 'HASH';
     my @keys = sort keys %{$policy};
-    return undef if join(',', @keys) ne 'backend,version';
-    return undef if ($policy->{version} // 0) != 1;
-    return undef if !defined($policy->{backend}) || $policy->{backend} !~ /\A(?:redis|valkey)\z/;
-    return $policy->{backend};
+    return undef if !defined($policy->{version}) || ref($policy->{version})
+        || $policy->{version} !~ /\A[12]\z/;
+    if ($policy->{version} == 1 && join(',', @keys) eq 'backend,version'
+        && defined($policy->{backend}) && !ref($policy->{backend})
+        && $policy->{backend} =~ /\A(?:redis|valkey)\z/) {
+        return $policy->{backend};
+    }
+    if ($policy->{version} == 2 && join(',', @keys) eq 'mode,version'
+        && defined($policy->{mode}) && !ref($policy->{mode})
+        && $policy->{mode} =~ /\A(?:auto|redis|valkey)\z/) {
+        return $policy->{mode};
+    }
+    return undef;
+}
+
+sub selected_backend {
+    my ($self) = @_;
+    my $mode = $self->selected_mode();
+    return defined($mode) && $mode =~ /\A(?:redis|valkey)\z/ ? $mode : undef;
 }
 
 1;

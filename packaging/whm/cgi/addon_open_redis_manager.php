@@ -40,7 +40,7 @@ $selectableBackends = is_array($report)
     ? array_values(array_filter($report['backends'] ?? [], static fn (array $backend): bool => ($backend['status'] ?? null) === 'detected'))
     : [];
 $policyStore = new \Orm\Backend\BackendPolicyStore();
-$policy = $rootAuthorized ? $policyStore->selectedBackend() : null;
+$policy = $rootAuthorized ? $policyStore->selectedMode() : null;
 $providerPolicyStore = new \Orm\Backend\ProviderPolicyStore();
 $providerPolicy = $rootAuthorized ? $providerPolicyStore->load() : null;
 $securityReportPolicyStore = new \Orm\Security\WhmSecurityReportPolicyStore();
@@ -77,6 +77,66 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     $fleetSummaryMessage = $fleetSummary === null
         ? ['type' => 'error', 'text' => 'The fleet summary could not be verified. Refresh the page and try again.']
         : ['type' => 'success', 'text' => 'Fleet summary loaded from verified account records and recent scheduled metric snapshots.'];
+}
+$transportStatus = null;
+$transportMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.transport.status') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    $transportAccount = $_POST['username'] ?? null;
+    if (!is_string($transportAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $transportAccount) !== 1) {
+        $transportMessage = 'Enter a valid cPanel account name to inspect.';
+    } else {
+        $result = $fleetClient->requestFleetTransportStatus($transportAccount);
+        if ($result === null || !$result['success']) {
+            $transportMessage = 'The direct-instance transport state could not be verified. The account may be unconfigured, unavailable, or served by an older broker.';
+        } else {
+            $transportStatus = $result;
+        }
+    }
+}
+$fleetMaintenance = null;
+$fleetMaintenanceMessage = null;
+$fleetMaintenanceAction = $_POST['orm_action'] ?? null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && is_string($fleetMaintenanceAction)
+    && in_array($fleetMaintenanceAction, [
+        'fleet.maintenance.start', 'fleet.maintenance.next', 'fleet.maintenance.cancel',
+    ], true)) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $jobId = $_POST['maintenance_job_id'] ?? null;
+    $verb = substr($fleetMaintenanceAction, strlen('fleet.maintenance.'));
+    $result = $fleetClient->requestFleetMaintenance(
+        $verb, $verb === 'start' ? null : (is_string($jobId) ? $jobId : null)
+    );
+    if ($result === null) {
+        $fleetMaintenanceMessage = ['type' => 'error', 'text' =>
+            'Fleet maintenance coverage is unavailable: the response could not be verified. The broker may be unavailable or older than this page.'];
+    } elseif (!$result['success']) {
+        $errors = [
+            'inventory_unavailable' => 'The protected ORM inventory could not be read within its bounds.',
+            'inventory_changed' => 'The ORM inventory changed during the scan. Start a new scan.',
+            'job_unavailable' => 'This scan job is no longer available. Start a new scan.',
+            'job_expired' => 'This scan job expired. Start a new scan.',
+            'audit_unavailable' => 'The scan audit event could not be recorded.',
+            'rate_limited' => 'Wait before requesting another fleet maintenance page.',
+        ];
+        $fleetMaintenanceMessage = ['type' => 'error', 'text' => 'Fleet maintenance coverage is unavailable. '
+            . ($errors[$result['error']] ?? 'The fleet maintenance request was rejected.')];
+    } elseif ($verb === 'cancel') {
+        $fleetMaintenanceMessage = ['type' => 'success', 'text' => 'The in-memory fleet maintenance job was cancelled. No account or service was changed.'];
+    } else {
+        $fleetMaintenance = $result;
+        $fleetMaintenanceMessage = ['type' => 'success', 'text' =>
+            $result['coverage'] === 'complete'
+                ? 'The bounded scan finished with complete metadata coverage.'
+                : 'The scan has partial coverage. Review the counts and continue if accounts remain.'];
+    }
 }
 $fleetHistory = null;
 $fleetHistoryRange = '24h';
@@ -566,6 +626,86 @@ if ($controlRequest) {
         ];
     }
 }
+$fleetSettingsPreview = null;
+$fleetSettingsMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && in_array($_POST['orm_action'] ?? null, ['fleet.settings.preview', 'fleet.settings.apply'], true)) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    $username = $_POST['username'] ?? null;
+    $settingsAction = $_POST['orm_action'];
+    $accountOnPage = false;
+    if (is_string($username) && is_array($fleetPage)) {
+        foreach ($fleetPage['entries'] as $entry) {
+            if ($entry['username'] === $username
+                && in_array($entry['backend'], ['redis', 'valkey'], true)
+                && in_array($entry['state'], ['running', 'stopped', 'failed'], true)) {
+                $accountOnPage = true;
+                break;
+            }
+        }
+    }
+    if (!is_string($username) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+        $fleetSettingsMessage = ['type' => 'error', 'text' => 'Choose a valid account before editing settings.'];
+    } elseif (!$accountOnPage) {
+        $fleetSettingsMessage = ['type' => 'error', 'text' => 'The selected account is no longer on this verified fleet page. Refresh and inspect again.'];
+    } elseif ($settingsAction === 'fleet.settings.preview') {
+        $fleetSettingsPreview = $fleetClient->previewFleetSettings($username);
+        if ($fleetSettingsPreview === null || !$fleetSettingsPreview['success']) {
+            $fleetSettingsPreview = null;
+            $fleetSettingsMessage = ['type' => 'error', 'text' => 'This account has no verified editable ORM instance, or the broker is unavailable. Refresh and try again.'];
+        }
+    } else {
+        $revision = $_POST['revision'] ?? null;
+        $confirmed = $_POST['confirm_settings'] ?? null;
+        $memoryRaw = $_POST['memory_mib'] ?? null;
+        $policyRaw = $_POST['maxmemory_policy'] ?? null;
+        $clientsRaw = $_POST['maxclients'] ?? null;
+        $timeoutRaw = $_POST['timeout'] ?? null;
+        $validNumbers = is_string($memoryRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $memoryRaw) === 1
+            && is_string($clientsRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $clientsRaw) === 1
+            && is_string($timeoutRaw) && preg_match('/\A(?:0|[1-9][0-9]{0,2})\z/', $timeoutRaw) === 1;
+        if (!is_string($revision) || preg_match('/\A[a-f0-9]{64}\z/', $revision) !== 1
+            || $confirmed !== '1' || !$validNumbers || !is_string($policyRaw)
+            || !in_array($policyRaw, ['allkeys-lru', 'allkeys-lfu', 'allkeys-random',
+                'volatile-lru', 'volatile-lfu', 'volatile-random', 'volatile-ttl', 'noeviction'], true)) {
+            $fleetSettingsMessage = ['type' => 'error', 'text' => 'Review the settings and confirm the change before submitting.'];
+        } else {
+            $settings = [
+                'memory_mib' => (int) $memoryRaw, 'maxmemory_policy' => $policyRaw,
+                'maxclients' => (int) $clientsRaw, 'timeout' => (int) $timeoutRaw,
+            ];
+            $result = $fleetClient->applyFleetSettings($username, $revision, $settings);
+            if ($result === null) {
+                $fleetSettingsMessage = ['type' => 'error', 'text' => 'The settings response could not be verified. Check live and saved values before retrying.'];
+            } elseif ($result['success']) {
+                $fleetSettingsMessage = [
+                    'type' => 'success',
+                    'text' => 'Settings for ' . $result['username'] . ' were verified and saved.'
+                        . ($result['state'] === 'running' ? ' Live Redis/Valkey values were read back.'
+                            : ' The service is ' . $result['state'] . '; the new values apply on its next start.')
+                        . ($result['audit_logged'] ? '' : ' The audit record could not be confirmed.'),
+                ];
+            } else {
+                $errors = [
+                    'stale_request' => 'Account settings, service state, or package limits changed. Inspect again before saving.',
+                    'provider_policy_denied' => 'The requested memory or client limit exceeds the current package ceiling.',
+                    'account_unavailable' => 'The selected cPanel account could not be verified.',
+                    'operation_in_progress' => 'Another operation is in progress for this account.',
+                    'provider_policy_unavailable' => 'The current package policy or live values could not be verified. No change was applied.',
+                    'instance_unavailable' => 'The instance state or manifest could not be verified. No change was applied.',
+                    'configuration_unavailable' => 'The saved or live configuration could not be verified. No change was applied.',
+                    'configuration_uncertain' => 'The live rollback could not be verified. Inspect the instance before any retry.',
+                    'configuration_failed' => 'The live change failed; previous values were read back.',
+                    'configuration_storage_unavailable' => 'The saved configuration could not be written. Previous live values were read back when running.',
+                ];
+                $fleetSettingsMessage = ['type' => 'error',
+                    'text' => $errors[$result['error']] ?? 'The settings change was rejected. Inspect the account before retrying.'];
+            }
+        }
+    }
+}
 $fleetBackupRequest = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.backup';
 if ($fleetBackupRequest) {
@@ -1047,6 +1187,30 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-fleet-health summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
 .orm-fleet-health ul{margin:8px 0 0;padding-left:20px}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
+.orm-transport-status{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-transport-status h3{margin:0;color:#182230;font-size:21px}
+.orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-transport-status label{display:grid;gap:5px;font-weight:650}
+.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
+.orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
+.orm-transport-status th{background:#f8fafc}
+.orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
+.orm-fleet-settings{width:min(340px,100%);margin-top:10px;padding:12px;border:1px solid #d6dee8;border-radius:9px;background:#f8fafc;color:#1f2937;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-settings summary{font-weight:700;cursor:pointer}
+.orm-fleet-settings p{margin:10px 0;color:#526071}
+.orm-fleet-settings form{display:grid;gap:10px;margin-top:12px}
+.orm-fleet-settings form>label:not(.orm-fleet-settings-confirm){display:grid;gap:4px;font-weight:650}
+.orm-fleet-settings input[type=number],.orm-fleet-settings select{width:100%;min-height:36px;padding:6px 9px;border:1px solid #b9c5d3;border-radius:6px;background:#fff;color:#172536;font:inherit}
+.orm-fleet-settings-confirm{display:flex;align-items:flex-start;gap:8px;font-weight:600}
+.orm-fleet-settings-confirm input{margin-top:3px}
+.orm-fleet-settings button{min-height:36px;padding:7px 11px;border:1px solid #b42318;border-radius:6px;background:#b42318;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.orm-fleet-settings button:disabled{opacity:.5;cursor:not-allowed}
+.orm-fleet-settings :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-settings-warning{padding:9px 10px;border-left:3px solid #b42318;background:#fff4f2}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-history *{box-sizing:border-box}
@@ -1240,6 +1404,9 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($fleetControlMessage !== null): ?>
         <p role="<?= $fleetControlMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetControlMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
+      <?php if ($fleetSettingsMessage !== null): ?>
+        <p role="<?= $fleetSettingsMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetSettingsMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
       <?php if ($fleetBackupMessage !== null): ?>
         <p role="<?= $fleetBackupMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetBackupMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
       <?php endif; ?>
@@ -1274,6 +1441,21 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php endif; ?>
       <?php if ($fleetRecoveryMessage !== null): ?>
         <p role="<?= $fleetRecoveryMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetRecoveryMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+      <?php endif; ?>
+      <?php if ($fleetRecoveryResult !== null && in_array($fleetRecoveryResult['repair'] ?? null, ['start', 'config_rebuild', 'config_reset', 'ownership_fix'], true)): ?>
+        <form method="post" class="orm-fleet-actions">
+          <input type="hidden" name="orm_action" value="fleet.recovery.repair">
+          <input type="hidden" name="username" value="<?= htmlspecialchars($fleetRecoveryResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+          <input type="hidden" name="repair" value="<?= htmlspecialchars($fleetRecoveryResult['repair'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+          <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh recovery scan for <code><?= htmlspecialchars($fleetRecoveryResult['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.
+            <?php if ($fleetRecoveryResult['repair'] === 'config_reset'): ?> It replaces a malformed or missing config with an 8 MiB safe profile and a new AUTH password. The old password is lost; existing Redis data remains and the service stays stopped. Update applications with the one-time password before starting it.
+            <?php elseif ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?> It replaces noncanonical config directives while preserving validated settings and AUTH. The service stays stopped.
+            <?php elseif ($fleetRecoveryResult['repair'] === 'ownership_fix'): ?> It repairs supported data-tree ownership and private modes without starting the service. Symlinks, hard-linked files, and special files block the repair.
+            <?php else: ?> It starts the verified stopped or failed service.
+            <?php endif; ?>
+          </label>
+          <button type="submit">Apply verified one-account repair</button>
+        </form>
       <?php endif; ?>
       <?php if ($fleetRecoveryCredentialResult !== null): ?>
         <section aria-labelledby="orm-recovery-password-title">
@@ -1349,6 +1531,123 @@ WHM::header('Open Redis Manager', 0, 0);
             <?php endif; ?>
           </section>
         <?php endif; ?>
+        <section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
+          <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
+          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="fleet.transport.status">
+            <label for="orm-transport-account">cPanel account
+              <input id="orm-transport-account" name="username" type="text" maxlength="16" pattern="[A-Za-z0-9_-]{1,16}" autocomplete="off" value="<?= htmlspecialchars($transportStatus['username'] ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
+            </label>
+            <button type="submit">Inspect transport</button>
+          </form>
+          <?php if ($transportStatus !== null && ($transportStatus['sampled_at'] < time() - 60 || $transportStatus['sampled_at'] > time() + 5)) {
+              $transportStatus = null;
+              $transportMessage = 'The transport observation aged out before this page rendered. Inspect the account again.';
+          } ?>
+          <?php if ($transportMessage !== null): ?><p role="alert"><?= htmlspecialchars($transportMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($transportStatus !== null): ?>
+            <p role="status">Checked <strong><?= htmlspecialchars($transportStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> (<?= htmlspecialchars(ucfirst($transportStatus['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>) at <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $transportStatus['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $transportStatus['sampled_at']) ?> UTC</time>; <?= max(0, time() - $transportStatus['sampled_at']) ?> seconds ago. Service: <strong><?= htmlspecialchars($transportStatus['service_state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.</p>
+            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
+              <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td><?= match ($transportStatus['live_socket']) {
+                  'responding' => 'Responding; socket type, owner, and mode verified',
+                  'configured' => 'Configured; response unverified',
+                  'unexpected' => 'Unexpected path, type, owner, or mode',
+                  default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td><?= match ($transportStatus['live_plaintext_port']) {
+                  'disabled' => 'Socket endpoint reports port 0',
+                  'unexpected' => 'Socket endpoint reports a nonzero port',
+                  default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
+              <tr><th scope="row">AUTH</th><td><?= htmlspecialchars($transportStatus['config_auth'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= match ($transportStatus['live_auth']) {
+                  'enabled' => 'Unauthenticated PING requires AUTH',
+                  'disabled' => 'Unauthenticated PING accepted',
+                  default => 'Unknown',
+              } ?></td></tr>
+            </tbody></table>
+            <?php if ($transportStatus['live_plaintext_port'] === 'unexpected' || $transportStatus['live_socket'] === 'unexpected'
+                || ($transportStatus['live_auth'] !== 'unknown' && $transportStatus['live_auth'] !== $transportStatus['config_auth'])): ?>
+              <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any firewall policy or restarting it. ORM made no repair.</p>
+            <?php elseif ($transportStatus['service_state'] !== 'running' || $transportStatus['live_plaintext_port'] === 'unknown'
+                || $transportStatus['live_socket'] !== 'responding' || $transportStatus['live_auth'] === 'unknown'): ?>
+              <p role="status">Live plaintext transport or AUTH coverage is incomplete. Check the service and retry; do not infer TCP exposure or protection from saved configuration alone.</p>
+            <?php else: ?>
+              <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
+            <?php endif; ?>
+          <?php endif; ?>
+          <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
+        </section>
+        <section class="orm-fleet-history" aria-labelledby="orm-fleet-maintenance-title">
+          <h3 id="orm-fleet-maintenance-title">Fleet maintenance scan</h3>
+          <p>Read-only review of verified ORM-managed direct Redis and Valkey instances. Each request checks at most 16 inventory candidates, their current cPanel identity and ORM manifest, one bounded service-state batch, and stored metrics. It does not open Redis sockets, inspect account data, or manage EA Podman containers. Running with a fresh snapshot does not prove service health.</p>
+          <form method="post" class="orm-fleet-actions">
+            <input type="hidden" name="orm_action" value="fleet.maintenance.start">
+            <button type="submit">Start or resume maintenance scan</button>
+          </form>
+          <?php if ($fleetMaintenanceMessage !== null): ?><p role="<?= $fleetMaintenanceMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetMaintenanceMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($fleetMaintenance !== null): ?>
+            <p role="status"><strong><?= htmlspecialchars($fleetMaintenance['coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> coverage</strong>: <?= number_format($fleetMaintenance['scanned']) ?> of <?= number_format($fleetMaintenance['total']) ?> inventory candidates processed; <?= number_format($fleetMaintenance['remaining']) ?> remain. Missing, stale, and unverifiable evidence never counts as healthy.</p>
+            <?php $maintenanceLabels = [
+                'identity_unavailable' => 'Identity unavailable',
+                'manifest_unavailable' => 'Manifest unavailable',
+                'service_unavailable' => 'Service state unavailable',
+                'service_failed' => 'Service failed',
+                'service_stopped' => 'Service stopped',
+                'service_transitioning' => 'Service transitioning',
+                'metrics_stale' => 'Stored metrics stale',
+                'metrics_unavailable' => 'Stored metrics unavailable',
+                'service_running' => 'Running with fresh stored metrics (health unverified)',
+                'scan_unavailable' => 'Scan unavailable',
+            ]; ?>
+            <table><thead><tr><th scope="col">Fixed finding</th><th scope="col">Candidates</th></tr></thead><tbody>
+              <?php foreach ($maintenanceLabels as $code => $label): ?>
+                <tr><th scope="row"><?= htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></th><td><?= number_format($fleetMaintenance['counts'][$code]) ?></td></tr>
+              <?php endforeach; ?>
+            </tbody></table>
+            <?php $maintenanceExport = json_encode([
+                'version' => 1, 'coverage' => $fleetMaintenance['coverage'],
+                'scanned' => $fleetMaintenance['scanned'], 'total' => $fleetMaintenance['total'],
+                'remaining' => $fleetMaintenance['remaining'], 'counts' => $fleetMaintenance['counts'],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR); ?>
+            <p><a download="orm-fleet-maintenance.json" href="data:application/json;base64,<?= base64_encode($maintenanceExport) ?>">Download counts-only JSON</a>. The export omits account names, job IDs, paths, credentials, and raw service output.</p>
+            <?php if ($fleetMaintenance['entries'] !== []): ?>
+              <h4>Verified account findings on this page</h4>
+              <table><thead><tr><th scope="col">cPanel account</th><th scope="col">Backend</th><th scope="col">Service state</th><th scope="col">Stored metrics</th><th scope="col">Finding</th><th scope="col">Next step</th></tr></thead><tbody>
+                <?php foreach ($fleetMaintenance['entries'] as $entry): ?>
+                  <tr><th scope="row"><code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></th>
+                    <td><?= htmlspecialchars($entry['backend'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($entry['metrics_coverage'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars($maintenanceLabels[$entry['finding']], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                    <td><?php if ($entry['finding'] === 'service_running'): ?>Observation only<?php else: ?>
+                      <form method="post">
+                        <input type="hidden" name="orm_action" value="fleet.recovery.scan">
+                        <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <button type="submit">Scan this account</button>
+                      </form>
+                    <?php endif; ?></td></tr>
+                <?php endforeach; ?>
+              </tbody></table>
+              <p>A one-account recovery scan reads fresh evidence and offers only applicable repairs. No fleet scan result authorizes a repair.</p>
+            <?php endif; ?>
+            <?php if ($fleetMaintenance['remaining'] > 0): ?>
+              <div class="orm-fleet-actions">
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="fleet.maintenance.next">
+                  <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <button type="submit">Scan next page</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="fleet.maintenance.cancel">
+                  <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <button type="submit">Cancel scan</button>
+                </form>
+              </div>
+            <?php endif; ?>
+          <?php endif; ?>
+        </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-history-title">
           <h3 id="orm-fleet-history-title">Fleet usage history</h3>
           <p>Stored hourly samples for verified ORM-managed direct Redis and Valkey instances. EA Podman containers and unmanaged caches are separate. Missing samples remain unknown; this view does not query live services.</p>
@@ -1539,7 +1838,9 @@ WHM::header('Open Redis Manager', 0, 0);
                     <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
                       Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'recent sample (&lt;15 min)' : 'stale or unavailable' ?>.
                       Application connectivity: not checked.</p>
-                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
+                    <p>Service and configuration generation:
+                      <?php if (($entry['usage']['generation'] ?? null) === 'verified'): ?>matched to this sample<?php elseif (($entry['usage']['generation'] ?? null) === 'changed'): ?>changed since this sample<?php else: ?>unverified<?php endif; ?>.
+                      A match does not verify live Redis settings or application connectivity.</p>
                     <details><summary>Evidence: <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks
                       <?php if ($healthGuidance['sample_age_seconds'] !== null): ?>· sample age <?= (int) $healthGuidance['sample_age_seconds'] ?> seconds<?php endif; ?>
                     </summary>
@@ -1567,6 +1868,38 @@ WHM::header('Open Redis Manager', 0, 0);
                     <button type="submit" name="fleet_action" value="stop" onclick="return confirm('Stop the cache for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>? Connected applications may fail until it is started again.')"><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><rect x="4.5" y="4.5" width="11" height="11" rx="1" fill="currentColor"/></svg> Stop</button>
                     <button type="submit" name="fleet_action" value="restart" onclick="return confirm('Restart the cache for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>? Connected applications may briefly lose access.')"><svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14"><path d="M15.7 7.5A6 6 0 0 0 5.3 5.7L3.5 7.5M3.5 4v3.5H7M4.3 12.5a6 6 0 0 0 10.4 1.8l1.8-1.8m0 3.5v-3.5H13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg> Restart</button>
                   </form>
+                  <?php if (in_array($entry['backend'], ['redis', 'valkey'], true) && in_array($entry['state'], ['running', 'stopped', 'failed'], true)): ?>
+                  <details class="orm-fleet-settings"<?= $fleetSettingsPreview !== null && $fleetSettingsPreview['username'] === $entry['username'] ? ' open' : '' ?>>
+                    <summary>Account settings</summary>
+                    <form method="post" class="orm-fleet-actions">
+                      <input type="hidden" name="orm_action" value="fleet.settings.preview">
+                      <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                      <button type="submit">Inspect current settings</button>
+                    </form>
+                    <?php if ($fleetSettingsPreview !== null && $fleetSettingsPreview['username'] === $entry['username']): ?>
+                      <?php $accountSettings = $fleetSettingsPreview['config']; $accountLimits = $fleetSettingsPreview['limits']; ?>
+                      <p><strong><?= htmlspecialchars(ucfirst($fleetSettingsPreview['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> is <?= htmlspecialchars($fleetSettingsPreview['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Package ceiling: <?= (int) $accountLimits['max_memory_mib'] ?> MiB and <?= (int) $accountLimits['max_clients'] ?> clients (<?= htmlspecialchars($accountLimits['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> policy). <?= $accountLimits['enabled'] ? '' : 'New provisioning is disabled for this package; existing account settings remain subject to these ceilings.' ?></p>
+                      <form method="post" class="orm-fleet-actions">
+                        <input type="hidden" name="orm_action" value="fleet.settings.apply">
+                        <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <input type="hidden" name="revision" value="<?= htmlspecialchars($fleetSettingsPreview['revision'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <label>Memory (MiB) <input type="number" name="memory_mib" min="8" max="<?= (int) $accountLimits['max_memory_mib'] ?>" value="<?= (int) $accountSettings['memory_mib'] ?>" required></label>
+                        <label>Eviction policy <select name="maxmemory_policy" required>
+                          <?php foreach (['allkeys-lru','allkeys-lfu','allkeys-random','volatile-lru','volatile-lfu','volatile-random','volatile-ttl','noeviction'] as $evictionPolicy): ?>
+                            <option value="<?= $evictionPolicy ?>"<?= $accountSettings['maxmemory_policy'] === $evictionPolicy ? ' selected' : '' ?>><?= $evictionPolicy ?></option>
+                          <?php endforeach; ?>
+                        </select></label>
+                        <label>Client limit <input type="number" name="maxclients" min="10" max="<?= (int) $accountLimits['max_clients'] ?>" value="<?= (int) $accountSettings['maxclients'] ?>" required></label>
+                        <label>Idle timeout (seconds) <input type="number" name="timeout" min="0" max="300" value="<?= (int) $accountSettings['timeout'] ?>" required></label>
+                        <p class="orm-fleet-settings-warning"><?= $fleetSettingsPreview['state'] === 'running'
+                            ? 'Changes apply to the running service immediately. Reducing memory can evict cached keys; changing client or timeout settings can interrupt application work.'
+                            : 'The service is not running. Saved changes apply on its next start.' ?></p>
+                        <label class="orm-fleet-settings-confirm"><input type="checkbox" name="confirm_settings" value="1" required> I reviewed this account, its current values, and the effect of this change.</label>
+                        <button type="submit">Save verified settings</button>
+                      </form>
+                    <?php endif; ?>
+                  </details>
+                  <?php endif; ?>
                 </td>
                 <td>
                   <form method="post" class="orm-fleet-actions">
@@ -1611,7 +1944,13 @@ WHM::header('Open Redis Manager', 0, 0);
                       <input type="hidden" name="orm_action" value="fleet.recovery.repair">
                       <input type="hidden" name="username" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                       <input type="hidden" name="repair" value="<?= htmlspecialchars($fleetRecoveryResult['repair'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
-                      <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh scan for <code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.</label>
+                      <label><input type="checkbox" name="confirm_repair" value="1" required> I reviewed the fresh recovery scan for <code><?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> and confirm this one-account repair.
+                        <?php if ($fleetRecoveryResult['repair'] === 'config_reset'): ?> The config and AUTH password will be replaced; the old password is lost and the service stays stopped.
+                        <?php elseif ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?> Noncanonical config directives will be replaced while validated settings and AUTH are preserved.
+                        <?php elseif ($fleetRecoveryResult['repair'] === 'ownership_fix'): ?> Supported data-tree ownership and private modes will be changed; the service stays stopped.
+                        <?php else: ?> The verified stopped or failed ORM service will be started.
+                        <?php endif; ?>
+                      </label>
                       <?php if ($fleetRecoveryResult['repair'] === 'config_rebuild'): ?>
                         <button type="submit" onclick="return confirm('Replace the noncanonical config for <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> with ORM’s canonical config, preserving the validated settings and AUTH secret? ORM will not start the service.')">Rebuild config</button>
                       <?php elseif ($fleetRecoveryResult['repair'] === 'config_reset'): ?>
@@ -1809,6 +2148,8 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($policyMessage !== null): ?><p role="status"><?= htmlspecialchars($policyMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
       <?php if ($policy === null): ?>
         <p>No backend is selected yet. Choose an installed backend before users initialize instances. Existing services are never changed by this setting.</p>
+      <?php elseif ($policy === 'auto'): ?>
+        <p role="alert">Auto-detect is selected, but no host/package row has been validated for automatic provisioning. New native instances are blocked until root selects an explicit installed backend. Existing services are unchanged.</p>
       <?php else: ?>
         <p>New ORM instances will use <strong><?= htmlspecialchars(ucfirst($policy), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. Existing services are unchanged.</p>
       <?php endif; ?>
@@ -1826,6 +2167,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <button type="submit">Save backend choice</button>
       </form>
       <?php endif; ?>
+      <p>Auto-detect is not selectable yet: ORM has no reviewed host/package compatibility row. The broker fails closed if a version-2 Auto-detect policy is present.</p>
       <p>This setting selects the backend for future instances only. It does not install packages or migrate existing data.</p>
       <?php endif; ?>
     </section>
@@ -1855,6 +2197,7 @@ WHM::header('Open Redis Manager', 0, 0);
             <option value="advanced"<?= $providerPolicy['exposure'] === 'advanced' ? ' selected' : '' ?>>Advanced · developer features plus backups and restore</option>
           </select>
           <p>Exposure only changes which controls are shown. It does not grant access or change broker permissions. If the exposure setting cannot be verified, cPanel uses Simple.</p>
+          <p>ORM does not provide an account terminal or a user CLI access switch. An account process can connect to its private Redis/Valkey socket with the same permissions as its application processes, so ORM cannot disable raw client access without also breaking application connectivity. The command console is a separate root-only WHM operation for ORM-managed instances; cPanel EA Podman sockets remain under cPanel ownership.</p>
           <label for="orm-provider-instance-memory">Default instance memory (MiB)</label>
           <input id="orm-provider-instance-memory" name="instance_default_memory_mib" type="number" min="8" max="64" step="1" required value="<?= (int) $providerPolicy['instance_defaults']['memory_mib'] ?>">
           <label for="orm-provider-instance-eviction">Default eviction policy</label>
@@ -2127,7 +2470,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','maintenance.scan','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>

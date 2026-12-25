@@ -184,12 +184,24 @@ $diagnosticReport = $brokerVerified
 $diagnosticJson = $diagnosticReport !== null
     ? json_encode($diagnosticReport, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
     : null;
+$applicationFeedbackAction = $_POST['orm_app_feedback'] ?? null;
+$applicationFeedbackMessage = $applicationFeedbackAction !== null
+    ? 'The LiteSpeed Cache display preference could not be saved safely.' : null;
+if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && $applicationFeedbackAction !== null && $action === null && $podmanAction === null) {
+    $applicationFeedbackMessage = is_string($applicationFeedbackAction)
+        && \Orm\Cpanel\ApplicationDiscovery::savePreference($account->username(), $applicationFeedbackAction)
+        ? 'LiteSpeed Cache display preference saved. This does not verify a Redis connection.'
+        : $applicationFeedbackMessage;
+}
+$applicationPreference = $brokerVerified
+    ? \Orm\Cpanel\ApplicationDiscovery::preference($account->username()) : null;
 $applicationScan = $brokerVerified
-    && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET'
-    && ($_GET['orm_app_scan'] ?? null) === 'run'
+    && ((($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['orm_app_scan'] ?? null) === 'run')
+        || $applicationFeedbackAction !== null)
     ? \Orm\Cpanel\ApplicationDiscovery::fromLiveApi($cpanel, $account->username())
     : null;
-if ($applicationScan !== null) {
+if ($applicationScan !== null || $applicationFeedbackAction !== null) {
     header('Cache-Control: no-store, private');
 }
 if ($brokerVerified && ($_SERVER['REQUEST_METHOD'] ?? null) === 'GET'
@@ -373,6 +385,11 @@ $stateClass = match ($instanceStatus['state'] ?? null) {
 $errorMessages = [
     'backend_policy_required' => 'Your hosting provider must select an installed backend before you can initialize a cache.',
     'backend_unavailable' => 'The selected cache backend is not available right now. Contact your hosting provider.',
+    'backend_auto_unsupported' => 'Automatic backend selection is not supported on this host yet. Ask your hosting provider to choose an installed backend in WHM.',
+    'backend_auto_unknown' => 'The hosting provider could not verify automatic backend prerequisites. No cache was initialized.',
+    'backend_auto_missing' => 'No supported native cache backend was verified. Ask your hosting provider to install one and select it in WHM.',
+    'backend_auto_incomplete' => 'A native cache installation is incomplete. Ask your hosting provider to check the server, matching CLI, and package.',
+    'backend_auto_ambiguous' => 'More than one native cache backend was found. Ask your hosting provider to choose one explicitly in WHM.',
     'provider_policy_denied' => 'Your hosting package does not allow this cache setup or memory setting. Contact your hosting provider if you need a different limit.',
     'provider_policy_unavailable' => 'The hosting provider policy could not be verified, so no change was made. Contact your hosting provider.',
     'account_unavailable' => 'Your cPanel account details changed or could not be verified. Refresh this page before trying again.',
@@ -677,7 +694,7 @@ try {
         <?php endif; ?>
         <section aria-labelledby="orm-ready-title">
           <h2 id="orm-ready-title">Your cache instance</h2>
-          <?php if ($actionResult === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
+          <?php if ($actionResult === null && $applicationFeedbackAction === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
             <p role="alert"><?php if ($restartDispatchAttempted): ?>The restart result could not be verified; it may still be in progress. Refresh and check the cache status before retrying.<?php else: ?>The requested action was not accepted.<?php endif; ?></p>
           <?php elseif ($actionResult !== null && !$actionResult['success']): ?>
             <p role="alert"><?= htmlspecialchars($action === 'restart' && ($actionResult['error'] ?? null) === 'invalid_request' ? 'Restart is not supported by the current broker. Contact your hosting provider; no restart was requested.' : ($action === 'restart' && ($actionResult['error'] ?? null) === 'service_failed' ? 'The restart could not be verified and may still be in progress. Refresh and check the cache status before retrying.' : ($errorMessages[$actionResult['error'] ?? ''] ?? 'The action could not be completed. Contact your hosting provider.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if (is_string($actionResult['safety_backup_id'] ?? null)): ?> Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was retained and is available in the backup list.<?php endif; ?></p>
@@ -732,6 +749,39 @@ try {
                 <?php if ($applicationScan['truncated']): ?>
                   <p class="orm-note" role="status">The scan reached a safety limit. Results may be incomplete.</p>
                 <?php endif; ?>
+                <?php $litespeedMarkerMessage = match ($applicationScan['litespeed_cache']['marker_status']) {
+                    'detected' => 'Found in a verified WordPress domain root. Installation and activation are not verified.',
+                    'not_detected' => 'Not found in the verified WordPress roots inspected.',
+                    'not_applicable' => 'No verified WordPress root was found in the inspected domain roots.',
+                    default => 'Unknown because root coverage was unavailable, incomplete, or unsafe.',
+                }; ?>
+                <?php if ($applicationPreference === 'dismissed'): ?>
+                  <p><strong>LiteSpeed Cache suggestion:</strong> Dismissed by this account owner.</p>
+                  <details><summary>Show raw plugin marker result</summary><p><?= htmlspecialchars($litespeedMarkerMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p></details>
+                <?php else: ?>
+                  <p><strong>LiteSpeed Cache for WordPress plugin marker:</strong> <?= htmlspecialchars($litespeedMarkerMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                <?php endif; ?>
+                <p><strong>LiteSpeed Cache Redis connection:</strong> Unverified. A plugin file does not prove a running integration.</p>
+              <?php endif; ?>
+              <?php if ($applicationFeedbackMessage !== null): ?><p role="status"><?= htmlspecialchars($applicationFeedbackMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+              <?php if ($applicationPreference === null): ?>
+                <p role="status">Your LiteSpeed Cache display preference is unavailable. The raw marker result above is unchanged.</p>
+              <?php else: ?>
+                <p><strong>Your display preference:</strong> <?= match ($applicationPreference) {
+                    'reported_present' => 'You reported LiteSpeed Cache present. ORM has not verified installation, activation, or a Redis connection.',
+                    'dismissed' => 'You dismissed this suggestion. The raw scan evidence remains available above.',
+                    default => 'Use the marker result shown above.',
+                } ?></p>
+                <form method="post" class="orm-config-form">
+                  <label for="orm-app-feedback">Correct or dismiss the LiteSpeed Cache suggestion</label>
+                  <select id="orm-app-feedback" name="orm_app_feedback">
+                    <option value="auto" <?= $applicationPreference === 'auto' ? 'selected' : '' ?>>Use the marker result</option>
+                    <option value="reported_present" <?= $applicationPreference === 'reported_present' ? 'selected' : '' ?>>I use LiteSpeed Cache (self-reported)</option>
+                    <option value="dismissed" <?= $applicationPreference === 'dismissed' ? 'selected' : '' ?>>Dismiss this suggestion</option>
+                  </select>
+                  <button type="submit">Save display preference</button>
+                </form>
+                <p class="orm-note">This changes only private ORM display metadata. It does not change WordPress, LiteSpeed Cache, or Redis settings.</p>
               <?php endif; ?>
             </section>
             <?php if ($podmanCaches !== []): ?>
