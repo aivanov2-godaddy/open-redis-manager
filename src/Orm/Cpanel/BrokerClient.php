@@ -1669,6 +1669,139 @@ final class BrokerClient
         ];
     }
 
+    /** @return array<string,mixed>|null Strict root-only, bounded fleet maintenance result. */
+    public function requestFleetMaintenance(string $action, ?string $jobId = null): ?array
+    {
+        if (!in_array($action, ['start', 'next', 'cancel'], true)
+            || ($action === 'start' && $jobId !== null)
+            || ($action !== 'start' && (!is_string($jobId)
+                || preg_match('/\A[a-f0-9]{32}\z/', $jobId) !== 1))) {
+            return null;
+        }
+        $request = json_encode($action === 'start'
+            ? ['operation' => 'fleet.maintenance.start', 'version' => 1]
+            : ['job_id' => $jobId, 'operation' => 'fleet.maintenance.' . $action, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 35)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 32768
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 6, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            return $keys === ['error', 'success', 'version']
+                && in_array($decoded['error'], [
+                    'invalid_request', 'operation_failed', 'inventory_unavailable',
+                    'inventory_changed', 'job_unavailable', 'job_expired',
+                    'audit_unavailable', 'rate_limited', 'not_authorized',
+                ], true) ? $decoded : null;
+        }
+        if ($action === 'cancel') {
+            return $keys === ['cancelled', 'success', 'version']
+                && ($decoded['cancelled'] ?? null) === true ? $decoded : null;
+        }
+        if ($keys !== ['audit_logged', 'counts', 'coverage', 'entries', 'job_id',
+                'remaining', 'scanned', 'success', 'total', 'version']
+            || ($decoded['audit_logged'] ?? null) !== true
+            || !is_string($decoded['job_id'] ?? null)
+            || preg_match('/\A[a-f0-9]{32}\z/', $decoded['job_id']) !== 1
+            || ($jobId !== null && $decoded['job_id'] !== $jobId)
+            || !in_array($decoded['coverage'] ?? null, ['partial', 'complete'], true)
+            || !is_int($decoded['scanned'] ?? null) || !is_int($decoded['total'] ?? null)
+            || !is_int($decoded['remaining'] ?? null) || $decoded['total'] < 0
+            || $decoded['total'] > 10000 || $decoded['scanned'] < 0
+            || $decoded['scanned'] > $decoded['total']
+            || $decoded['remaining'] !== $decoded['total'] - $decoded['scanned']
+            || ($decoded['remaining'] > 0 && $decoded['coverage'] !== 'partial')
+            || !is_array($decoded['entries'] ?? null) || !array_is_list($decoded['entries'])
+            || count($decoded['entries']) > 16
+            || count($decoded['entries']) > $decoded['scanned']
+            || !is_array($decoded['counts'] ?? null)) {
+            return null;
+        }
+        $countFields = [
+            'identity_unavailable', 'manifest_unavailable', 'service_unavailable',
+            'service_failed', 'service_stopped', 'service_transitioning',
+            'metrics_stale', 'metrics_unavailable', 'service_running', 'scan_unavailable',
+        ];
+        sort($countFields);
+        $actualCountFields = array_keys($decoded['counts']);
+        sort($actualCountFields);
+        if ($actualCountFields !== $countFields) {
+            return null;
+        }
+        $sum = 0;
+        foreach ($countFields as $field) {
+            $count = $decoded['counts'][$field];
+            if (!is_int($count) || $count < 0 || $count > 10000) {
+                return null;
+            }
+            $sum += $count;
+        }
+        if ($sum !== $decoded['scanned']) {
+            return null;
+        }
+        $incomplete = 0;
+        foreach (['identity_unavailable', 'manifest_unavailable', 'service_unavailable',
+            'metrics_stale', 'metrics_unavailable', 'scan_unavailable'] as $field) {
+            $incomplete += $decoded['counts'][$field];
+        }
+        if (($decoded['coverage'] === 'complete') !== ($decoded['remaining'] === 0 && $incomplete === 0)) {
+            return null;
+        }
+        $previous = '';
+        foreach ($decoded['entries'] as $entry) {
+            if (!is_array($entry)) {
+                return null;
+            }
+            $entryKeys = array_keys($entry);
+            sort($entryKeys);
+            if ($entryKeys !== ['backend', 'finding', 'metrics_coverage', 'state', 'username']
+                || !is_string($entry['username'])
+                || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['username']) !== 1
+                || strcmp($entry['username'], $previous) <= 0
+                || !in_array($entry['backend'], ['redis', 'valkey', 'unknown'], true)
+                || !in_array($entry['state'], ['running', 'stopped', 'starting', 'stopping', 'failed', 'unavailable'], true)
+                || !in_array($entry['metrics_coverage'], ['fresh', 'stale', 'unknown'], true)
+                || !in_array($entry['finding'], $countFields, true)
+                || $entry['finding'] === 'identity_unavailable') {
+                return null;
+            }
+            $expected = match ($entry['finding']) {
+                'manifest_unavailable', 'scan_unavailable' => ['unknown', 'unavailable', 'unknown'],
+                'service_unavailable' => [$entry['backend'], 'unavailable', 'unknown'],
+                'service_failed' => [$entry['backend'], 'failed', 'unknown'],
+                'service_stopped' => [$entry['backend'], 'stopped', 'unknown'],
+                'service_transitioning' => [$entry['backend'], $entry['state'], 'unknown'],
+                'metrics_stale' => [$entry['backend'], 'running', 'stale'],
+                'metrics_unavailable' => [$entry['backend'], 'running', 'unknown'],
+                'service_running' => [$entry['backend'], 'running', 'fresh'],
+                default => null,
+            };
+            if ($expected === null || [$entry['backend'], $entry['state'], $entry['metrics_coverage']] !== $expected
+                || ($entry['finding'] === 'service_transitioning'
+                    && !in_array($entry['state'], ['starting', 'stopping'], true))
+                || (!in_array($entry['finding'], ['manifest_unavailable', 'scan_unavailable'], true)
+                    && $entry['backend'] === 'unknown')) {
+                return null;
+            }
+            $previous = $entry['username'];
+        }
+        return $decoded;
+    }
+
     /** @return array<string,mixed>|null A validated broker response; the report builder removes the account identifier. */
     public function requestFleetSupportExport(string $username): ?array
     {
