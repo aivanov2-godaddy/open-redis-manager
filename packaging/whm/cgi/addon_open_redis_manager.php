@@ -78,6 +78,25 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         ? ['type' => 'error', 'text' => 'The fleet summary could not be verified. Refresh the page and try again.']
         : ['type' => 'success', 'text' => 'Fleet summary loaded from verified account records and recent scheduled metric snapshots.'];
 }
+$transportStatus = null;
+$transportMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.transport.status') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    $transportAccount = $_POST['username'] ?? null;
+    if (!is_string($transportAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $transportAccount) !== 1) {
+        $transportMessage = 'Enter a valid cPanel account name to inspect.';
+    } else {
+        $result = $fleetClient->requestFleetTransportStatus($transportAccount);
+        if ($result === null || !$result['success']) {
+            $transportMessage = 'The direct-instance transport state could not be verified. The account may be unconfigured, unavailable, or served by an older broker.';
+        } else {
+            $transportStatus = $result;
+        }
+    }
+}
 $fleetHistory = null;
 $fleetHistoryRange = '24h';
 $fleetHistoryMessage = null;
@@ -1047,6 +1066,18 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-fleet-health summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
 .orm-fleet-health ul{margin:8px 0 0;padding-left:20px}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
+.orm-transport-status{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-transport-status h3{margin:0;color:#182230;font-size:21px}
+.orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-transport-status label{display:grid;gap:5px;font-weight:650}
+.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
+.orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
+.orm-transport-status th{background:#f8fafc}
+.orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-history *{box-sizing:border-box}
@@ -1349,6 +1380,54 @@ WHM::header('Open Redis Manager', 0, 0);
             <?php endif; ?>
           </section>
         <?php endif; ?>
+        <section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
+          <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
+          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="fleet.transport.status">
+            <label for="orm-transport-account">cPanel account
+              <input id="orm-transport-account" name="username" type="text" maxlength="16" pattern="[A-Za-z0-9_-]{1,16}" autocomplete="off" value="<?= htmlspecialchars($transportStatus['username'] ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
+            </label>
+            <button type="submit">Inspect transport</button>
+          </form>
+          <?php if ($transportStatus !== null && ($transportStatus['sampled_at'] < time() - 60 || $transportStatus['sampled_at'] > time() + 5)) {
+              $transportStatus = null;
+              $transportMessage = 'The transport observation aged out before this page rendered. Inspect the account again.';
+          } ?>
+          <?php if ($transportMessage !== null): ?><p role="alert"><?= htmlspecialchars($transportMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($transportStatus !== null): ?>
+            <p role="status">Checked <strong><?= htmlspecialchars($transportStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> (<?= htmlspecialchars(ucfirst($transportStatus['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>) at <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $transportStatus['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $transportStatus['sampled_at']) ?> UTC</time>; <?= max(0, time() - $transportStatus['sampled_at']) ?> seconds ago. Service: <strong><?= htmlspecialchars($transportStatus['service_state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.</p>
+            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
+              <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td><?= match ($transportStatus['live_socket']) {
+                  'responding' => 'Responding; socket type, owner, and mode verified',
+                  'configured' => 'Configured; response unverified',
+                  'unexpected' => 'Unexpected path, type, owner, or mode',
+                  default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td><?= match ($transportStatus['live_plaintext_port']) {
+                  'disabled' => 'Socket endpoint reports port 0',
+                  'unexpected' => 'Socket endpoint reports a nonzero port',
+                  default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
+              <tr><th scope="row">AUTH</th><td><?= htmlspecialchars($transportStatus['config_auth'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= match ($transportStatus['live_auth']) {
+                  'enabled' => 'Unauthenticated PING requires AUTH',
+                  'disabled' => 'Unauthenticated PING accepted',
+                  default => 'Unknown',
+              } ?></td></tr>
+            </tbody></table>
+            <?php if ($transportStatus['live_plaintext_port'] === 'unexpected' || $transportStatus['live_socket'] === 'unexpected'
+                || ($transportStatus['live_auth'] !== 'unknown' && $transportStatus['live_auth'] !== $transportStatus['config_auth'])): ?>
+              <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any firewall policy or restarting it. ORM made no repair.</p>
+            <?php elseif ($transportStatus['service_state'] !== 'running' || $transportStatus['live_plaintext_port'] === 'unknown'
+                || $transportStatus['live_socket'] !== 'responding' || $transportStatus['live_auth'] === 'unknown'): ?>
+              <p role="status">Live plaintext transport or AUTH coverage is incomplete. Check the service and retry; do not infer TCP exposure or protection from saved configuration alone.</p>
+            <?php else: ?>
+              <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
+            <?php endif; ?>
+          <?php endif; ?>
+          <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
+        </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-history-title">
           <h3 id="orm-fleet-history-title">Fleet usage history</h3>
           <p>Stored hourly samples for verified ORM-managed direct Redis and Valkey instances. EA Podman containers and unmanaged caches are separate. Missing samples remain unknown; this view does not query live services.</p>
@@ -1855,6 +1934,7 @@ WHM::header('Open Redis Manager', 0, 0);
             <option value="advanced"<?= $providerPolicy['exposure'] === 'advanced' ? ' selected' : '' ?>>Advanced · developer features plus backups and restore</option>
           </select>
           <p>Exposure only changes which controls are shown. It does not grant access or change broker permissions. If the exposure setting cannot be verified, cPanel uses Simple.</p>
+          <p>ORM does not provide an account terminal or a user CLI access switch. An account process can connect to its private Redis/Valkey socket with the same permissions as its application processes, so ORM cannot disable raw client access without also breaking application connectivity. The command console is a separate root-only WHM operation for ORM-managed instances; cPanel EA Podman sockets remain under cPanel ownership.</p>
           <label for="orm-provider-instance-memory">Default instance memory (MiB)</label>
           <input id="orm-provider-instance-memory" name="instance_default_memory_mib" type="number" min="8" max="64" step="1" required value="<?= (int) $providerPolicy['instance_defaults']['memory_mib'] ?>">
           <label for="orm-provider-instance-eviction">Default eviction policy</label>

@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM WHM transport status synthetic preview</title><style>
+.orm-entry h1{display:flex;align-items:center;gap:10px}
+.orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
+.orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
+.orm-transport-status{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-transport-status h3{margin:0;color:#182230;font-size:21px}
+.orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-transport-status label{display:grid;gap:5px;font-weight:650}
+.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
+.orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
+.orm-transport-status th{background:#f8fafc}
+.orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
+.orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-history *{box-sizing:border-box}
+.orm-fleet-history h3{margin:0;color:#182230;font-size:21px}
+.orm-fleet-history p{max-width:100ch;color:#526071}
+.orm-fleet-history-actions{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-fleet-history-actions label{display:block;font-weight:650;font-size:12px}
+.orm-fleet-history-actions select{min-height:38px;min-width:145px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#182230;font:inherit}
+.orm-fleet-history-actions button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-fleet-history-actions :focus-visible,.orm-fleet-history details:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-history-message{padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc}
+.orm-fleet-history-coverage{display:inline-block;margin:2px 0 8px;padding:4px 9px;border-radius:999px;background:#fff4e5;color:#8a4b08;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.orm-fleet-history-coverage.is-complete{background:#eaf8f1;color:#176b43}
+.orm-fleet-history-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0}
+.orm-fleet-history-figure{min-width:0;margin:0;padding:14px;border:1px solid #e2e8f0;border-radius:9px;background:#fbfcfe}
+.orm-fleet-history-figure figcaption{font-weight:700;color:#202939}
+.orm-fleet-history-figure svg{display:block;width:100%;height:auto;margin:8px 0}
+.orm-fleet-history-axis{display:flex;justify-content:space-between;gap:8px;color:#667085;font-size:11px;font-variant-numeric:tabular-nums}
+.orm-fleet-history details{margin-top:16px}
+.orm-fleet-history summary{font-weight:650;cursor:pointer}
+.orm-fleet-history-table-wrap{max-height:420px;overflow:auto;margin-top:10px}
+.orm-fleet-history table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.orm-fleet-history th,.orm-fleet-history td{padding:7px 9px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+.orm-fleet-history th{color:#344054}
+.orm-fleet-history td.is-unknown{color:#667085;font-style:italic}
+@media(max-width:760px){.orm-fleet-history{padding:16px}.orm-fleet-history-charts{grid-template-columns:1fr}}
+.orm-security-report{max-width:1200px;margin:22px 0;padding:24px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-security-report *{box-sizing:border-box}
+.orm-report-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:8px}
+.orm-report-header h3{margin:0;color:#182230;font-size:22px;line-height:1.25}
+.orm-report-kicker{margin:0 0 5px;color:#b42318;font-size:11px;font-weight:750;letter-spacing:.08em;text-transform:uppercase}
+.orm-report-shield{width:38px;height:38px;flex:none;padding:7px;border-radius:10px;background:#fff1ef;color:#b42318}
+.orm-report-intro{max-width:100ch;margin:10px 0 18px;color:#526071}
+.orm-report-threshold-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 18px;margin:0 0 16px;padding:16px;border:1px solid #e3e8ef;border-radius:10px;background:#f8fafc}
+.orm-report-threshold-grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.orm-report-threshold-field{min-width:0}
+.orm-report-threshold-field label{display:block;margin:0 0 6px;color:#344054;font-size:12px;font-weight:650}
+.orm-report-threshold-field input{width:100%;min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#182230;font:inherit}
+.orm-report-threshold-field input:focus-visible,.orm-report-button:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-report-threshold-form>p{grid-column:1;margin:0;color:#667085;font-size:12px}
+.orm-report-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:8px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font-family:inherit;font-size:13px;font-weight:650;line-height:1.2;cursor:pointer}
+.orm-report-button:hover{background:#912018;border-color:#912018}
+.orm-report-button-secondary{grid-column:2;background:#fff;color:#912018}
+.orm-report-button-secondary:hover{background:#fff1ef;color:#7a1b14}
+.orm-report-generate-form{margin:0 0 14px}
+.orm-support-report{margin:16px 0;padding:16px;border:1px solid #dbe5f1;border-radius:9px;background:#f8fafc}
+.orm-support-report pre{max-height:28rem;overflow:auto;padding:14px;border:1px solid #dbe5f1;border-radius:7px;background:#fff;font-size:14px;line-height:1.55;white-space:pre}
+.orm-report-message,.orm-report-result-status,.orm-report-empty{margin:12px 0;padding:11px 13px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc;color:#344054}
+.orm-report-result-status{border-left:4px solid #3867e8}
+.orm-report-results{margin-top:18px;padding-top:16px;border-top:1px solid #e7ebf0}
+.orm-report-results-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.orm-report-results-heading h4{margin:0;color:#182230;font-size:17px}
+.orm-report-completeness{display:inline-flex;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.orm-report-completeness.is-complete{background:#eaf8f1;color:#176b43}
+.orm-report-completeness.is-partial{background:#fff4e5;color:#8a4b08}
+.orm-report-findings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0 0;padding:0;list-style:none}
+.orm-report-findings>li{min-width:0;margin:0;padding:14px;border:1px solid #e2e8f0;border-radius:9px;background:#fff}
+.orm-report-findings>li::marker{content:""}
+.orm-report-findings strong{color:#202939;font-size:13px}
+.orm-report-findings>li p{margin:7px 0 0;color:#526071;font-size:12px;overflow-wrap:anywhere}
+.orm-report-findings>li .orm-report-recommendation{padding-top:8px;border-top:1px solid #edf0f4;color:#344054}
+.orm-report-findings time{font-variant-numeric:tabular-nums}
+.orm-security-report details{margin-top:14px;padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
+.orm-security-report summary{color:#344054;font-weight:650;cursor:pointer}
+@media(max-width:760px){.orm-security-report{padding:16px}.orm-report-threshold-grid,.orm-report-findings{grid-template-columns:1fr}.orm-report-threshold-form{grid-template-columns:1fr}.orm-report-threshold-form>p,.orm-report-button-secondary{grid-column:1}.orm-report-header h3{font-size:19px}}
+</style><style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body><p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p><section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
+          <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
+          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="fleet.transport.status">
+            <label for="orm-transport-account">cPanel account
+              <input id="orm-transport-account" name="username" type="text" maxlength="16" pattern="[A-Za-z0-9_-]{1,16}" autocomplete="off" value="ormfixture" required>
+            </label>
+            <button type="submit">Inspect transport</button>
+          </form>
+                                          <p role="status">Checked <strong>ormfixture</strong> (Valkey) at <time datetime="2026-12-03T19:29:10Z">2026-12-03 19:29:10 UTC</time>; 0 seconds ago. Service: <strong>running</strong>.</p>
+            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
+              <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td>Responding; socket type, owner, and mode verified</td></tr>
+              <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td>Socket endpoint reports port 0</td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
+              <tr><th scope="row">AUTH</th><td>enabled</td><td>Unauthenticated PING requires AUTH</td></tr>
+            </tbody></table>
+                          <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
+                                <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
+        </section></body></html>

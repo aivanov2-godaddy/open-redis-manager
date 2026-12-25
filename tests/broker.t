@@ -5,6 +5,7 @@ use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use Fcntl qw(:mode :flock);
+use IO::Socket::UNIX;
 use MIME::Base64 qw(encode_base64);
 use POSIX qw(mkfifo);
 use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
@@ -1164,6 +1165,142 @@ my $original_config = Orm::Broker::InstanceManager::_redis_config(
 ok($manager->_atomic_write($recovery_config_path, $original_config, 0640, $<, $test_gid),
     'restore the original no-AUTH fixture for subsequent broker tests');
 ok($manager->start($account)->{success}, 'start the instance again after config recovery checks');
+{
+    my $socket_root = "$tmp/transport-posture";
+    my $socket_dir = "$socket_root/ormsock";
+    my $socket_path = "$socket_dir/redis.sock";
+    make_path($socket_dir);
+    my $socket_account = { name => 'ormsock', uid => $test_uid, gid => $test_gid };
+    local $manager->{data_root} = $socket_root;
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'unknown',
+        'a missing runtime socket has unknown exposure');
+    my $listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket_path, Listen => 1)
+        or die "create transport socket fixture: $!";
+    my @socket_stat = lstat($socket_path);
+    if ($socket_stat[4] != $test_uid || $socket_stat[5] != $test_gid) {
+        chown($test_uid, $test_gid, $socket_path) or die "chown transport socket fixture: $!";
+    }
+    chmod(0700, $socket_path) or die "chmod transport socket fixture: $!";
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'verified',
+        'verify live socket type, account owner, group, and 0700 mode');
+    chmod(0777, $socket_path) or die "weaken transport socket fixture: $!";
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'unexpected',
+        'detect a live socket with world-accessible permissions');
+    close($listener) or die "close transport socket fixture: $!";
+    unlink($socket_path) or die "remove transport socket fixture: $!";
+}
+{
+    my $runtime_port = "port\n0\n";
+    my $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
+    my $auth_mode = 'disabled';
+    my $socket_posture = 'verified';
+    my $stop_during_probe = 0;
+    my $change_auth_during_probe = 0;
+    my $auth_drift_write_ok = 0;
+    my $changed_auth_config = Orm::Broker::InstanceManager::_redis_config(
+        $recovery_manifest->{data}, $recovery_manifest->{socket}, $recovery_manifest->{settings},
+        'Q' x 43, Orm::Broker::InstanceManager::_manifest_database_count($recovery_manifest));
+    my @transport_commands;
+    local $manager->{redis_cli_call} = sub {
+        my ($backend, $socket, @args) = @_;
+        push @transport_commands, [$backend, @args];
+        return $runtime_port if join(' ', @args) eq 'CONFIG GET port';
+        if (join(' ', @args) eq 'CONFIG GET unixsocket') {
+            $unit_state = 'inactive' if $stop_during_probe;
+            if ($change_auth_during_probe) {
+                $auth_drift_write_ok = $manager->_atomic_write(
+                    $recovery_config_path, $changed_auth_config, 0640, $<, $test_gid);
+                $change_auth_during_probe = 0;
+            }
+            return $runtime_socket;
+        }
+        return undef;
+    };
+    local $manager->{transport_auth_probe} = sub { return $auth_mode; };
+    local $manager->{transport_socket_probe} = sub { return $socket_posture; };
+    my $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{backend} eq 'redis'
+        && $transport->{service_state} eq 'running'
+        && $transport->{config_plaintext_port} eq 'disabled' && $transport->{config_auth} eq 'disabled'
+        && $transport->{live_plaintext_port} eq 'disabled' && $transport->{live_socket} eq 'responding'
+        && $transport->{live_auth} eq 'disabled' && $transport->{sampled_at} > 0,
+        'report saved and live direct Redis transport separately without paths or secrets');
+    is_deeply(\@transport_commands,
+        [['redis', qw(CONFIG GET port)], ['redis', qw(CONFIG GET unixsocket)]],
+        'run only bounded read-only runtime configuration probes');
+    my $serialized = JSON::PP->new->canonical(1)->encode($transport);
+    unlike($serialized, qr/\Q$data_instances\E|requirepass|redis\.sock/,
+        'redact private socket paths and AUTH material from the transport response');
+    $runtime_port = "port\n6379\n";
+    is($manager->transport_status($account)->{live_plaintext_port}, 'unexpected',
+        'flag an unexpected running plaintext TCP port without returning its number');
+    $runtime_port = "private error\n";
+    is($manager->transport_status($account)->{live_plaintext_port}, 'unknown',
+        'unparseable runtime plaintext port data is unknown, not disabled');
+    $runtime_port = "port\n0\n";
+    $runtime_socket = "unixsocket\n/tmp/other.sock\n";
+    is($manager->transport_status($account)->{live_socket}, 'unexpected',
+        'flag a running socket that differs from the verified manifest without exposing it');
+    $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
+    my $commands_before_unsafe_socket = scalar(@transport_commands);
+    $socket_posture = 'unexpected';
+    $transport = $manager->transport_status($account);
+    is($transport->{live_socket}, 'unexpected', 'flag unsafe live socket type, owner, or mode');
+    is($transport->{live_plaintext_port}, 'unknown', 'do not query a socket with an unexpected inode');
+    is(scalar(@transport_commands), $commands_before_unsafe_socket,
+        'unsafe socket metadata stops authenticated CLI probes');
+    $socket_posture = 'unknown';
+    is($manager->transport_status($account)->{live_socket}, 'unknown',
+        'missing socket metadata does not prove a private live socket');
+    $socket_posture = 'verified';
+    $auth_mode = 'enabled';
+    is($manager->transport_status($account)->{live_auth}, 'enabled',
+        'classify a live AUTH requirement without reading or returning its secret');
+    $auth_mode = 'invalid';
+    is($manager->transport_status($account)->{live_auth}, 'unknown',
+        'a failed unauthenticated probe cannot claim an AUTH mode');
+    $unit_state = 'inactive';
+    $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{service_state} eq 'stopped'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_auth} eq 'unknown',
+        'a stopped service reports only saved configuration, not invented live exposure');
+    $unit_state = 'active';
+    $stop_during_probe = 1;
+    $auth_mode = 'disabled';
+    $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{service_state} eq 'stopped'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_auth} eq 'unknown',
+        'a running-to-stopped transition clears all live observations');
+    $unit_state = 'active';
+    $stop_during_probe = 0;
+    $change_auth_during_probe = 1;
+    $transport = $manager->transport_status($account);
+    ok($auth_drift_write_ok && !$transport->{success} && $transport->{error} eq 'instance_unavailable',
+        'a concurrent valid AUTH configuration change cannot pair old saved fields with live observations');
+    ok($manager->_atomic_write($recovery_config_path, $original_config, 0640, $<, $test_gid),
+        'restore the original canonical config after the transport drift fixture');
+    {
+        my $original_status = \&Orm::Broker::InstanceManager::status;
+        for my $terminal_status (
+            { success => JSON::PP::true, state => 'not_configured', version => 1 },
+            { success => JSON::PP::true, state => 'unknown', version => 1 },
+            { error => 'instance_unavailable', success => JSON::PP::false, version => 1 },
+        ) {
+            my $status_calls = 0;
+            no warnings 'redefine';
+            local *Orm::Broker::InstanceManager::status = sub {
+                return $terminal_status if ++$status_calls == 2;
+                return $original_status->(@_);
+            };
+            $transport = $manager->transport_status($account);
+            ok(!$transport->{success} && $transport->{error} eq 'instance_unavailable'
+                && $status_calls == 2,
+                'removed or invalid instance state after probing fails closed');
+        }
+    }
+}
 {
     my @diagnostics_commands;
     local $manager->{redis_cli_call} = sub {
