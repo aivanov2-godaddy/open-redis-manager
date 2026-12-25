@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Errno qw(ENOENT);
 use Cwd qw(realpath);
+use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW :mode :flock);
 use File::Spec;
@@ -101,6 +102,8 @@ sub new {
         config_get => $args{config_get},
         config_set => $args{config_set},
         auth_probe => $args{auth_probe},
+        transport_auth_probe => $args{transport_auth_probe},
+        transport_socket_probe => $args{transport_socket_probe},
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
@@ -546,6 +549,119 @@ sub auth_status {
         success => JSON::PP::true,
         version => 1,
     };
+}
+
+# A root-only WHM inspection. Saved configuration and live observations are
+# deliberately separate: a valid redis.conf does not prove a running process
+# still uses those settings, and neither result proves host firewall policy.
+sub transport_status {
+    my ($self, $account) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $status = $self->status($account);
+    return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
+    return _failure('not_configured') if defined($status->{state}) && !ref($status->{state})
+        && $status->{state} eq 'not_configured';
+    return _failure('instance_unavailable') if !defined($status->{state}) || ref($status->{state})
+        || $status->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
+    my $manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($manifest) ne 'HASH';
+    my ($auth_valid, $secret) = $self->_read_auth_secret($account, $manifest);
+    return _failure('configuration_unavailable') if !$auth_valid;
+    my $saved_auth = defined($secret) ? 'enabled' : 'disabled';
+    my $sampled_at = time;
+    my %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown');
+    if ($status->{state} eq 'running') {
+        my $socket_posture = $self->_transport_socket_posture($account, $manifest->{socket});
+        if ($socket_posture eq 'verified') {
+            my $port = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'port');
+            $live{plaintext_port} = $1 eq '0' ? 'disabled' : 'unexpected'
+                if defined($port) && $port =~ /\Aport\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/
+                    && $1 <= 65535;
+            my $socket = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'unixsocket');
+            if (defined($socket) && $socket =~ /\Aunixsocket\r?\n([^\r\n]{1,255})\r?\n\z/) {
+                $live{socket} = $1 eq $manifest->{socket} ? 'configured' : 'unexpected';
+            }
+            $live{auth} = $self->_transport_unauthenticated_ping($manifest->{socket});
+            $live{socket} = 'responding' if $live{socket} eq 'configured' && $live{auth} ne 'unknown';
+        } elsif ($socket_posture eq 'unexpected') {
+            $live{socket} = 'unexpected';
+        }
+    }
+    my $after = $self->status($account);
+    return _failure('instance_unavailable') if ref($after) ne 'HASH' || !$after->{success}
+        || !defined($after->{state}) || ref($after->{state})
+        || $after->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
+    my $current_manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($current_manifest) ne 'HASH';
+    my ($current_auth_valid, $current_secret) = $self->_read_auth_secret($account, $current_manifest);
+    return _failure('configuration_unavailable') if !$current_auth_valid;
+    return _failure('instance_unavailable') if JSON::PP->new->canonical(1)->encode($manifest)
+        ne JSON::PP->new->canonical(1)->encode($current_manifest)
+        || defined($secret) != defined($current_secret)
+        || (defined($secret) && $secret ne $current_secret);
+    %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown')
+        if $status->{state} ne 'running' || $after->{state} ne 'running';
+    $status = $after;
+    return {
+        backend => $manifest->{backend},
+        config_auth => $saved_auth,
+        config_socket => 'private_unix',
+        config_plaintext_port => 'disabled',
+        live_auth => $live{auth},
+        live_socket => $live{socket},
+        live_plaintext_port => $live{plaintext_port},
+        sampled_at => $sampled_at,
+        service_state => $status->{state},
+        success => JSON::PP::true, version => 1,
+    };
+}
+
+sub _transport_socket_posture {
+    my ($self, $account, $socket) = @_;
+    if (ref($self->{transport_socket_probe}) eq 'CODE') {
+        my $posture = eval { $self->{transport_socket_probe}->($account, $socket) };
+        return defined($posture) && !ref($posture) && $posture =~ /\A(?:verified|unexpected)\z/
+            ? $posture : 'unknown';
+    }
+    return 'unknown' if !_valid_account($account) || !defined($socket) || ref($socket)
+        || $socket ne File::Spec->catfile($self->_account_data_dir($account->{name}), 'redis.sock');
+    my @stat = lstat($socket);
+    return 'unknown' if !@stat;
+    return S_ISSOCK($stat[2]) && $stat[4] == $account->{uid} && $stat[5] == $account->{gid}
+        && ($stat[2] & 0777) == 0700 ? 'verified' : 'unexpected';
+}
+
+sub _transport_unauthenticated_ping {
+    my ($self, $socket) = @_;
+    if (ref($self->{transport_auth_probe}) eq 'CODE') {
+        my $mode = eval { $self->{transport_auth_probe}->($socket) };
+        return defined($mode) && !ref($mode) && $mode =~ /\A(?:enabled|disabled)\z/
+            ? $mode : 'unknown';
+    }
+    return 'unknown' if !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
+    my ($client, $reply, $mode) = (undef, '', 'unknown');
+    eval {
+        local $SIG{ALRM} = sub { die "transport probe timeout\n" };
+        local $SIG{PIPE} = 'IGNORE';
+        alarm(2);
+        $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+        die "transport socket unavailable\n" if !$client;
+        binmode($client);
+        $client->autoflush(1);
+        die "transport ping write failed\n" if !print {$client} _redis_resp_command('PING');
+        while (length($reply) < 128 && $reply !~ /\r\n\z/) {
+            my $read = sysread($client, my $byte, 1);
+            die "transport reply unavailable\n" if !defined($read) || $read != 1;
+            $reply .= $byte;
+        }
+        $mode = 'disabled' if $reply eq "+PONG\r\n";
+        $mode = 'enabled' if $reply =~ /\A-NOAUTH(?: [^\r\n]{0,96})?\r\n\z/;
+        alarm(0);
+    };
+    alarm(0);
+    close($client) if $client;
+    return $mode;
 }
 
 sub rotate_auth {
@@ -2049,15 +2165,94 @@ sub _redis_cli_command {
 }
 
 sub configure {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     my $lock = $self->_acquire_instance_lock($account);
     return _failure('operation_in_progress') if !defined($lock);
     my $current_account = $self->_current_configure_account($account);
     my $response = defined($current_account)
-        ? $self->_configure_locked($current_account, $settings)
+        ? $self->_configure_locked($current_account, $settings, $expected_revision)
         : _failure('account_unavailable');
     close($lock);
     return $response;
+}
+
+sub configure_with_revision {
+    my ($self, $account, $settings, $expected_revision) = @_;
+    return _failure('invalid_request') if !defined($expected_revision)
+        || ref($expected_revision) || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+    return $self->configure($account, $settings, $expected_revision);
+}
+
+sub settings_preview {
+    my ($self, $account) = @_;
+    my $lock = $self->_acquire_instance_lock($account);
+    return _failure('operation_in_progress') if !defined($lock);
+    my $current_account = $self->_current_configure_account($account);
+    my $response;
+    if (!defined($current_account)) {
+        $response = _failure('account_unavailable');
+    } else {
+        my $manifest = $self->_read_manifest($current_account);
+        if (!defined($manifest)) {
+            $response = _failure('instance_unavailable');
+        } else {
+            my ($active, $state) = $self->_systemctl('is-active', $self->_unit_name($account->{name}));
+            my $snapshot = ($active || $state eq 'inactive' || $state eq 'failed')
+                ? $self->_settings_snapshot($current_account, $manifest, $state) : undef;
+            $response = defined($snapshot) ? $snapshot : _failure('instance_unavailable');
+        }
+    }
+    close($lock);
+    return $response;
+}
+
+sub _settings_snapshot {
+    my ($self, $account, $manifest, $state) = @_;
+    return undef if ref($account) ne 'HASH' || ref($manifest) ne 'HASH'
+        || !_valid_settings($manifest->{settings})
+        || !defined($state) || $state !~ /\A(?:active|inactive|failed)\z/;
+    my $live_settings;
+    if ($state eq 'active') {
+        $live_settings = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
+        return undef if !_same_settings($live_settings, $manifest->{settings});
+    }
+    my $effective = $self->{provider_policy}->effective_for($account);
+    return undef if ref($effective) ne 'HASH'
+        || !_is_integer($effective->{max_memory_mib})
+        || $effective->{max_memory_mib} < 8 || $effective->{max_memory_mib} > 64
+        || !_is_integer($effective->{max_clients})
+        || $effective->{max_clients} < 10 || $effective->{max_clients} > 100
+        || !defined($effective->{mode}) || $effective->{mode} !~ /\A(?:report-only|warn|enforce)\z/
+        || !defined($effective->{package_name}) || $effective->{package_name} !~ /\A[a-zA-Z0-9_.-]{1,64}\z/
+        || !defined($effective->{package_source}) || $effective->{package_source} !~ /\A(?:package|default)\z/
+        || !JSON::PP::is_bool($effective->{enabled});
+    my $revision_source = {
+        account => { map { $_ => $account->{$_} } qw(name uid gid plan owner) },
+        manifest => $manifest,
+        live_settings => $live_settings,
+        state => $state,
+        limits => {
+            enabled => $effective->{enabled} ? 1 : 0,
+            package_name => $effective->{package_name},
+            package_source => $effective->{package_source},
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients},
+            mode => $effective->{mode},
+        },
+    };
+    my $revision = sha256_hex(JSON::PP->new->canonical(1)->encode($revision_source));
+    return {
+        success => JSON::PP::true, version => 1,
+        backend => $manifest->{backend}, preset => $manifest->{preset},
+        state => $state eq 'active' ? 'running' : $state eq 'inactive' ? 'stopped' : 'failed',
+        config => { %{$manifest->{settings}} },
+        limits => {
+            enabled => $effective->{enabled} ? JSON::PP::true : JSON::PP::false,
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients}, mode => $effective->{mode},
+        },
+        revision => $revision,
+    };
 }
 
 sub _current_configure_account {
@@ -2080,7 +2275,7 @@ sub _current_configure_account {
 }
 
 sub _configure_locked {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     return _failure('invalid_request') if !_valid_settings($settings);
     my $manifest = $self->_read_manifest($account);
     return _failure('not_configured') if !$manifest;
@@ -2088,10 +2283,22 @@ sub _configure_locked {
     return _failure('instance_unavailable') if !$active && $state ne 'inactive' && $state ne 'failed';
     return _failure('instance_unavailable') if $state eq 'activating' || $state eq 'reloading' || $state eq 'deactivating';
 
+    if (defined($expected_revision)) {
+        return _failure('invalid_request') if ref($expected_revision)
+            || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+        my $snapshot = $self->_settings_snapshot($account, $manifest, $state);
+        return _failure('provider_policy_unavailable') if !defined($snapshot);
+        return _failure('stale_request') if $snapshot->{revision} ne $expected_revision;
+        return _failure('provider_policy_denied') if $settings->{memory_mib} > $snapshot->{limits}->{max_memory_mib}
+            || $settings->{maxclients} > $snapshot->{limits}->{max_clients};
+    }
+
     my $runtime_previous;
     if ($state eq 'active') {
         $runtime_previous = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
         return _failure('configuration_unavailable') if !_valid_settings($runtime_previous);
+        return _failure('stale_request') if defined($expected_revision)
+            && !_same_settings($runtime_previous, $manifest->{settings});
     }
     my $existing_max_clients = $state eq 'active'
         ? $runtime_previous->{maxclients}
