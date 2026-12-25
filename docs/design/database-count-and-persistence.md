@@ -1,12 +1,18 @@
 # Existing-instance database count and persistence
 
-**Status:** design only. ORM does not offer a database-count or persistence editor for existing instances. This document defines the evidence needed before either control can be exposed. It does not declare a supported Redis, Valkey, cPanel, or host version.
+**Status:** read-only status source implementation; editor design only. ORM does not offer a database-count or persistence editor for existing instances. This document defines the evidence needed before either control can be exposed. It does not declare a supported Redis, Valkey, cPanel, or host version.
 
 ## Current boundary
 
 Root WHM can set a 1–16 logical-database default and package ceiling for **new** direct instances. The chosen value is recorded in the instance manifest. Existing direct instances keep their provisioned count when provider defaults or package rules change. Their canonical configuration uses `save ""` and `appendonly no`; ORM's explicit RDB snapshot/restore feature is a separate, operator-triggered operation. cPanel and WHM currently edit only bounded memory, eviction, client-count, and idle-timeout settings. EA Podman containers and their persistence belong to cPanel and are outside this design.
 
 An account owns its Redis/Valkey process and private socket. It can change runtime behavior through that socket even when ORM's root-owned saved configuration is unchanged. An editor must therefore compare the saved manifest/configuration with a fresh runtime observation and fail closed on drift. A provider policy is a provisioning ceiling, not a way to rewrite existing instances silently.
+
+## Read-only WHM status
+
+Root WHM can inspect one selected, verified ORM-managed direct instance. The broker reads the canonical root-owned manifest/config and returns its provisioned logical-database count plus fixed saved-state labels for scheduled RDB (`save ""`) and AOF (`appendonly no`). If the service is running, its account socket and process generation must verify before the broker runs three fixed `CONFIG GET` queries for `databases`, `save`, and `appendonly`. Each reply is bounded and parsed into `matched`, `changed`, or `unknown`; raw replies never leave the broker. The broker resolves cPanel identity again and checks the manifest, config generation, and process generation after sampling. A stopped service, malformed reply, changed process, or unverified socket produces unknown live settings or no result. This observation is sequential, not an atomic Redis snapshot, and it does not inspect keyspace or persistence files or prove that any write is durable.
+
+The WHM response is private and expires after 60 seconds. It contains only account name, backend, saved database count, fixed live classifications, service state, and sample time. The account-scoped root route has the normal broker rate limit. It does not edit configuration, restart a service, repair drift, or target EA Podman. Source fixtures exercise authorization, classification, drift, generation changes, client validation, and WHM rendering. Installed-package behavior still needs disposable-host validation.
 
 ## Candidate transitions
 
@@ -30,7 +36,7 @@ After interruption, timeout, ENOSPC, failed background save/rewrite, restart fai
 
 ## Release gates
 
-1. Define and test exact Redis and Valkey package versions and allowlisted directives; include their config-file and runtime behavior, restart requirement, RDB/AOF format, and disk ownership. The existing CI Redis 6.2.24 and Valkey 7.2.16 probes are candidates, not a support claim.
+1. Define and test exact Redis and Valkey package versions and allowlisted directives; include their config-file and runtime behavior, restart requirement, RDB/AOF format, and disk ownership. Redis 6.2.24 and Valkey 7.2.16 from prior isolated probes are candidates, not a support claim.
 2. Add account-scoped fixtures for high-index populated/empty databases, concurrent writers, stale preview, package-ceiling reduction, account rename/removal, reseller denial, config drift, ENOSPC, failed save/rewrite, partial restart, interruption at every durable phase, and uncertain rollback. No application key or value may enter status/audit output.
 3. Validate source-matched packages on a disposable cPanel host with a recoverable snapshot and **only explicitly owned test accounts**. Record version, service and filesystem effects, real disk pressure, restart/recovery, and sanitized results. A shared production host cannot establish the global release gate.
 4. Review data-retention and backup behavior before exposing any toggle. Keep database count and persistence labeled **host controlled** in the UI and feature matrix until all applicable gates pass.

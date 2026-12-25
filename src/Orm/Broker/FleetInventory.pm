@@ -111,6 +111,22 @@ sub transport_status {
     return { %{$result}, username => $username };
 }
 
+sub persistence_status {
+    my ($self, $username) = @_;
+    return _failure('invalid_request') if !defined($username) || ref($username)
+        || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
+    my $account = eval { $self->{resolver}->resolve_name($username) };
+    return _failure('account_unavailable') if ref($account) ne 'HASH'
+        || ($account->{name} // '') ne $username;
+    my $manager = $self->{instance_manager};
+    return _failure('operation_failed') if !defined($manager)
+        || !eval { $manager->can('persistence_status') };
+    my $result = eval { $manager->persistence_status($account) };
+    return _failure('instance_unavailable') if ref($result) ne 'HASH';
+    return $result if !$result->{success};
+    return { %{$result}, username => $username };
+}
+
 sub settings_preview {
     my ($self, $username) = @_;
     return _failure('invalid_request') if !defined($username) || ref($username)

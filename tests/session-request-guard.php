@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 22,
+$assert($actionReadCount($whmPage) === 23,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -192,7 +192,7 @@ $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
     'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
     'fleet.history', 'fleet.maintenance.cancel', 'fleet.maintenance.next', 'fleet.maintenance.start',
-    'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan',
+    'fleet.migrate', 'fleet.migration.preflight', 'fleet.persistence.status', 'fleet.recovery.repair', 'fleet.recovery.scan',
     'fleet.settings.apply', 'fleet.settings.preview', 'fleet.summary', 'fleet.support_export', 'fleet.transport.status',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
@@ -205,6 +205,7 @@ $guardedActions = [
     'fleet.summary' => 'if',
     'fleet.history' => 'if',
     'fleet.transport.status' => 'if',
+    'fleet.persistence.status' => 'if',
     'security.policy.update' => 'if',
     'security.report' => 'if',
     'fleet.control' => '$controlRequest',
