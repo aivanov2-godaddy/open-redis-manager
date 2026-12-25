@@ -159,4 +159,44 @@ assert_hang_bounded('identity lookup', sub {
     );
 });
 
+{
+    package Local::SlowAccountResolver;
+    sub new { return bless {}, $_[0] }
+    sub resolve_account { Time::HiRes::sleep(5); return { name => 'acct01', uid => 10001 } }
+}
+{
+    package Local::ReadyAccountResolver;
+    sub new { return bless {}, $_[0] }
+    sub resolve_account { return { name => 'acct01', uid => 10001 } }
+}
+{
+    package Local::SlowManagedRows;
+    sub new { return bless {}, $_[0] }
+    sub maintenance_rows { Time::HiRes::sleep(5); return [] }
+}
+
+assert_hang_bounded('account resolution', sub {
+    return Orm::Broker::FleetInventory->new(
+        instance_root => $inventory_root, expected_owner_uid => $<,
+        read_names => sub { return ('acct01') },
+        lookup_name => sub { return { uid => 10001 } },
+        resolver => Local::SlowAccountResolver->new(),
+        audit => sub { 1 },
+    );
+});
+
+# Manifest, systemd, and metrics reads are reached through maintenance_rows.
+# This synthetic stall proves worker isolation at that boundary, while the
+# installed substeps still require separate source-matched Linux validation.
+assert_hang_bounded('managed row reads', sub {
+    return Orm::Broker::FleetInventory->new(
+        instance_root => $inventory_root, expected_owner_uid => $<,
+        read_names => sub { return ('acct01') },
+        lookup_name => sub { return { uid => 10001 } },
+        resolver => Local::ReadyAccountResolver->new(),
+        instance_manager => Local::SlowManagedRows->new(),
+        audit => sub { 1 },
+    );
+});
+
 done_testing();
