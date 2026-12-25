@@ -1539,7 +1539,9 @@ WHM::header('Open Redis Manager', 0, 0);
                     <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
                       Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'recent sample (&lt;15 min)' : 'stale or unavailable' ?>.
                       Application connectivity: not checked.</p>
-                    <p>A sample may predate a restart or settings change; the current process generation is not verified.</p>
+                    <p>Service and configuration generation:
+                      <?php if (($entry['usage']['generation'] ?? null) === 'verified'): ?>matched to this sample<?php elseif (($entry['usage']['generation'] ?? null) === 'changed'): ?>changed since this sample<?php else: ?>unverified<?php endif; ?>.
+                      A match does not verify live Redis settings or application connectivity.</p>
                     <details><summary>Evidence: <?= (int) $healthGuidance['score']['evaluated_checks'] ?>/<?= (int) $healthGuidance['score']['total_checks'] ?> checks
                       <?php if ($healthGuidance['sample_age_seconds'] !== null): ?>· sample age <?= (int) $healthGuidance['sample_age_seconds'] ?> seconds<?php endif; ?>
                     </summary>

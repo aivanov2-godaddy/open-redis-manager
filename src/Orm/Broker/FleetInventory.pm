@@ -1275,9 +1275,12 @@ sub _valid_backup_entry {
 sub _valid_fleet_usage {
     my ($usage) = @_;
     return 0 if ref($usage) ne 'HASH';
-    return 0 if join(',', sort keys %{$usage}) ne join(',', sort qw(
-        connected_clients client_limit memory_limit_bytes memory_used_bytes sampled_at state
-    ));
+    my $keys = join(',', sort keys %{$usage});
+    return 0 if $keys ne 'client_limit,connected_clients,memory_limit_bytes,memory_used_bytes,sampled_at,state'
+        && $keys ne 'client_limit,connected_clients,generation,memory_limit_bytes,memory_used_bytes,sampled_at,state';
+    return 0 if exists($usage->{generation})
+        && (!defined($usage->{generation}) || ref($usage->{generation})
+            || $usage->{generation} !~ /\A(?:verified|changed|unknown)\z/);
     return 0 if !defined($usage->{state}) || ref($usage->{state})
         || $usage->{state} !~ /\A(?:fresh|stale|unknown)\z/;
     for my $field (qw(connected_clients client_limit memory_limit_bytes memory_used_bytes sampled_at)) {

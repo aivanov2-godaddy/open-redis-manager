@@ -320,6 +320,12 @@ $assert($badMetrics->request('instance.metrics') === null, 'Reject negative metr
 $staleMetricResponse = "{\"commands_per_second\":12,\"connected_clients\":3,\"keyspace_hits\":90,\"keyspace_misses\":10,\"memory_peak_bytes\":2097152,\"memory_used_bytes\":1048576,\"retained\":true,\"sampled_at\":1794760000,\"stale\":true,\"success\":true,\"uptime_seconds\":3600,\"version\":1}\n";
 $staleMetrics = new BrokerClient(static fn (string $request): string => $staleMetricResponse);
 $assert($staleMetrics->request('instance.metrics')['stale'] === true, 'Accept an exact validated stale metrics response.');
+$leakyStaleMetrics = new BrokerClient(static fn (string $request): string =>
+    str_replace('"stale":true', '"config_generation":"' . str_repeat('a', 64)
+        . '","process_generation":"' . str_repeat('b', 32) . '","stale":true', $staleMetricResponse)
+);
+$assert($leakyStaleMetrics->request('instance.metrics') === null,
+    'Reject private generation tokens in a stale metrics broker response.');
 $notRetainedStale = new BrokerClient(static fn (string $request): string =>
     str_replace('"retained":true', '"retained":false', $staleMetricResponse)
 );
@@ -492,7 +498,7 @@ $multiFrame = new BrokerClient(static fn (string $request): string =>
 $assert($multiFrame->request('instance.status') === null, 'Reject multiple response frames.');
 
 $fleetRequests = [];
-$fleetUsage = '"usage":{"connected_clients":3,"client_limit":100,"memory_limit_bytes":67108864,"memory_used_bytes":1048576,"sampled_at":1794760000,"state":"fresh"}';
+$fleetUsage = '"usage":{"connected_clients":3,"client_limit":100,"generation":"verified","memory_limit_bytes":67108864,"memory_used_bytes":1048576,"sampled_at":1794760000,"state":"fresh"}';
 $fleet = new BrokerClient(static function (string $request) use (&$fleetRequests, $fleetUsage): string {
     $fleetRequests[] = $request;
     return "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\",\"package_policy\":{\"backup_retention\":2,\"enabled\":true,\"max_clients\":40,\"max_databases\":6,\"max_memory_mib\":32,\"package_name\":\"starter\",\"source\":\"package\"}," . $fleetUsage . "}],\"offset\":30,\"success\":true,\"total\":31,\"version\":1}\n";
@@ -502,12 +508,19 @@ $assert($fleetRequests[0] === "{\"offset\":30,\"operation\":\"fleet.list\",\"ver
     'Send only the fixed fleet operation and bounded offset.');
 $assert($fleetPage['total'] === 31 && $fleetPage['entries'][0]['username'] === 'demo'
     && $fleetPage['entries'][0]['usage']['memory_used_bytes'] === 1048576
+    && $fleetPage['entries'][0]['usage']['generation'] === 'verified'
     && $fleetPage['entries'][0]['package_policy']['max_clients'] === 40,
     'Parse a fleet page with validated usage and package-policy context.');
+$legacyFleetUsage = str_replace('"generation":"verified",', '', $fleetUsage);
 $legacyFleet = new BrokerClient(static fn (string $request): string =>
-    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $fleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $legacyFleetUsage . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
 );
-$assert($legacyFleet->requestFleetPage(0) !== null, 'Accept a valid fleet page from an older broker without package context.');
+$assert($legacyFleet->requestFleetPage(0) !== null, 'Accept an older broker without generation or package context.');
+$badGeneration = str_replace('"generation":"verified"', '"generation":"forged"', $fleetUsage);
+$invalidGeneration = new BrokerClient(static fn (string $request): string =>
+    "{\"entries\":[{\"backend\":\"redis\",\"backups\":[],\"backups_available\":true,\"state\":\"running\",\"username\":\"demo\"," . $badGeneration . "}],\"offset\":0,\"success\":true,\"total\":1,\"version\":1}\n"
+);
+$assert($invalidGeneration->requestFleetPage(0) === null, 'Reject an unrecognized generation status.');
 $assert($fleet->requestFleetPage(-1) === null, 'Reject negative fleet offsets before sending.');
 
 $planRequests = [];
