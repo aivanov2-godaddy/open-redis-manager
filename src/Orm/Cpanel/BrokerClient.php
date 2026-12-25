@@ -486,6 +486,8 @@ final class BrokerClient
                 'invalid_request', 'not_authorized', 'operation_failed', 'invalid_destination', 'operation_in_progress', 'instance_unavailable',
                 'account_unavailable',
                 'instance_exists', 'storage_unavailable', 'backend_policy_required', 'backend_unavailable',
+                'backend_auto_unsupported', 'backend_auto_unknown', 'backend_auto_missing',
+                'backend_auto_incomplete', 'backend_auto_ambiguous',
                 'provider_policy_denied', 'provider_policy_unavailable',
                 'service_failed', 'not_configured', 'not_running', 'metrics_unavailable', 'rate_limited',
                 'configuration_unavailable', 'configuration_failed', 'configuration_storage_unavailable',

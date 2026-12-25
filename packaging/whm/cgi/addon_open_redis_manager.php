@@ -40,7 +40,7 @@ $selectableBackends = is_array($report)
     ? array_values(array_filter($report['backends'] ?? [], static fn (array $backend): bool => ($backend['status'] ?? null) === 'detected'))
     : [];
 $policyStore = new \Orm\Backend\BackendPolicyStore();
-$policy = $rootAuthorized ? $policyStore->selectedBackend() : null;
+$policy = $rootAuthorized ? $policyStore->selectedMode() : null;
 $providerPolicyStore = new \Orm\Backend\ProviderPolicyStore();
 $providerPolicy = $rootAuthorized ? $providerPolicyStore->load() : null;
 $securityReportPolicyStore = new \Orm\Security\WhmSecurityReportPolicyStore();
@@ -1809,6 +1809,8 @@ WHM::header('Open Redis Manager', 0, 0);
       <?php if ($policyMessage !== null): ?><p role="status"><?= htmlspecialchars($policyMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
       <?php if ($policy === null): ?>
         <p>No backend is selected yet. Choose an installed backend before users initialize instances. Existing services are never changed by this setting.</p>
+      <?php elseif ($policy === 'auto'): ?>
+        <p role="alert">Auto-detect is selected, but no host/package row has been validated for automatic provisioning. New native instances are blocked until root selects an explicit installed backend. Existing services are unchanged.</p>
       <?php else: ?>
         <p>New ORM instances will use <strong><?= htmlspecialchars(ucfirst($policy), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. Existing services are unchanged.</p>
       <?php endif; ?>
@@ -1826,6 +1828,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <button type="submit">Save backend choice</button>
       </form>
       <?php endif; ?>
+      <p>Auto-detect is not selectable yet: ORM has no reviewed host/package compatibility row. The broker fails closed if a version-2 Auto-detect policy is present.</p>
       <p>This setting selects the backend for future instances only. It does not install packages or migrate existing data.</p>
       <?php endif; ?>
     </section>

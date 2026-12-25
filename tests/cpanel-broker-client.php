@@ -454,6 +454,14 @@ $assert($failed->request('instance.provision') === [
     'error' => 'backend_policy_required',
     'version' => 1,
 ], 'Parse a known failure response.');
+$autoBlocked = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"backend_auto_unsupported\",\"success\":false,\"version\":1}\n"
+);
+$assert($autoBlocked->request('instance.provision') === [
+    'success' => false,
+    'error' => 'backend_auto_unsupported',
+    'version' => 1,
+], 'Surface a fixed Auto-detect refusal without raw discovery evidence.');
 $providerPolicyDenied = new BrokerClient(static fn (string $request): string =>
     "{\"error\":\"provider_policy_denied\",\"success\":false,\"version\":1}\n"
 );

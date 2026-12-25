@@ -4,13 +4,13 @@ declare(strict_types=1);
 namespace Orm\Backend;
 
 
-/** Root-owned selector for the backend used by future ORM instances. */
+/** Root-owned mode for future ORM-managed native instances. */
 final class BackendPolicyStore
 {
     private const PATH = '/etc/orm-backend-policy.json';
     private const MAX_BYTES = 4096;
 
-    public function selectedBackend(): ?string
+    public function selectedMode(): ?string
     {
         if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
             return null;
@@ -36,23 +36,46 @@ final class BackendPolicyStore
         if (!is_string($content) || strlen($content) > self::MAX_BYTES) {
             return null;
         }
+        return self::modeFromJson($content);
+    }
+
+    /** Legacy callers receive only a concrete backend, never an unresolved mode. */
+    public function selectedBackend(): ?string
+    {
+        $mode = $this->selectedMode();
+        return in_array($mode, ['redis', 'valkey'], true) ? $mode : null;
+    }
+
+    public static function modeFromJson(string $content): ?string
+    {
+        if (strlen($content) > self::MAX_BYTES) {
+            return null;
+        }
         try {
             $decoded = json_decode($content, true, 4, JSON_THROW_ON_ERROR);
         } catch (\Throwable) {
             return null;
         }
-        if (!is_array($decoded) || array_keys($decoded) !== ['backend', 'version']
-            || ($decoded['version'] ?? null) !== 1
-            || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)) {
+        if (!is_array($decoded)) {
             return null;
         }
-        return $decoded['backend'];
+        $keys = array_keys($decoded);
+        sort($keys);
+        if ($keys === ['backend', 'version'] && $decoded['version'] === 1
+            && in_array($decoded['backend'], ['redis', 'valkey'], true)) {
+            return $decoded['backend'];
+        }
+        if ($keys === ['mode', 'version'] && $decoded['version'] === 2
+            && in_array($decoded['mode'], ['auto', 'redis', 'valkey'], true)) {
+            return $decoded['mode'];
+        }
+        return null;
     }
 
-    public function select(string $backend): bool
+    public function select(string $mode): bool
     {
         if (!function_exists('posix_geteuid') || posix_geteuid() !== 0
-            || !in_array($backend, ['redis', 'valkey'], true)) {
+            || !in_array($mode, ['auto', 'redis', 'valkey'], true)) {
             return false;
         }
         $directory = dirname(self::PATH);
@@ -73,7 +96,11 @@ final class BackendPolicyStore
             if (!is_resource($handle)) {
                 return false;
             }
-            $content = json_encode(['backend' => $backend, 'version' => 1], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+            // Keep explicit selections readable by an older broker during a
+            // staged update or rollback. Only Auto-detect needs the v2 schema.
+            $record = $mode === 'auto' ? ['mode' => 'auto', 'version' => 2]
+                : ['backend' => $mode, 'version' => 1];
+            $content = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
             $written = fwrite($handle, $content);
             $flushed = fflush($handle);
             $synced = function_exists('fsync') ? fsync($handle) : true;
