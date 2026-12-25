@@ -23,6 +23,11 @@
     .app { padding: 15px; border: 1px solid #e3e8ef; border-radius: 11px; background: #fcfdff; }
     .app strong { display: block; font-size: 15px; } .app span { display: block; margin-top: 5px; color: #68778c; font-size: 13px; }
     .tag { display: inline-block; margin-top: 11px; padding: 3px 8px; border-radius: 999px; background: #fff4e5; color: #885200; font-size: 12px; font-weight: 650; }
+    .plugin { padding: 16px; border: 1px solid #e3e8ef; border-radius: 11px; background: #fcfdff; }
+    .plugin p { margin: 0 0 7px; } .plugin p:last-of-type { margin-bottom: 0; }
+    .feedback { display: grid; gap: 7px; margin-top: 14px; } .feedback label { font-weight: 700; }
+    .feedback select { width: 100%; padding: 10px 12px; border: 1px solid #bac6d5; border-radius: 7px; background: #fff; color: #1c293a; font: inherit; }
+    .feedback button { justify-self: start; padding: 10px 14px; border: 0; border-radius: 8px; background: #c92319; color: #fff; font: inherit; font-weight: 700; }
     .note { margin: 14px 0 0; color: #6e7b8e; font-size: 13px; }
     .button { display: inline-block; margin-top: 16px; padding: 10px 15px; border-radius: 8px; background: #c92319; color: #fff; font-weight: 700; text-decoration: none; }
     .metric { padding: 15px 0; border-bottom: 1px solid #edf0f4; } .metric:last-child { border-bottom: 0; }
@@ -51,6 +56,18 @@
         <div class="apps">
           <article class="app"><strong>WordPress</strong><span>Marker match in a cPanel domain root</span><b class="tag">Connection not verified</b></article>
           <article class="app"><strong>Laravel</strong><span>Marker match in a cPanel domain root</span><b class="tag">Connection not verified</b></article>
+        </div>
+        <h3>LiteSpeed Cache for WordPress</h3>
+        <div class="plugin">
+          <p><strong>Plugin marker:</strong> Entry file found in a verified WordPress root.</p>
+          <p><strong>Redis connection:</strong> Unverified. The file does not prove activation or Redis use.</p>
+          <b class="tag">Connection unverified</b>
+          <form class="feedback">
+            <label for="feedback">Correct or dismiss this suggestion</label>
+            <select id="feedback"><option>Use the marker result</option><option>I use LiteSpeed Cache (self-reported)</option><option>Dismiss this suggestion</option></select>
+            <button type="button">Save display preference</button>
+          </form>
+          <p class="note">Your choice only changes private ORM display metadata. It does not edit the site.</p>
         </div>
         <p class="note">ORM checks a fixed list of filesystem markers only. It does not read application files, secrets, or connection settings, and it does not edit your sites.</p>
         <a class="button" href="#">Scan again</a>
