@@ -1,0 +1,162 @@
+use strict;
+use warnings;
+use Test::More;
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
+use Fcntl qw(:flock);
+use IO::Select;
+use JSON::PP ();
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
+use lib 'src';
+use Orm::Broker::FleetInventory;
+use Orm::Broker::MaintenanceWorker;
+use Orm::Broker::Protocol qw(encode_response);
+
+our $id = 'a' x 32;
+my $start_frame = "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n";
+my $next_frame = "{\"job_id\":\"$id\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n";
+our %counts = map { $_ => 0 } qw(identity_unavailable manifest_unavailable
+    metrics_stale metrics_unavailable scan_unavailable service_failed service_running
+    service_stopped service_transitioning service_unavailable);
+
+my %partial_counts = %counts;
+$partial_counts{identity_unavailable} = 1;
+$partial_counts{scan_unavailable} = 1;
+my $partial_reply = {
+    success => JSON::PP::true, version => 1, job_id => $id,
+    coverage => 'partial', scanned => 2, total => 2, remaining => 0,
+    counts => \%partial_counts, entries => [{
+        username => 'acct01', backend => 'unknown', state => 'unavailable',
+        metrics_coverage => 'unknown', finding => 'scan_unavailable',
+    }], audit_logged => JSON::PP::true,
+};
+ok(Orm::Broker::MaintenanceWorker->validate_reply(encode_response($partial_reply),
+    { operation => 'fleet.maintenance.start' }, undef),
+    'partial page accepts bounded scan failure and omits unverified identity');
+my $missing_entry = JSON::PP->new->decode(encode_response($partial_reply));
+$missing_entry->{entries} = [];
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($missing_entry),
+    { operation => 'fleet.maintenance.start' }, undef),
+    'page cannot hide a verified candidate');
+my $exposed_identity = JSON::PP->new->decode(encode_response($partial_reply));
+$exposed_identity->{entries}->[0]->{finding} = 'identity_unavailable';
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($exposed_identity),
+    { operation => 'fleet.maintenance.start' }, undef),
+    'page cannot disclose an unverified candidate identity');
+
+if ($^O ne 'linux') {
+    note('fork and /proc descriptor isolation require Linux');
+    done_testing();
+    exit 0;
+}
+
+{
+    package Local::WorkerPages;
+    sub new { bless { page => 0 }, $_[0] }
+    sub maintenance_start { return $_[0]->_page() }
+    sub maintenance_next { return $_[0]->_page() }
+    sub maintenance_cancel {
+        return { success => JSON::PP::true, version => 1, cancelled => JSON::PP::true };
+    }
+    sub _page {
+        my ($self) = @_;
+        ++$self->{page};
+        my $number = $self->{page};
+        my %counts = %::counts;
+        $counts{service_running} = $number;
+        return {
+            success => JSON::PP::true, version => 1, job_id => $::id,
+            coverage => $number == 2 ? 'complete' : 'partial',
+            scanned => $number, total => 2, remaining => 2 - $number,
+            counts => \%counts, entries => [{
+                username => "acct0$number", backend => 'redis', state => 'running',
+                metrics_coverage => 'fresh', finding => 'service_running',
+            }], audit_logged => JSON::PP::true,
+        };
+    }
+}
+
+sub read_page {
+    my ($worker) = @_;
+    my $selector = IO::Select->new($worker->{socket});
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
+    while (clock_gettime(CLOCK_MONOTONIC) < $deadline) {
+        next if !$selector->can_read(0.05);
+        my ($status, $reply) = $worker->read_reply();
+        return $reply if $status eq 'ready';
+        return undef if $status eq 'error';
+    }
+    return undef;
+}
+
+my $root = tempdir(CLEANUP => 1);
+open(my $lock, '>', "$root/admission.lock") or die 'cannot create fixture lock';
+flock($lock, LOCK_SH) or die 'cannot hold fixture lock';
+my $worker = Orm::Broker::MaintenanceWorker->spawn(sub { Local::WorkerPages->new() });
+ok($worker && !$worker->{dead}, 'spawned isolated worker');
+ok($worker->send_request($start_frame), 'sent bounded start frame');
+my $first_raw = read_page($worker);
+ok(defined($first_raw), 'first page returned');
+my $first = Orm::Broker::MaintenanceWorker->validate_reply($first_raw,
+    { operation => 'fleet.maintenance.start' }, undef);
+ok($first, 'first page validated');
+is($first->{state}->{scanned}, 1, 'first count committed once');
+close($lock);
+open(my $exclusive, '+<', "$root/admission.lock") or die 'cannot reopen fixture lock';
+ok(flock($exclusive, LOCK_EX | LOCK_NB), 'worker closed inherited admission descriptor');
+close($exclusive);
+
+ok($worker->send_request($next_frame), 'sent next frame');
+my $second_raw = read_page($worker);
+my $second = Orm::Broker::MaintenanceWorker->validate_reply($second_raw,
+    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state});
+ok($second, 'next page validated');
+is($second->{state}->{scanned}, 2, 'counts advance without duplicate processing');
+
+my $duplicate = JSON::PP->new->decode($second_raw);
+$duplicate->{entries}->[0]->{username} = 'acct01';
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($duplicate),
+    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state}),
+    'repeated account across pages is rejected');
+my $regressed = JSON::PP->new->decode($second_raw);
+$regressed->{counts}->{service_running} = 1;
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($regressed),
+    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state}),
+    'inconsistent cumulative counts are rejected');
+$worker->stop();
+
+sub assert_hang_bounded {
+    my ($label, $factory) = @_;
+    my $hung = Orm::Broker::MaintenanceWorker->spawn($factory);
+    ok($hung && !$hung->{dead}, "$label worker spawned");
+    ok($hung->send_request($start_frame), "$label request dispatched without waiting");
+    my $selector = IO::Select->new($hung->{socket});
+    my $before = clock_gettime(CLOCK_MONOTONIC);
+    ok(!$selector->can_read(0.2), "$label cannot block the parent event loop");
+    $hung->stop();
+    my $until = clock_gettime(CLOCK_MONOTONIC) + 2;
+    sleep(0.01) until $hung->reap() || clock_gettime(CLOCK_MONOTONIC) >= $until;
+    ok(!defined($hung->{pid}), "$label worker killed and reaped");
+    cmp_ok(clock_gettime(CLOCK_MONOTONIC) - $before, '<', 2.5,
+        "$label parent deadline remains bounded");
+}
+
+my $inventory_root = "$root/instances";
+make_path("$inventory_root/acct01", { mode => 0700 });
+assert_hang_bounded('enumeration', sub {
+    return Orm::Broker::FleetInventory->new(
+        instance_root => $inventory_root, expected_owner_uid => $<,
+        read_names => sub { sleep(5); return ('acct01') },
+        audit => sub { 1 },
+    );
+});
+assert_hang_bounded('identity lookup', sub {
+    return Orm::Broker::FleetInventory->new(
+        instance_root => $inventory_root, expected_owner_uid => $<,
+        read_names => sub { return ('acct01') },
+        lookup_name => sub { sleep(5); return { uid => 10001 } },
+        audit => sub { 1 },
+    );
+});
+
+done_testing();

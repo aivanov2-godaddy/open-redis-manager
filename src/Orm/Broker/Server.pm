@@ -15,6 +15,7 @@ use Orm::Broker::Handler;
 use Orm::Broker::PeerCredentials;
 use Orm::Broker::InstanceManager;
 use Orm::Broker::FleetInventory;
+use Orm::Broker::MaintenanceWorker;
 use Orm::Broker::ProviderPolicy;
 use Orm::Broker::ProviderEventConfig;
 use Orm::Broker::ProviderEventQueue;
@@ -25,6 +26,7 @@ my $MAX_CLIENTS = 64;
 my $CLIENT_TIMEOUT_SECONDS = 5;
 my $IDENTITY_RATE_LIMIT_PER_SECOND = 16;
 my $MUTATION_RATE_LIMIT_PER_SECOND = 2;
+my $MAINTENANCE_REQUEST_DEADLINE_SECONDS = 12;
 
 sub run {
     my ($class, %args) = @_;
@@ -98,10 +100,23 @@ sub run {
     my %clients;
     my %rates;
     my $last_rate_prune = clock_gettime(CLOCK_MONOTONIC);
+    my ($maintenance_worker, $maintenance_pending, $maintenance_state);
 
     while (1) {
         my $now = clock_gettime(CLOCK_MONOTONIC);
+        if ($maintenance_pending && $now >= $maintenance_pending->{deadline}) {
+            $selector->remove($maintenance_worker->{socket}) if defined($maintenance_worker->{socket});
+            $maintenance_worker->stop();
+            _maintenance_failed($selector, \%clients, $maintenance_pending);
+            $maintenance_pending = undef;
+            $maintenance_state = undef;
+        }
+        if ($maintenance_worker && !$maintenance_pending && $maintenance_worker->reap()) {
+            $maintenance_worker = undef;
+            $maintenance_state = undef;
+        }
         for my $fd (keys %clients) {
+            next if $maintenance_pending && $fd == $maintenance_pending->{fd};
             if ($now - $clients{$fd}->{accepted_at} > $CLIENT_TIMEOUT_SECONDS) {
                 _close_client($selector, \%clients, $fd);
             }
@@ -109,6 +124,30 @@ sub run {
 
         my @readable = $selector->can_read(0.1);
         for my $ready (@readable) {
+            next if !defined(fileno($ready));
+            if ($maintenance_pending && defined($maintenance_worker->{socket})
+                && fileno($ready) == fileno($maintenance_worker->{socket})) {
+                my ($status, $reply) = $maintenance_worker->read_reply();
+                next if $status eq 'pending';
+                my $validated = $status eq 'ready' && clock_gettime(CLOCK_MONOTONIC) < $maintenance_pending->{deadline}
+                    ? Orm::Broker::MaintenanceWorker->validate_reply(
+                        $reply, $maintenance_pending->{request}, $maintenance_state)
+                    : undef;
+                $selector->remove($maintenance_worker->{socket});
+                if (!$validated) {
+                    $maintenance_worker->stop();
+                    _maintenance_failed($selector, \%clients, $maintenance_pending);
+                    $maintenance_state = undef;
+                } else {
+                    $maintenance_state = $validated->{state};
+                    $maintenance_worker->stop() if $validated->{retire};
+                    close($maintenance_pending->{lock});
+                    _write_and_close_encoded($selector, \%clients,
+                        $maintenance_pending->{fd}, $validated->{raw});
+                }
+                $maintenance_pending = undef;
+                next;
+            }
             if (fileno($ready) == fileno($server)) {
                 my $client = $server->accept();
                 next if !$client;
@@ -154,6 +193,15 @@ sub run {
                 if (!$request) {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'invalid_request', success => JSON::PP::false, version => 1,
+                    });
+                    next;
+                }
+                # Other handlers may block in NSS or systemd. While a page is
+                # pending, serve only bounded rejection frames so the parent's
+                # monotonic worker deadline remains authoritative.
+                if ($maintenance_pending) {
+                    _write_and_close($selector, \%clients, $fd, {
+                        error => 'operation_in_progress', success => JSON::PP::false, version => 1,
                     });
                     next;
                 }
@@ -256,6 +304,39 @@ sub run {
                             if !_rate_allowed(\%rates, $peer_uid, $now, 1, $root_read, 60, $bucket);
                     }
                     $request->{rate_limited_targets} = \%rate_limited;
+                }
+                if ($peer_uid == 0 && $request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+                    if (!$maintenance_worker) {
+                        $maintenance_worker = Orm::Broker::MaintenanceWorker->spawn(sub {
+                            my $worker_resolver = Orm::Broker::AccountResolver->new(account_root => $account_root);
+                            my $worker_policy = Orm::Broker::ProviderPolicy->new();
+                            my $worker_manager = Orm::Broker::InstanceManager->new(
+                                resolver => $worker_resolver, provider_policy => $worker_policy,
+                                quota_lock_path => "$runtime_dir/reseller-quota.lock",
+                            );
+                            return Orm::Broker::FleetInventory->new(
+                                resolver => $worker_resolver, instance_manager => $worker_manager,
+                                provider_policy => $worker_policy,
+                            );
+                        });
+                    }
+                    if (!$maintenance_worker || $maintenance_worker->{dead}
+                        || !$maintenance_worker->send_request($frame)) {
+                        $maintenance_worker->stop() if $maintenance_worker;
+                        close($admission_lock);
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'operation_failed', success => JSON::PP::false, version => 1,
+                        });
+                        $maintenance_state = undef;
+                        next;
+                    }
+                    $selector->remove($clients{$fd}->{socket});
+                    $selector->add($maintenance_worker->{socket});
+                    $maintenance_pending = {
+                        fd => $fd, lock => $admission_lock, request => $request,
+                        deadline => clock_gettime(CLOCK_MONOTONIC) + $MAINTENANCE_REQUEST_DEADLINE_SECONDS,
+                    };
+                    next;
                 }
                 my $response = Orm::Broker::Handler->handle_frame(
                     $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
@@ -527,6 +608,7 @@ sub _write_and_close {
 sub _write_and_close_encoded {
     my ($selector, $clients, $fd, $response) = @_;
     if (defined($response) && exists($clients->{$fd})) {
+        local $SIG{PIPE} = 'IGNORE';
         my $socket = $clients->{$fd}->{socket};
         my $written = syswrite($socket, $response);
         if (defined($written) && $written < length($response)) {
@@ -540,6 +622,14 @@ sub _write_and_close_encoded {
         }
     }
     _close_client($selector, $clients, $fd);
+}
+
+sub _maintenance_failed {
+    my ($selector, $clients, $pending) = @_;
+    close($pending->{lock});
+    _write_and_close($selector, $clients, $pending->{fd}, {
+        error => 'operation_failed', success => JSON::PP::false, version => 1,
+    });
 }
 
 sub _close_client {
