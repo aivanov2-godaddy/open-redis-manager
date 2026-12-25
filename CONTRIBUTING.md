@@ -35,11 +35,15 @@ Run the repository checks before opening or updating a pull request:
 ```sh
 python -m pip install pre-commit==4.7.0
 pre-commit install
-pre-commit run --all-files
-bash -n packaging/install.sh packaging/uninstall.sh packaging/lib.sh
+python scripts/check-source.py
 ```
 
-The pre-commit checks validate whitespace, YAML/JSON, PHP syntax and the cPanel account-context checks. GitHub Actions runs the same hooks plus shell syntax validation on pushes and pull requests.
+The [source-check command](docs/validation/source-checks.md) runs pre-commit,
+shell and Perl syntax, and an explicit allowlist of deterministic PHP contracts.
+GitHub Actions workflows were removed from this repository in December 2026;
+pull requests currently have no automatic Quality check. A local pass covers
+only the current machine and runtimes. Privileged packaging, systemd, Linux
+permission, and live Redis/Valkey gates need separate isolated Linux evidence.
 
 ## Security reports
 
