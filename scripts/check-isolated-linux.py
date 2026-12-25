@@ -1,0 +1,719 @@
+#!/usr/bin/env python3
+"""Run ORM's privileged Linux fixtures only inside a verified disposable guest.
+
+This is an Actions-free runner. It deliberately refuses cPanel/WHM hosts, host
+mounts, non-local Docker daemons, and a dirty checkout. It is not an installed
+cPanel validation harness.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from runpy import run_path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ATTESTATION = Path("/run/orm-qa-disposable.json")
+PURPOSE = "open-redis-manager-disposable-linux-quality"
+ACK = "I-VERIFIED-THIS-EMPTY-DISPOSABLE-ORM-QA-GUEST"
+GROUPS = {
+    name: {"pass": 0, "fail": 0, "skip": 0}
+    for name in ("preflight", "source", "php", "perl", "shell", "supplemental", "systemd", "live")
+}
+CURRENT_GROUP = "preflight"
+IMAGE_ROWS = (
+    (
+        "redis",
+        "redis:6.2.24@sha256:3ca11d45e3d9521690938b1d708ff1ab2caaeffe0bef5f7848a9f20ad0f166e5",
+        "redis-server",
+        "redis-cli",
+        "ea-redis62.ormtest.01",
+    ),
+    (
+        "valkey",
+        "valkey/valkey:7.2.16@sha256:ccf99b64e9913e1624f89e7103b46fb2a0e68adcfd309d4b0f15517b64e14360",
+        "valkey-server",
+        "valkey-cli",
+        "ea-valkey72.ormtest.01",
+    ),
+)
+
+# Audited former Quality-job Perl fixtures. The live probe is deliberately
+# separate and runs only after this runner starts its own pinned container.
+# Review new tests before extending this list; never execute tests/*.t here.
+PERL_FIXTURES = (
+    "tests/account-removal.t",
+    "tests/broker.t",
+    "tests/fleet-history.t",
+    "tests/fleet-inventory.t",
+    "tests/fleet-metrics-window.t",
+    "tests/instance-manifest.t",
+    "tests/latency-probe.t",
+    "tests/podman-metrics-collector.t",
+    "tests/podman-metrics-snapshot-validation.t",
+    "tests/provider-event-admin.t",
+    "tests/provider-event-config.t",
+    "tests/provider-event-emitter.t",
+    "tests/provider-event-endpoint.t",
+    "tests/provider-event-handler.t",
+    "tests/provider-event-queue.t",
+    "tests/provider-event-transport.t",
+    "tests/provider-events.t",
+    "tests/reseller-policy.t",
+    "tests/slowlog-reader.t",
+    "tests/whm-support-export.t",
+)
+
+# Each script uses a synthetic fixture on an isolated guest. Some require root
+# and can create fake /usr/local/cpanel paths, so the preflight is mandatory.
+SHELL_FIXTURES = (
+    "tests/packaging-upgrade-journal-digest.sh",
+    "tests/packaging-install.sh",
+    "tests/packaging-guards.sh",
+    "tests/packaging-lifecycle-lock.sh",
+    "tests/packaging-maintenance-idle.sh",
+    "tests/packaging-maintenance-coordinator.sh",
+    "tests/packaging-manifest.sh",
+    "tests/packaging-release-verification.sh",
+    "tests/packaging-release-build.sh",
+    "tests/packaging-release-archive.sh",
+    "tests/packaging-release-apply.sh",
+    "tests/packaging-release-apply-job.sh",
+    "tests/packaging-upgrade.sh",
+    "tests/packaging-stale-updates.sh",
+    "tests/account-create-hook-registration.sh",
+    "tests/account-remove-hook-registration.sh",
+)
+SUPPLEMENTAL_CASES = (
+    ("python", "tests/packaging-fixture-identity.py", "--self-test"),
+    ("python", "tests/cpanel-live-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-session-token-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-auth-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-auth-smoke-checks.py"),
+    ("python", "tests/cpanel-live-config-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-config-smoke-checks.py"),
+    ("python", "tests/cpanel-live-smoke-checks.py"),
+    ("python", "tests/cpanel-live-isolation-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-isolation-smoke-checks.py"),
+    ("python", "tests/cpanel-live-podman-lifecycle-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-podman-lifecycle-smoke-checks.py"),
+    ("python", "tests/cpanel-live-podman-web-isolation-smoke.py", "--help"),
+    ("python", "tests/cpanel-live-podman-web-isolation-smoke-checks.py"),
+    ("php", "tests/whm-live-security-report-form.php", "--help"),
+    ("python", "tests/whm-live-partial-podman-coverage.py", "--help"),
+    ("php", "tests/whm-live-diagnostics-form.php", "--help"),
+    ("php", "tests/whm-live-recovery-form.php", "--help"),
+    ("php", "tests/whm-live-update-reconciliation.php", "--help"),
+    ("php", "tests/whm-live-update-reconciliation.php", "--self-test"),
+    ("python", "tests/whm-live-update-reconciliation-checks.py"),
+    ("python", "tests/whm-live-diagnostics-form-checks.py"),
+    ("python", "tests/packaging-live-populated-data-uninstall.py", "--help"),
+    ("python", "tests/packaging-live-populated-data-uninstall.py", "--self-test"),
+)
+SYSTEMD_UNITS = (
+    "packaging/systemd/orm-broker.service",
+    "packaging/systemd/orm-instance@.service",
+    "packaging/systemd/orm-metrics-collect@.service",
+    "packaging/systemd/orm-metrics-collect@.timer",
+    "packaging/systemd/orm-provider-events.service",
+    "packaging/systemd/orm-provider-events.timer",
+    "packaging/systemd/orm-podman-metrics.service",
+    "packaging/systemd/orm-podman-metrics.timer",
+)
+STAGED_BINARIES = (
+    ("bin/orm-instance-launcher.pl", "orm-instance-launcher"),
+    ("bin/orm-metrics-collect.pl", "orm-metrics-collect.pl"),
+    ("bin/orm-provider-events-worker.pl", "orm-provider-events-worker.pl"),
+    ("bin/orm-podman-metrics-collect.pl", "orm-podman-metrics-collect.pl"),
+)
+FOOTPRINTS = (
+    "/usr/local/cpanel",
+    "/var/cpanel",
+    "/etc/cpupdate.conf",
+    "/etc/wwwacct.conf",
+    "/etc/trueuserdomains",
+    "/etc/trueuserowners",
+    "/etc/orm-instances",
+    "/var/lib/orm-instances",
+    "/var/lib/orm-events",
+    "/run/orm",
+    "/etc/systemd/system/orm-broker.service",
+)
+CUSTOMER_DATA_ROOTS = ("/home", "/srv", "/var/www", "/var/lib/mysql", "/var/lib/pgsql", "/var/lib/redis", "/data")
+
+
+class GateError(RuntimeError):
+    """A preflight, fixture, or verification gate failed."""
+
+
+def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
+    # Avoid inherited Git repository/config overrides in nested Git calls.
+    # Removing environment values changes no repository or user config file.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None,
+            announce: bool = True, forbid_tap_skip: bool = False,
+            uid: int | None = None, gid: int | None = None) -> str:
+    """Run a fixed argv in a new process group; never interpolate shell input."""
+    try:
+        process = subprocess.Popen(
+            args,
+            cwd=ROOT,
+            env=env or safe_environment(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+            user=uid,
+            group=gid,
+            extra_groups=() if uid is not None else None,
+        )
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            # Kill the whole group before reaping the leader. A fixture child
+            # can outlive its parent and keep the output pipe open; a TERM
+            # grace period would leave an uncooperative child running.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                raise GateError(f"{label}: timed out and group did not drain; discard the disposable guest") from exc
+            raise GateError(f"{label}: timed out; discard the disposable guest") from exc
+    except OSError as exc:
+        raise GateError(f"{label}: command unavailable") from exc
+    if process.returncode != 0:
+        # Raw fixture output stays on the disposable guest. Do not accidentally
+        # publish account names, paths, or raw logs in a PR or issue.
+        raise GateError(f"{label}: exit {process.returncode}; output withheld, rerun only inside the disposable guest")
+    if forbid_tap_skip:
+        skipped = len(re.findall(r"(?im)^\s*ok\s+\d+\b[^\n]*#\s*skip\b", output))
+        if re.search(r"(?im)^\s*1\.\.0\s*#\s*skip\b", output):
+            skipped += 1
+        GROUPS[CURRENT_GROUP]["skip"] += skipped
+        if skipped:
+            raise GateError(f"{label}: {skipped} required TAP checks skipped")
+    GROUPS[CURRENT_GROUP]["pass"] += 1
+    if announce:
+        print(f"PASS {label}", flush=True)
+    return output
+
+
+def git_bytes(*args: str) -> bytes:
+    try:
+        return subprocess.run(
+            ["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=safe_environment(), timeout=30,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise GateError("git source identity unavailable") from exc
+
+
+def source_identity() -> tuple[str, str]:
+    if git_bytes("status", "--porcelain=v1", "-z", "--untracked-files=all"):
+        raise GateError("source checkout has tracked changes or untracked files")
+    head = git_bytes("rev-parse", "HEAD").decode("ascii").strip()
+    tree = git_bytes("rev-parse", "HEAD^{tree}").decode("ascii").strip()
+    return head, tree
+
+
+def mount_rows() -> list[tuple[str, str]]:
+    rows = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            raise GateError("cannot parse guest mount inventory")
+        fields = before.split()
+        details = after.split()
+        if len(fields) < 5 or not details:
+            raise GateError("cannot parse guest mount inventory")
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        rows.append((point, details[0]))
+    return rows
+
+
+def check_mounts() -> list[tuple[str, str]]:
+    rows = mount_rows()
+    for point, filesystem in rows:
+        if filesystem.lower() in {"drvfs", "9p", "virtiofs", "fuse.wslfs"}:
+            raise GateError("host-shared filesystem is mounted in guest")
+        if point in {"/mnt", "/run/desktop", "/run/host"} or point.startswith(
+            ("/mnt/", "/run/desktop/", "/run/host/")
+        ):
+            raise GateError("host or shared mount path is visible in guest")
+    if not any(point == "/" for point, _ in rows):
+        raise GateError("guest root mount is not identifiable")
+    return rows
+
+
+def guest_type() -> str:
+    os_release = Path("/proc/sys/kernel/osrelease").read_text().lower()
+    container = subprocess.run(
+        ["systemd-detect-virt", "--container"], capture_output=True, text=True,
+        check=False, timeout=10,
+    )
+    container_name = container.stdout.strip().lower() if container.returncode == 0 else ""
+    wsl2 = "microsoft-standard-wsl2" in os_release
+    if wsl2 and container_name in {"", "wsl"}:
+        return "wsl2"
+    if container_name:
+        raise GateError("nested/container execution may expose a host Docker socket")
+    vm = subprocess.run(
+        ["systemd-detect-virt", "--vm"], capture_output=True, text=True,
+        check=False, timeout=10,
+    )
+    if vm.returncode != 0 or vm.stdout.strip().lower() in {"", "none"}:
+        raise GateError("a separate disposable Linux VM or clean WSL2 distro is required")
+    return "vm"
+
+
+def check_footprints() -> None:
+    for name in FOOTPRINTS:
+        path = Path(name)
+        if path.exists() or path.is_symlink():
+            raise GateError("cPanel, ORM, or customer data footprint detected")
+    for name in CUSTOMER_DATA_ROOTS:
+        path = Path(name)
+        if path.is_symlink() or (path.is_dir() and any(path.iterdir())) or (path.exists() and not path.is_dir()):
+            raise GateError("guest has an existing account or customer-data directory")
+    import pwd  # POSIX-only; Linux platform guard runs before this function.
+
+    if any(entry.pw_uid >= 1000 and entry.pw_uid != 65534 for entry in pwd.getpwall()):
+        raise GateError("guest has a non-system account; use an empty disposable rootfs")
+    processes = command("process inventory", ["ps", "-eo", "comm="], announce=False)
+    forbidden = {"cpsrvd", "cpaneld", "whostmgrd", "orm-broker", "redis-server", "valkey-server"}
+    if any(name.strip() in forbidden for name in processes.splitlines()):
+        raise GateError("cPanel/ORM/backend service process detected")
+
+
+def check_guest() -> tuple[str, str, str]:
+    if platform.system() != "Linux":
+        raise GateError("Linux guest required; no privileged test was run")
+    if os.geteuid() != 0:
+        raise GateError("root inside a disposable guest is required")
+    if sys.version_info[:2] != (3, 12):
+        raise GateError("Python 3.12 is required for former Quality-job parity")
+    guest = guest_type()
+    check_mounts()
+    if guest == "wsl2" and (os.environ.get("WSL_INTEROP") or Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists()):
+        raise GateError("WSL Windows executable interop is enabled; disable it in the disposable distro")
+    check_footprints()
+    head, tree = source_identity()
+    return guest, head, tree
+
+
+def attest(guest: str, head: str, tree: str) -> None:
+    if ATTESTATION.exists() or ATTESTATION.is_symlink():
+        raise GateError("disposable guest attestation already exists; use a fresh guest")
+    run = Path("/run")
+    info = run.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+        raise GateError("/run must be a root-owned guest directory")
+    issued = int(time.time())
+    data = {
+        "purpose": PURPOSE,
+        "guest": guest,
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "head": head,
+        "tree": tree,
+        "issued_at": issued,
+        "expires_at": issued + 4 * 3600,
+    }
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(ATTESTATION, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, sort_keys=True)
+            handle.write("\n")
+    except BaseException:
+        ATTESTATION.unlink(missing_ok=True)
+        raise
+    print(f"ATTESTED disposable {guest} guest for HEAD {head}; no fixture ran")
+
+
+def verify_attestation(guest: str, head: str, tree: str) -> None:
+    try:
+        info = ATTESTATION.lstat()
+    except FileNotFoundError as exc:
+        raise GateError("fresh root-owned guest attestation is missing") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
+        raise GateError("guest attestation has unsafe ownership or mode")
+    try:
+        data = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise GateError("guest attestation is unreadable") from exc
+    expected = {"purpose", "guest", "boot_id", "head", "tree", "issued_at", "expires_at"}
+    if not isinstance(data, dict) or set(data) != expected:
+        raise GateError("guest attestation fields differ from reviewed schema")
+    now = int(time.time())
+    if (data["purpose"] != PURPOSE or data["guest"] != guest or data["head"] != head
+            or data["tree"] != tree or data["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            or type(data["issued_at"]) is not int or type(data["expires_at"]) is not int
+            or not now - 4 * 3600 <= data["issued_at"] <= now
+            or not now < data["expires_at"] <= data["issued_at"] + 4 * 3600):
+        raise GateError("guest attestation is stale or does not bind this boot and source")
+
+
+def require_commands() -> dict[str, str]:
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep"):
+        if not shutil.which(name):
+            raise GateError(f"required disposable-guest tool missing: {name}")
+    pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
+    if pre_commit_version != "pre-commit 4.7.0":
+        raise GateError("pre-commit 4.7.0 is required for former Quality-job parity")
+    command("Perl TLS dependency", ["perl", "-MIO::Socket::SSL", "-e", "1"], announce=False)
+    php_bins = {}
+    for version in ("8.1", "8.4", "8.5"):
+        binary = shutil.which(f"php{version}")
+        if not binary:
+            raise GateError(f"PHP {version} interpreter missing")
+        reported = command(
+            f"PHP {version} identity", [binary, "-r", "echo PHP_MAJOR_VERSION, '.', PHP_MINOR_VERSION;"],
+            announce=False,
+        ).strip()
+        if reported != version:
+            raise GateError(f"PHP {version} interpreter reports a different version")
+        php_bins[version] = binary
+    default = command(
+        "default PHP identity", ["php", "-r", "echo PHP_MAJOR_VERSION, '.', PHP_MINOR_VERSION;"],
+        announce=False,
+    ).strip()
+    if default != "8.1":
+        raise GateError("default php must be PHP 8.1 for former Quality-job parity")
+    return php_bins
+
+
+def check_local_docker(mounts: list[tuple[str, str]]) -> None:
+    if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
+        raise GateError("remote or overridden Docker context is forbidden")
+    socket = Path("/var/run/docker.sock")
+    try:
+        resolved = socket.resolve(strict=True)
+        info = resolved.stat()
+    except OSError as exc:
+        raise GateError("local guest Docker socket is missing") from exc
+    if resolved != Path("/run/docker.sock") or not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0:
+        raise GateError("Docker socket is not the local root-owned guest socket")
+    if any(point in {"/run/docker.sock", "/var/run/docker.sock"} for point, _ in mounts):
+        raise GateError("Docker socket is bind-mounted from outside the guest")
+    endpoint = command(
+        "Docker endpoint", ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        announce=False,
+    ).strip()
+    if endpoint not in {"unix:///var/run/docker.sock", "unix:///run/docker.sock"}:
+        raise GateError("Docker endpoint is not the local guest socket")
+    command("local Docker daemon", ["docker", "info", "--format", "{{.Name}}"], announce=False)
+    daemon = command("guest dockerd process", ["pgrep", "-x", "dockerd"], announce=False).strip()
+    if not daemon:
+        raise GateError("no dockerd process lives inside this guest")
+    current_mount_ns = os.readlink("/proc/self/ns/mnt")
+    if not any(
+        os.readlink(f"/proc/{pid}/ns/mnt") == current_mount_ns
+        for pid in daemon.splitlines() if pid.isdecimal() and Path(f"/proc/{pid}/ns/mnt").exists()
+    ):
+        raise GateError("dockerd is outside the guest mount namespace")
+    if command("existing Docker containers", ["docker", "ps", "-aq"], announce=False).strip():
+        raise GateError("Docker has pre-existing containers; use an empty disposable guest")
+    for backend, image, *_ in IMAGE_ROWS:
+        command(f"pinned {backend} image available", ["docker", "image", "inspect", image], announce=False)
+
+
+def tracked_php() -> list[str]:
+    paths = git_bytes("ls-files", "-z", "--", "*.php")
+    files = [part.decode("utf-8") for part in paths.split(b"\0") if part]
+    if not files:
+        raise GateError("tracked PHP source list is empty")
+    return files
+
+
+def require_unprivileged_source() -> tuple[int, int]:
+    import pwd  # POSIX-only; Linux platform guard runs before this function.
+
+    try:
+        account = pwd.getpwnam("nobody")
+    except KeyError as exc:
+        raise GateError("guest-only nobody user is required for PHP compatibility") from exc
+    if account.pw_uid == 0 or account.pw_gid == 0:
+        raise GateError("guest-only PHP test user unexpectedly has root identity")
+    for directory in (ROOT, *ROOT.parents):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o001):
+            raise GateError("source directory is not root-owned, read-only, and searchable by guest test user")
+    git_dir = (ROOT / ".git").lstat()
+    if not stat.S_ISDIR(git_dir.st_mode) or git_dir.st_uid != 0 or stat.S_IMODE(git_dir.st_mode) & 0o022:
+        raise GateError("an in-tree root-owned read-only Git directory is required")
+    checked_directories = {ROOT}
+    for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
+        path = ROOT / os.fsdecode(relative)
+        for directory in path.parents:
+            if directory == ROOT:
+                break
+            if directory in checked_directories:
+                continue
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o001):
+                raise GateError("tracked source directory is writable by guest test user")
+            checked_directories.add(directory)
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o004):
+            raise GateError("tracked source is not root-owned and read-only to guest test user")
+    return account.pw_uid, account.pw_gid
+
+
+def php_compatibility(php_bins: dict[str, str]) -> None:
+    uid, gid = require_unprivileged_source()
+    cases = run_path(str(ROOT / "scripts/check-source.py"))["PHP_CASES"]
+    files = tracked_php()
+    fixture = Path(tempfile.mkdtemp(prefix="orm-quality-user.", dir="/run"))
+    try:
+        fixture.chown(uid, gid)
+        fixture.chmod(0o700)
+        env = safe_environment({"HOME": str(fixture), "TMPDIR": str(fixture)})
+        for version, binary in php_bins.items():
+            for path in files:
+                command(f"PHP {version} syntax {path}", [binary, "-l", path], timeout=30,
+                        announce=False, uid=uid, gid=gid, env=env)
+            for case in cases:
+                command(f"PHP {version} contract {' '.join(case)}", [binary, *case], timeout=180,
+                        announce=False, uid=uid, gid=gid, env=env)
+            print(f"PASS unprivileged PHP {version}: {len(files)} syntax checks, {len(cases)} deterministic contracts")
+    finally:
+        if fixture.parent != Path("/run") or not fixture.name.startswith("orm-quality-user."):
+            raise GateError("unprivileged PHP fixture escaped reviewed /run scope")
+        info = fixture.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            raise GateError("unprivileged PHP fixture changed type or owner")
+        shutil.rmtree(fixture)
+
+
+def perl_fixtures() -> None:
+    for path in PERL_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed Perl fixture missing: {path}")
+        command(f"Perl fixture {path}", ["prove", "-v", "-I", "src", path], timeout=420,
+                forbid_tap_skip=True)
+
+
+def shell_fixtures() -> None:
+    for path in SHELL_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed shell fixture missing: {path}")
+        timeout = 2700 if path == "tests/packaging-upgrade.sh" else 900
+        command(f"shell fixture {path}", ["bash", path], timeout=timeout)
+
+
+def supplemental_cases() -> None:
+    for language, path, *arguments in SUPPLEMENTAL_CASES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed supplemental fixture missing: {path}")
+        binary = sys.executable if language == "python" else "php"
+        command(f"supplemental {path} {' '.join(arguments)}", [binary, path, *arguments], timeout=180)
+
+
+def systemd_verification() -> None:
+    # This path must not exist before staging. The root-owned guest is destroyed
+    # after the run; cleanup here removes only the four files this function made.
+    cpanel_root = Path("/usr/local/cpanel")
+    if cpanel_root.exists() or cpanel_root.is_symlink():
+        raise GateError("cPanel path appeared before unit verification")
+    local = Path("/usr/local")
+    info = local.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+        raise GateError("/usr/local is not a root-owned guest directory")
+    destination = cpanel_root / "3rdparty/orm/bin"
+    destination.mkdir(parents=True, mode=0o700)
+    staged = []
+    try:
+        for source, name in STAGED_BINARIES:
+            target = destination / name
+            with (ROOT / source).open("rb") as src, target.open("xb") as dst:
+                staged.append(target)
+                shutil.copyfileobj(src, dst)
+            target.chmod(0o755)
+        command("systemd unit verification", ["systemd-analyze", "verify", *SYSTEMD_UNITS], timeout=180)
+    finally:
+        for target in staged:
+            target.unlink(missing_ok=True)
+        for directory in (destination, destination.parent, destination.parent.parent, cpanel_root):
+            try:
+                directory.rmdir()
+            except OSError:
+                # Do not delete unexpected files even inside a disposable VM.
+                break
+
+
+def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
+    backend, image, server, client, instance = row
+    home = root / "home/ormtest"
+    socket_dir = home / "ea-podman.d" / instance
+    for directory in (root / "home", home, home / "ea-podman.d", socket_dir):
+        if not directory.exists() and not directory.is_symlink():
+            directory.mkdir(mode=0o700)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise GateError("live fixture directory changed type, ownership, or mode")
+    socket_name = f"{backend}.sock"
+    guest_socket = f"/var/lib/orm/{socket_name}"
+    name = f"orm-quality-{secrets.token_hex(5)}-{backend}"
+    if subprocess.run(
+        ["docker", "container", "inspect", name], cwd=ROOT,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=20,
+    ).returncode == 0:
+        raise GateError("generated live container name is already in use")
+    try:
+        command(f"start pinned {backend} container", [
+            "docker", "run", "--detach", "--rm", "--pull=never", "--name", name,
+            "--user", "0:0", "--network", "none", "--read-only", "--pids-limit", "64",
+            "--memory", "128m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--mount", f"type=bind,src={socket_dir},dst=/var/lib/orm", image, server,
+            "--port", "0", "--unixsocket", guest_socket, "--unixsocketperm", "700",
+            "--save", "", "--appendonly", "no", "--dir", "/var/lib/orm", "--logfile", "",
+        ], timeout=60)
+        ready = False
+        for _ in range(30):
+            probe = subprocess.run(
+                ["docker", "exec", name, client, "-s", guest_socket, "PING"],
+                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=False, timeout=5,
+            )
+            if probe.returncode == 0:
+                ready = True
+                break
+            time.sleep(1)
+        if not ready:
+            raise GateError(f"pinned {backend} container did not become ready")
+        env = safe_environment({
+            "ORM_LIVE_METRICS_BACKEND": backend,
+            "ORM_LIVE_METRICS_HOME": str(home),
+            "ORM_LIVE_METRICS_CONTAINER": instance,
+            "ORM_LIVE_METRICS_ACCOUNT": "ormtest",
+        })
+        output = command(
+            f"live {backend} metrics and report probe",
+            ["perl", "-I", "src", "tests/podman-metrics-live.t"],
+            timeout=180, env=env, forbid_tap_skip=True,
+        )
+        if not re.search(r"(?m)^1\.\.\d+\s*$", output):
+            raise GateError(f"live {backend} probe did not declare a TAP plan")
+    finally:
+        # The random name was confirmed absent immediately before launch. A
+        # timed-out docker run may still have created it, so always reap it.
+        try:
+            subprocess.run(
+                ["docker", "rm", "--force", name], cwd=ROOT,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if command("post-probe Docker inventory", ["docker", "ps", "-aq"], announce=False).strip():
+            raise GateError("Docker container remains after probe; discard guest")
+
+
+def remove_owned_fixture_root(root: Path) -> None:
+    if root.parent != Path("/run") or not root.name.startswith("orm-quality."):
+        raise GateError("temporary fixture root is outside reviewed /run scope")
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+        raise GateError("temporary fixture root changed ownership or type")
+    shutil.rmtree(root)
+
+
+def run_full(guest: str, head: str, tree: str) -> None:
+    global CURRENT_GROUP
+    verify_attestation(guest, head, tree)
+    php_bins = require_commands()
+    mounts = check_mounts()
+    check_local_docker(mounts)
+    print(f"SOURCE HEAD {head} TREE {tree} GUEST {guest}; raw logs stay private")
+    CURRENT_GROUP = "source"
+    command("local source suite", [sys.executable, "scripts/check-source.py"], timeout=1200)
+    CURRENT_GROUP = "php"
+    php_compatibility(php_bins)
+    CURRENT_GROUP = "perl"
+    perl_fixtures()
+    CURRENT_GROUP = "supplemental"
+    command("root hook recovery queue", ["php", "tests/hook-recovery-queue.php"], timeout=300)
+    supplemental_cases()
+    CURRENT_GROUP = "shell"
+    shell_fixtures()
+    CURRENT_GROUP = "systemd"
+    systemd_verification()
+    CURRENT_GROUP = "live"
+    fixture = Path(tempfile.mkdtemp(prefix="orm-quality.", dir="/run"))
+    try:
+        fixture.chmod(0o700)
+        for row in IMAGE_ROWS:
+            live_probe(fixture, row)
+    finally:
+        remove_owned_fixture_root(fixture)
+    if command("post-run Docker inventory", ["docker", "ps", "-aq"], announce=False).strip():
+        raise GateError("a Docker container remains after live probes; discard guest")
+    check_footprints()
+    if source_identity() != (head, tree):
+        raise GateError("source changed during Linux quality run")
+    verify_attestation(guest, head, tree)
+    print(
+        f"LINUX QUALITY PASSED HEAD {head} TREE {tree}; "
+        f"{len(PERL_FIXTURES)} reviewed Perl fixtures, {len(SHELL_FIXTURES)} shell fixtures, "
+        "PHP 8.1/8.4/8.5, systemd, pinned Redis and Valkey probes. "
+        "Installed cPanel/WHM validation remains separate."
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--attest-disposable-guest", action="store_true")
+    operation.add_argument("--run", action="store_true")
+    parser.add_argument("--acknowledgement", default="", help="exact disposable-guest acknowledgement for attestation")
+    args = parser.parse_args()
+    try:
+        guest, head, tree = check_guest()
+        if args.attest_disposable_guest:
+            if args.acknowledgement != ACK:
+                raise GateError("explicit disposable-guest acknowledgement missing")
+            attest(guest, head, tree)
+        else:
+            if args.acknowledgement:
+                raise GateError("acknowledgement is only used when creating attestation")
+            run_full(guest, head, tree)
+    except (GateError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        GROUPS[CURRENT_GROUP]["fail"] += 1
+        if isinstance(exc, subprocess.TimeoutExpired):
+            print("FAIL isolated Linux quality gate: preflight command timed out; discard guest", file=sys.stderr)
+        else:
+            print(f"FAIL isolated Linux quality gate: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        for name, result in GROUPS.items():
+            print(f"QA_RESULT {name} pass={result['pass']} fail={result['fail']} skip={result['skip']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
