@@ -49,6 +49,7 @@ my $descendant_pid_path = "$root/descendant.pid";
 my $admission_block_path = "$root/block-admission";
 my $admission_entered_path = "$root/admission-entered";
 my $broker_pid;
+my $broker_identity;
 
 sub process_fields {
     my ($pid) = @_;
@@ -93,7 +94,18 @@ sub live_process {
 }
 
 END {
+    # waitpid records the intentionally killed broker child in $?. Keep the
+    # test's original success or failure status after fixture cleanup.
+    my $entry_status = $?;
     if (defined($test_pid) && $$ == $test_pid) {
+        my $current_broker = defined($broker_pid) ? process_fields($broker_pid) : undef;
+        if (defined($broker_pid) && (!$broker_identity || !$current_broker
+            || $current_broker->{start} ne $broker_identity->{start}
+            || $current_broker->{parent} != $test_pid)) {
+            # A reused or unproven PID is owned by disposable-guest teardown.
+            $? = $entry_status;
+            return;
+        }
         # Freeze the direct child broker before signaling a verified worker
         # group. It cannot reap and release the leader PID while stopped.
         my $worker = defined($worker_pid_path) ? read_pid($worker_pid_path) : undef;
@@ -106,14 +118,19 @@ END {
                 last if $broker_state && $broker_state->{state} =~ /\A[Tt]\z/;
                 sleep(0.01);
             }
-            if ($worker && $broker_state && $broker_state->{state} =~ /\A[Tt]\z/) {
+            if ($worker && $broker_state && $broker_state->{state} =~ /\A[Tt]\z/
+                && $broker_state->{start} eq $broker_identity->{start}
+                && $broker_state->{parent} == $test_pid) {
                 my $current_worker = process_fields($worker->{pid});
                 kill 9, -$worker->{pid} if $current_worker
                     && $current_worker->{start} eq $worker->{start}
                     && $current_worker->{group} == $worker->{pid}
                     && $current_worker->{parent} == $broker_pid;
             }
-            kill 9, $broker_pid;
+            my $still_ours = process_fields($broker_pid);
+            kill 9, $broker_pid if $still_ours
+                && $still_ours->{start} eq $broker_identity->{start}
+                && $still_ours->{parent} == $test_pid;
             my $wait_until = clock_gettime(CLOCK_MONOTONIC) + 2;
             my $waited;
             do {
@@ -125,6 +142,7 @@ END {
                 if $waited != $broker_pid;
         }
     }
+    $? = $entry_status;
 }
 
 sub write_pid {
@@ -225,6 +243,9 @@ if (!$broker_pid) {
     };
     POSIX::_exit(1);
 }
+$broker_identity = process_fields($broker_pid);
+BAIL_OUT('could not pin broker fixture child identity')
+    if !$broker_identity || $broker_identity->{parent} != $test_pid;
 
 for (1 .. 100) {
     last if -S $socket_path;
