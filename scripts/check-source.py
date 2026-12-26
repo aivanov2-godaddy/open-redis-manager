@@ -111,14 +111,22 @@ def tracked_files(*patterns: str) -> list[str]:
 
 
 def bash_executable() -> str:
-    found = shutil.which("bash")
-    if found:
-        return found
     if sys.platform == "win32":
-        git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
-        if git_bash.is_file():
-            return str(git_bash)
-    raise RuntimeError("bash is required for shell syntax checks")
+        git = shutil.which("git")
+        candidates = []
+        if git:
+            candidates.append(Path(git).parent.parent / "bin" / "bash.exe")
+        candidates.append(Path(r"C:\Program Files\Git\bin\bash.exe"))
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+
+    found = shutil.which("bash")
+    if found and not (
+        sys.platform == "win32" and Path(found).parent.name.casefold() == "windowsapps"
+    ):
+        return found
+    raise RuntimeError("Git Bash or another compatible bash is required for shell syntax checks")
 
 
 def main() -> int:
