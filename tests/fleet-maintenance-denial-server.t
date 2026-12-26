@@ -127,7 +127,7 @@ sub audit_contains {
 END {
     # waitpid below records the broker's intentional SIGKILL in $?. Preserve
     # the test's entry status so cleanup cannot turn passing TAP into exit 9.
-    local $? = $?;
+    my $entry_status = $?;
     if (defined($test_pid) && $$ == $test_pid && defined($broker_pid) && $broker_pid > 0) {
         my $current_broker = process_fields($broker_pid);
         if (!$broker_identity || !$current_broker
@@ -135,6 +135,7 @@ END {
             || $current_broker->{parent} != $test_pid) {
             # Do not signal a reused PID or a process we cannot prove is the
             # direct child of this test. Disposable-guest teardown owns it.
+            $? = $entry_status;
             return;
         }
         # Freeze the direct child before checking the leader's kernel identity.
@@ -166,6 +167,7 @@ END {
             sleep(0.02);
         }
     }
+    $? = $entry_status;
 }
 
 sub peer_frame {
