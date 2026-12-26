@@ -107,6 +107,18 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: perl-fleet-maintenance-worker
+        name: Fleet maintenance worker protocol and isolation checks
+        entry: perl -I src tests/fleet-maintenance-worker.t
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-fleet-maintenance-server-syntax
+        name: Fleet maintenance server deadline fixture syntax
+        entry: perl -I src -c tests/fleet-maintenance-server.t
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-hook-delivery-unconfirmed
         name: cPanel hook delivery failure checks
         entry: php tests/hook-delivery-unconfirmed.php

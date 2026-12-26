@@ -176,7 +176,9 @@ sub handle_frame {
                 my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
                     : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
                     : 'maintenance_cancel';
-                my $result = eval { $fleet_inventory->$method($request->{job_id}) };
+                my @args = $request->{operation} eq 'fleet.maintenance.next'
+                    ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
+                my $result = eval { $fleet_inventory->$method(@args) };
                 $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
