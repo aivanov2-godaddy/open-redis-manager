@@ -125,6 +125,9 @@ sub audit_contains {
 }
 
 END {
+    # waitpid below records the broker's intentional SIGKILL in $?. Preserve
+    # the test's entry status so cleanup cannot turn passing TAP into exit 9.
+    local $? = $?;
     if (defined($test_pid) && $$ == $test_pid && defined($broker_pid) && $broker_pid > 0) {
         my $current_broker = process_fields($broker_pid);
         if (!$broker_identity || !$current_broker
