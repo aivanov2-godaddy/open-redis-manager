@@ -97,6 +97,25 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         }
     }
 }
+$persistenceStatus = null;
+$persistenceMessage = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'fleet.persistence.status') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+    $persistenceAccount = $_POST['username'] ?? null;
+    if (!is_string($persistenceAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $persistenceAccount) !== 1) {
+        $persistenceMessage = 'Enter a valid cPanel account name to inspect.';
+    } else {
+        $result = $fleetClient->requestFleetPersistenceStatus($persistenceAccount);
+        if ($result === null || !$result['success']) {
+            $persistenceMessage = 'The direct-instance persistence settings could not be verified. The account may be unconfigured, unavailable, or served by an older broker.';
+        } else {
+            $persistenceStatus = $result;
+        }
+    }
+}
 $fleetMaintenance = null;
 $fleetMaintenanceMessage = null;
 $fleetMaintenanceAction = $_POST['orm_action'] ?? null;
@@ -1578,6 +1597,43 @@ WHM::header('Open Redis Manager', 0, 0);
             <?php endif; ?>
           <?php endif; ?>
           <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
+        </section>
+        <section class="orm-persistence-status" aria-labelledby="orm-persistence-status-title">
+          <h3 id="orm-persistence-status-title">Direct-instance database and persistence status</h3>
+          <p>Inspect one ORM-managed direct Redis or Valkey instance. Saved configuration and live settings are shown separately. This read-only check never inspects keys or persistence files and does not prove that writes are durable. EA Podman containers are outside this check.</p>
+          <form method="post">
+            <input type="hidden" name="orm_action" value="fleet.persistence.status">
+            <label for="orm-persistence-account">cPanel account
+              <input id="orm-persistence-account" name="username" type="text" maxlength="16" pattern="[A-Za-z0-9_-]{1,16}" autocomplete="off" value="<?= htmlspecialchars($persistenceStatus['username'] ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
+            </label>
+            <button type="submit">Inspect persistence settings</button>
+          </form>
+          <?php if ($persistenceStatus !== null && ($persistenceStatus['sampled_at'] < time() - 60 || $persistenceStatus['sampled_at'] > time() + 5)) {
+              $persistenceStatus = null;
+              $persistenceMessage = 'The persistence observation aged out before this page rendered. Inspect the account again.';
+          } ?>
+          <?php if ($persistenceMessage !== null): ?><p role="alert"><?= htmlspecialchars($persistenceMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+          <?php if ($persistenceStatus !== null): ?>
+            <p role="status">Checked <strong><?= htmlspecialchars($persistenceStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> (<?= htmlspecialchars(ucfirst($persistenceStatus['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>) at <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $persistenceStatus['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $persistenceStatus['sampled_at']) ?> UTC</time>. Service: <strong><?= htmlspecialchars($persistenceStatus['service_state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.</p>
+            <table><thead><tr><th scope="col">Setting</th><th scope="col">Verified saved configuration</th><th scope="col">Live observation</th></tr></thead><tbody>
+              <tr><th scope="row">Logical databases</th><td><?= (int) $persistenceStatus['saved_databases'] ?></td><td><?= match ($persistenceStatus['live_databases']) {
+                  'matched' => 'Matches saved count', 'changed' => 'Differs from saved count', default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">Scheduled RDB saves</th><td>Disabled</td><td><?= match ($persistenceStatus['live_scheduled_rdb']) {
+                  'matched' => 'Disabled', 'changed' => 'Enabled at runtime', default => 'Unknown',
+              } ?></td></tr>
+              <tr><th scope="row">Append-only file (AOF)</th><td>Disabled</td><td><?= match ($persistenceStatus['live_aof']) {
+                  'matched' => 'Disabled', 'changed' => 'Enabled at runtime', default => 'Unknown',
+              } ?></td></tr>
+            </tbody></table>
+            <?php if (in_array('changed', [$persistenceStatus['live_databases'], $persistenceStatus['live_scheduled_rdb'], $persistenceStatus['live_aof']], true)): ?>
+              <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any settings. ORM made no repair.</p>
+            <?php elseif ($persistenceStatus['live_databases'] === 'unknown'): ?>
+              <p role="status">Live settings could not be verified. A stopped service, socket or process change, or unavailable response leaves them unknown.</p>
+            <?php else: ?>
+              <p role="status">The sampled runtime settings match the saved configuration. This does not verify that any data is durable on disk.</p>
+            <?php endif; ?>
+          <?php endif; ?>
         </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-maintenance-title">
           <h3 id="orm-fleet-maintenance-title">Fleet maintenance scan</h3>

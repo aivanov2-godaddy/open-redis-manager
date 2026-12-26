@@ -107,6 +107,24 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-broker-client
+        name: cPanel broker client contract checks
+        entry: php tests/cpanel-broker-client.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-fleet-page-render
+        name: WHM fleet page render checks
+        entry: php tests/fleet-page-render.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-persistence-status
+        name: Direct-instance persistence status checks
+        entry: perl -I src tests/persistence-status.t
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-hook-delivery-unconfirmed
         name: cPanel hook delivery failure checks
         entry: php tests/hook-delivery-unconfirmed.php

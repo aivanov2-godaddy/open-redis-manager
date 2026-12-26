@@ -706,6 +706,98 @@ sub transport_status {
     };
 }
 
+# Root WHM inspection of configuration only. This never inspects keyspace data
+# or persistence files, and does not infer that any write is durable on disk.
+sub persistence_status {
+    my ($self, $account) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $lock = $self->_acquire_instance_lock($account);
+    return _failure('operation_in_progress') if !defined($lock);
+    my $result = $self->_persistence_status_locked($account);
+    close($lock);
+    return $result;
+}
+
+sub _persistence_status_locked {
+    my ($self, $account) = @_;
+    my $current = $self->_current_configure_account($account);
+    return _failure('account_unavailable') if !defined($current);
+    my $before = $self->status($current);
+    return _failure('instance_unavailable') if ref($before) ne 'HASH' || !$before->{success};
+    return _failure('not_configured') if ($before->{state} // '') eq 'not_configured';
+    return _failure('instance_unavailable') if ($before->{state} // '') !~ /\A(?:running|stopped|failed)\z/;
+    my $manifest = $self->_read_manifest($current);
+    return _failure('instance_unavailable') if ref($manifest) ne 'HASH';
+    my $saved_databases = _manifest_database_count($manifest);
+    return _failure('instance_unavailable') if !_is_integer($saved_databases)
+        || $saved_databases < 1 || $saved_databases > 16;
+    my $config_generation = $self->_config_generation($current, $manifest);
+    return _failure('instance_unavailable') if !defined($config_generation);
+
+    my %live = (databases => 'unknown', scheduled_rdb => 'unknown', aof => 'unknown');
+    my $process_generation = $before->{state} eq 'running' ? $self->_process_generation($current) : undef;
+    if (defined($process_generation)
+        && $self->_transport_socket_posture($current, $manifest->{socket}) eq 'verified') {
+        my $runtime = $self->_persistence_runtime_config($manifest->{backend}, $manifest->{socket});
+        if (defined($runtime)) {
+            $live{databases} = $runtime->{databases} == $saved_databases ? 'matched' : 'changed';
+            $live{scheduled_rdb} = $runtime->{scheduled_rdb} ? 'changed' : 'matched';
+            $live{aof} = $runtime->{aof} ? 'changed' : 'matched';
+        }
+    }
+    my $after_account = $self->_current_configure_account($current);
+    return _failure('account_unavailable') if !defined($after_account);
+    my $after = $self->status($after_account);
+    return _failure('instance_unavailable') if ref($after) ne 'HASH' || !$after->{success}
+        || ($after->{state} // '') !~ /\A(?:running|stopped|failed)\z/;
+    my $after_manifest = $self->_read_manifest($after_account);
+    return _failure('instance_unavailable') if ref($after_manifest) ne 'HASH'
+        || JSON::PP->new->canonical(1)->encode($manifest)
+            ne JSON::PP->new->canonical(1)->encode($after_manifest);
+    my $after_config_generation = $self->_config_generation($after_account, $after_manifest);
+    return _failure('instance_unavailable') if !defined($after_config_generation)
+        || $config_generation ne $after_config_generation;
+    if ($before->{state} ne 'running' || $after->{state} ne 'running'
+        || !defined($process_generation)
+        || ($self->_process_generation($after_account) // '') ne $process_generation) {
+        %live = (databases => 'unknown', scheduled_rdb => 'unknown', aof => 'unknown');
+    }
+    return {
+        backend => $manifest->{backend},
+        live_aof => $live{aof}, live_databases => $live{databases},
+        live_scheduled_rdb => $live{scheduled_rdb},
+        sampled_at => time, saved_databases => 0 + $saved_databases,
+        service_state => $after->{state}, success => JSON::PP::true, version => 1,
+    };
+}
+
+# Each fixed CONFIG GET pattern works with Redis 6.2 and Valkey. No key/value,
+# INFO keyspace, persistence file, or raw CLI output leaves this routine.
+sub _persistence_runtime_config {
+    my ($self, $backend, $socket) = @_;
+    return undef if !defined($backend) || $backend !~ /\A(?:redis|valkey)\z/
+        || !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
+    my %values;
+    for my $parameter (qw(databases save appendonly)) {
+        my $output = $self->_run_redis_cli($backend, $socket, 'CONFIG', 'GET', $parameter);
+        return undef if !defined($output);
+        my @lines = split(/\r?\n/, $output, -1);
+        pop @lines if @lines && $lines[-1] eq '';
+        return undef if @lines != 2 || $lines[0] ne $parameter;
+        $values{$parameter} = $lines[1];
+    }
+    return undef if ($values{databases} // '') !~ /\A[1-9][0-9]{0,5}\z/
+        || ($values{save} // '') !~ /\A[0-9 ]{0,255}\z/
+        || ($values{save} ne '' && $values{save} !~ /\A[0-9]+(?: [0-9]+)+\z/)
+        || ($values{appendonly} // '') !~ /\A(?:yes|no)\z/;
+    return {
+        databases => 0 + $values{databases},
+        scheduled_rdb => $values{save} ne '' ? 1 : 0,
+        aof => $values{appendonly} eq 'yes' ? 1 : 0,
+    };
+}
+
 sub _transport_socket_posture {
     my ($self, $account, $socket) = @_;
     if (ref($self->{transport_socket_probe}) eq 'CODE') {

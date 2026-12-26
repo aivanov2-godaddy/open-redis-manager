@@ -1433,4 +1433,47 @@ $oldTransportClient = new BrokerClient(static fn (string $request): string =>
 $assert(($oldTransportClient->requestFleetTransportStatus('demo')['error'] ?? null) === 'invalid_request',
     'Keep an older broker rejection explicit rather than using saved defaults.');
 
+$persistenceReply = [
+    'backend' => 'redis', 'live_aof' => 'matched', 'live_databases' => 'matched',
+    'live_scheduled_rdb' => 'matched', 'sampled_at' => time(), 'saved_databases' => 16,
+    'service_state' => 'running', 'success' => true, 'username' => 'demo', 'version' => 1,
+];
+$persistenceRequests = [];
+$persistenceClient = new BrokerClient(static function (string $request) use (&$persistenceReply, &$persistenceRequests): string {
+    $persistenceRequests[] = $request;
+    return json_encode($persistenceReply, JSON_THROW_ON_ERROR) . "\n";
+});
+$assert(($persistenceClient->requestFleetPersistenceStatus('demo')['saved_databases'] ?? null) === 16
+    && $persistenceRequests === ["{\"operation\":\"fleet.persistence.status\",\"username\":\"demo\",\"version\":1}\n"],
+    'Accept only the fixed account-scoped persistence status contract.');
+$persistenceReply['live_aof'] = 'changed';
+$assert(($persistenceClient->requestFleetPersistenceStatus('demo')['live_aof'] ?? null) === 'changed',
+    'Preserve runtime persistence drift as a warning.');
+$persistenceReply['live_databases'] = 'unknown';
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null,
+    'Reject a partial runtime observation that could imply an atomic sample.');
+$persistenceReply['live_databases'] = 'changed';
+$persistenceReply['service_state'] = 'stopped';
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null,
+    'Reject invented runtime evidence for a stopped service.');
+$persistenceReply['live_aof'] = 'unknown';
+$persistenceReply['live_databases'] = 'unknown';
+$persistenceReply['live_scheduled_rdb'] = 'unknown';
+$assert(($persistenceClient->requestFleetPersistenceStatus('demo')['service_state'] ?? null) === 'stopped',
+    'Represent a stopped service with unknown live settings.');
+$persistenceReply['saved_databases'] = 17;
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null,
+    'Reject a saved count outside ORM provisioned bounds.');
+$persistenceReply['saved_databases'] = 16;
+$persistenceReply['sampled_at'] = time() - 61;
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null,
+    'Reject stale persistence observations.');
+$persistenceReply['sampled_at'] = time();
+$persistenceReply['socket_path'] = '/private/fixture/redis.sock';
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null,
+    'Reject private path fields in persistence status.');
+unset($persistenceReply['socket_path']);
+$assert($persistenceClient->requestFleetPersistenceStatus('../demo') === null,
+    'Reject path-like account selectors before broker exchange.');
+
 fwrite(STDOUT, "cPanel broker client checks passed: {$checks}\n");

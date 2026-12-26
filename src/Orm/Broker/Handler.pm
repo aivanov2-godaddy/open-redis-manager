@@ -132,6 +132,17 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.persistence.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $persistence = eval { $fleet_inventory->persistence_status($request->{username}) };
+                $response = ref($persistence) eq 'HASH' ? $persistence
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.search') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();

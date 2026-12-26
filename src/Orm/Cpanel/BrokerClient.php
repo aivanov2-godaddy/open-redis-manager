@@ -947,6 +947,70 @@ final class BrokerClient
         return $decoded;
     }
 
+    /** @return array<string,mixed>|null Bounded, path-free direct-instance configuration status. */
+    public function requestFleetPersistenceStatus(string $username): ?array
+    {
+        if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1) {
+            return null;
+        }
+        $request = json_encode(
+            ['operation' => 'fleet.persistence.status', 'username' => $username, 'version' => 1],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        ) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request, 25)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > 1024
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 5, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        if (!is_array($decoded) || ($decoded['version'] ?? null) !== 1
+            || !is_bool($decoded['success'] ?? null)) {
+            return null;
+        }
+        $keys = array_keys($decoded);
+        sort($keys);
+        if (!$decoded['success']) {
+            return $keys === ['error', 'success', 'version']
+                && in_array($decoded['error'], [
+                    'invalid_request', 'not_authorized', 'operation_failed', 'rate_limited',
+                    'account_unavailable', 'instance_unavailable', 'not_configured',
+                    'operation_in_progress',
+                ], true) ? $decoded : null;
+        }
+        if ($keys !== [
+            'backend', 'live_aof', 'live_databases', 'live_scheduled_rdb', 'sampled_at',
+            'saved_databases', 'service_state', 'success', 'username', 'version',
+        ] || ($decoded['username'] ?? null) !== $username
+            || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
+            || !in_array($decoded['service_state'] ?? null, ['running', 'stopped', 'failed'], true)
+            || !is_int($decoded['saved_databases'] ?? null)
+            || $decoded['saved_databases'] < 1 || $decoded['saved_databases'] > 16
+            || !is_int($decoded['sampled_at'] ?? null)
+            || $decoded['sampled_at'] < time() - 60 || $decoded['sampled_at'] > time() + 5) {
+            return null;
+        }
+        foreach (['live_databases', 'live_scheduled_rdb', 'live_aof'] as $field) {
+            if (!in_array($decoded[$field] ?? null, ['matched', 'changed', 'unknown'], true)) {
+                return null;
+            }
+        }
+        if ($decoded['service_state'] !== 'running'
+            && ($decoded['live_databases'] !== 'unknown'
+                || $decoded['live_scheduled_rdb'] !== 'unknown'
+                || $decoded['live_aof'] !== 'unknown')) {
+            return null;
+        }
+        $liveStates = [$decoded['live_databases'], $decoded['live_scheduled_rdb'], $decoded['live_aof']];
+        return in_array('unknown', $liveStates, true) && count(array_unique($liveStates)) !== 1
+            ? null : $decoded;
+    }
+
     /** @return array{success:true,version:1,account_count:int,managed_count:int,backend_counts:?array{redis:int,valkey:int},backend_metrics:?array{redis:array<string,int>,valkey:array<string,int>},unconfigured_count:int,unverified_count:int,state_counts:array<string,int>,metrics:array<string,int>,partial:bool}|null */
     public function requestFleetSummary(bool $withOldest = false, bool $withRateOldest = false): ?array
     {

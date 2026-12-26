@@ -30,6 +30,8 @@ namespace Orm\Cpanel {
         public static array $supportCalls = [];
         public static array $transportCalls = [];
         public static int $transportSampleAge = 0;
+        public static array $persistenceCalls = [];
+        public static int $persistenceSampleAge = 0;
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
         public static array $maintenanceCalls = [];
@@ -93,6 +95,15 @@ namespace Orm\Cpanel {
                 'live_auth' => 'enabled', 'live_socket' => 'responding',
                 'live_plaintext_port' => 'disabled', 'sampled_at' => time() - self::$transportSampleAge,
                 'service_state' => 'running', 'success' => true,
+                'username' => $username, 'version' => 1,
+            ];
+        }
+        public function requestFleetPersistenceStatus(string $username): ?array {
+            self::$persistenceCalls[] = $username;
+            return [
+                'backend' => 'valkey', 'live_aof' => 'changed', 'live_databases' => 'matched',
+                'live_scheduled_rdb' => 'matched', 'sampled_at' => time() - self::$persistenceSampleAge,
+                'saved_databases' => 8, 'service_state' => 'running', 'success' => true,
                 'username' => $username, 'version' => 1,
             ];
         }
@@ -375,6 +386,29 @@ namespace {
     $render([], 'reseller', ['orm_action' => 'fleet.transport.status', 'username' => 'ormfixture']);
     $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture', 'ormfixture'],
         'invalid names and non-root WHM users cannot invoke transport inspection');
+    $persistence = $render([], 'root', [
+        'orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture',
+    ]);
+    $assert(\Orm\Cpanel\BrokerClient::$persistenceCalls === ['ormfixture']
+        && str_contains($persistence, 'Direct-instance database and persistence status')
+        && str_contains($persistence, 'Differs from saved count') === false
+        && str_contains($persistence, 'Enabled at runtime')
+        && str_contains($persistence, "Runtime settings differ from ORM's saved configuration")
+        && str_contains($persistence, 'EA Podman containers are outside this check')
+        && !str_contains($persistence, 'redis.sock'),
+        'show a bounded root-only read-only persistence observation with drift warning');
+    \Orm\Cpanel\BrokerClient::$persistenceSampleAge = 61;
+    $agedPersistence = $render([], 'root', [
+        'orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture',
+    ]);
+    $assert(str_contains($agedPersistence, 'observation aged out')
+        && !str_contains($agedPersistence, 'Enabled at runtime'),
+        'hide a persistence observation that aged out before render');
+    \Orm\Cpanel\BrokerClient::$persistenceSampleAge = 0;
+    $render([], 'root', ['orm_action' => 'fleet.persistence.status', 'username' => '../root']);
+    $render([], 'reseller', ['orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture']);
+    $assert(\Orm\Cpanel\BrokerClient::$persistenceCalls === ['ormfixture', 'ormfixture'],
+        'invalid names and non-root WHM users cannot inspect persistence settings');
     $settingsGet = $render([], 'root');
     $assert(substr_count($settingsGet, '<summary>Account settings</summary>') === 1
         && str_contains($settingsGet, 'Inspect current settings')
