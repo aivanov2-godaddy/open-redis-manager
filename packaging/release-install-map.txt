@@ -40,6 +40,7 @@ broker_handler|src/Orm/Broker/Handler.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/
 broker_instance_manager|src/Orm/Broker/InstanceManager.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm|644
 broker_fleet_inventory|src/Orm/Broker/FleetInventory.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm|644
 broker_maintenance_worker|src/Orm/Broker/MaintenanceWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm|644
+broker_maintenance_denial_audit|src/Orm/Broker/MaintenanceDenialAudit.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm|644
 broker_peer_credentials|src/Orm/Broker/PeerCredentials.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PeerCredentials.pm|644
 broker_protocol|src/Orm/Broker/Protocol.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Protocol.pm|644
 broker_server|src/Orm/Broker/Server.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Server.pm|644

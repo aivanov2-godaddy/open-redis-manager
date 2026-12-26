@@ -62,6 +62,7 @@ src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm
 src/Orm/Broker/MaintenanceWorker.pm
+src/Orm/Broker/MaintenanceDenialAudit.pm
 src/Orm/Broker/PeerCredentials.pm
 src/Orm/Broker/Protocol.pm
 src/Orm/Broker/Server.pm
