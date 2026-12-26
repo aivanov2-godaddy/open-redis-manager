@@ -156,6 +156,16 @@ sub fixture_process_is_live {
 }
 
 sub cleanup_fixture {
+    # waitpid in stop_broker records the child signal in $?. This helper is
+    # called both by a TAP assertion and by END, so retain the caller's status
+    # on every normal return without masking a genuine die.
+    my $entry_status = $?;
+    my $cleaned = _cleanup_fixture();
+    $? = $entry_status;
+    return $cleaned;
+}
+
+sub _cleanup_fixture {
     return 1 if $$ != $test_pid || !defined($fixture_root);
     my $marker = read_worker_marker();
     if (!defined($marker) && $broker_was_launched) {
@@ -194,10 +204,12 @@ sub cleanup_fixture {
 }
 
 END {
+    my $entry_status = $?;
     if ($^O eq 'linux' && defined($test_pid) && $$ == $test_pid
         && defined($fixture_root)) {
         warn "isolated broker fixture cleanup incomplete\n" if !cleanup_fixture();
     }
+    $? = $entry_status;
 }
 
 sub connect_broker {
