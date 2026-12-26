@@ -3,9 +3,11 @@ use warnings;
 use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
+use Fcntl qw(O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_WRONLY :mode);
 use IO::Select;
 use IO::Socket::UNIX;
 use JSON::PP ();
+use POSIX qw(WNOHANG);
 use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
 use lib 'src';
@@ -26,7 +28,11 @@ if ($^O ne 'linux' || $> != 0
     plan skip_all => 'requires explicit isolated Linux root QA without cPanel or ORM host state';
 }
 
-my $root = tempdir('orm-fleet-deadline-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+# An unproven early failure retains this private tree for disposable-guest
+# teardown instead of deleting files beneath a possibly live worker.
+umask(0077);
+my $root = tempdir('orm-fleet-deadline-XXXXXX', TMPDIR => 1, CLEANUP => 0);
+my $test_pid = $$;
 my $runtime = "$root/runtime";
 my $accounts = "$root/accounts";
 my $maintenance = "$root/maintenance";
@@ -40,6 +46,8 @@ chmod(0600, $lock_path) or die 'fixture maintenance lock mode failed';
 my $socket_path = "$runtime/broker.sock";
 my $worker_pid_path = "$root/worker.pid";
 my $descendant_pid_path = "$root/descendant.pid";
+my $admission_block_path = "$root/block-admission";
+my $admission_entered_path = "$root/admission-entered";
 my $broker_pid;
 
 sub process_fields {
@@ -51,15 +59,25 @@ sub process_fields {
     chomp($stat) if defined($stat);
     return undef if !defined($stat) || $stat !~ /\A[0-9]+ \(.*\) (.*)\z/;
     my @fields = split(/\s+/, $1);
-    return undef if @fields < 20 || $fields[2] !~ /\A[0-9]+\z/
+    return undef if @fields < 20 || $fields[1] !~ /\A[0-9]+\z/
+        || $fields[2] !~ /\A[0-9]+\z/
         || $fields[19] !~ /\A[0-9]+\z/;
-    return { state => $fields[0], group => 0 + $fields[2], start => $fields[19] };
+    return { state => $fields[0], parent => 0 + $fields[1],
+        group => 0 + $fields[2], start => $fields[19] };
 }
 
 sub read_pid {
     my ($path) = @_;
-    return undef if !-f $path;
-    open(my $file, '<', $path) or return undef;
+    my @path = lstat($path);
+    return undef if !@path || !S_ISREG($path[2]) || $path[4] != 0
+        || $path[5] != 0 || $path[3] != 1 || ($path[2] & 07777) != 0600
+        || $path[7] > 64;
+    sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or return undef;
+    my @opened = stat($file);
+    if (!@opened || $opened[0] != $path[0] || $opened[1] != $path[1]) {
+        close($file);
+        return undef;
+    }
     my $value = <$file>;
     close($file);
     return undef if !defined($value) || $value !~ /\A([1-9][0-9]{0,8}) ([0-9]+)\n\z/;
@@ -75,24 +93,37 @@ sub live_process {
 }
 
 END {
-    # Cleanup also runs when a test assertion aborts. Never target a process
-    # group unless it is still the exact synthetic worker group we recorded.
-    my $worker = defined($worker_pid_path) ? read_pid($worker_pid_path) : undef;
-    my $descendant = defined($descendant_pid_path) ? read_pid($descendant_pid_path) : undef;
-    if ($worker) {
-        my $current_worker = process_fields($worker->{pid});
-        my $current_descendant = $descendant ? process_fields($descendant->{pid}) : undef;
-        my $group_still_ours = $current_worker
-            && $current_worker->{start} eq $worker->{start}
-            && $current_worker->{group} == $worker->{pid};
-        $group_still_ours ||= $current_descendant
-            && $current_descendant->{start} eq $descendant->{start}
-            && $current_descendant->{group} == $worker->{pid};
-        kill 9, -$worker->{pid} if $group_still_ours;
-    }
-    if (defined($broker_pid)) {
-        kill 9, $broker_pid;
-        waitpid($broker_pid, 0);
+    if (defined($test_pid) && $$ == $test_pid) {
+        # Freeze the direct child broker before signaling a verified worker
+        # group. It cannot reap and release the leader PID while stopped.
+        my $worker = defined($worker_pid_path) ? read_pid($worker_pid_path) : undef;
+        if (defined($broker_pid) && $broker_pid > 0) {
+            my $stopped = kill 'STOP', $broker_pid;
+            my $until = clock_gettime(CLOCK_MONOTONIC) + 1;
+            my $broker_state;
+            while ($stopped && clock_gettime(CLOCK_MONOTONIC) < $until) {
+                $broker_state = process_fields($broker_pid);
+                last if $broker_state && $broker_state->{state} =~ /\A[Tt]\z/;
+                sleep(0.01);
+            }
+            if ($worker && $broker_state && $broker_state->{state} =~ /\A[Tt]\z/) {
+                my $current_worker = process_fields($worker->{pid});
+                kill 9, -$worker->{pid} if $current_worker
+                    && $current_worker->{start} eq $worker->{start}
+                    && $current_worker->{group} == $worker->{pid}
+                    && $current_worker->{parent} == $broker_pid;
+            }
+            kill 9, $broker_pid;
+            my $wait_until = clock_gettime(CLOCK_MONOTONIC) + 2;
+            my $waited;
+            do {
+                $waited = waitpid($broker_pid, WNOHANG);
+                last if $waited == $broker_pid || $waited == -1;
+                sleep(0.02);
+            } while (clock_gettime(CLOCK_MONOTONIC) < $wait_until);
+            warn "isolated broker fixture child did not reap\n"
+                if $waited != $broker_pid;
+        }
     }
 }
 
@@ -100,10 +131,16 @@ sub write_pid {
     my ($path, $pid) = @_;
     my $current = process_fields($pid);
     return 0 if !$current;
-    open(my $file, '>', $path) or return 0;
+    my $part = "$path.part.$$";
+    sysopen(my $file, $part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+        or return 0;
     my $printed = print {$file} "$pid $current->{start}\n";
     my $closed = close($file);
-    return $printed && $closed ? 1 : 0;
+    if (!$printed || !$closed || !rename($part, $path)) {
+        unlink($part);
+        return 0;
+    }
+    return 1;
 }
 
 sub monotonic { return clock_gettime(CLOCK_MONOTONIC); }
@@ -141,6 +178,17 @@ $broker_pid = fork();
 die 'broker fixture fork failed' if !defined($broker_pid);
 if (!$broker_pid) {
     no warnings 'redefine';
+    my $original_admission = Orm::Broker::Server->can('_acquire_maintenance_admission');
+    local *Orm::Broker::Server::_acquire_maintenance_admission = sub {
+        my @args = @_;
+        if (!$args[4] && -f $admission_block_path) {
+            sysopen(my $entered, $admission_entered_path,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or POSIX::_exit(3);
+            close($entered) or POSIX::_exit(3);
+            sleep(60);
+        }
+        return $original_admission->(@args);
+    };
     my $original_spawn = Orm::Broker::MaintenanceWorker->can('spawn');
     local *Orm::Broker::MaintenanceWorker::spawn = sub {
         my $worker = $original_spawn->(@_);
@@ -184,6 +232,34 @@ for (1 .. 100) {
 }
 ok(-S $socket_path, 'real root broker bound the synthetic socket');
 BAIL_OUT('broker did not start') if !-S $socket_path;
+
+sysopen(my $block_admission, $admission_block_path,
+    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+    or BAIL_OUT('could not enable isolated admission stall');
+close($block_admission) or BAIL_OUT('could not close isolated admission stall marker');
+my $admission_started = monotonic();
+my $stalled = send_frame("{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n");
+ok($stalled, 'sent a real broker request with stalled worker admission');
+BAIL_OUT('stalled admission request could not be sent') if !$stalled;
+for (1 .. 100) {
+    last if -f $admission_entered_path;
+    sleep(0.05);
+}
+ok(-f $admission_entered_path, 'worker entered synthetic admission stall');
+BAIL_OUT('worker did not enter admission stall') if !-f $admission_entered_path;
+my $during_admission = send_frame("{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n");
+is(read_frame($during_admission, 2), encode_response({
+    error => 'operation_in_progress', success => JSON::PP::false, version => 1,
+}), 'broker serves fixed rejection while child admission is stalled');
+close($during_admission) if $during_admission;
+is(read_frame($stalled, 17), encode_response({
+    error => 'operation_failed', success => JSON::PP::false, version => 1,
+}), 'parent deadline terminates a stalled admission child');
+my $admission_elapsed = monotonic() - $admission_started;
+cmp_ok($admission_elapsed, '>=', 11.5, 'admission stall reaches the configured deadline');
+cmp_ok($admission_elapsed, '<', 16, 'admission stall cannot hold the broker indefinitely');
+close($stalled);
+unlink($admission_block_path) or BAIL_OUT('could not disable isolated admission stall');
 
 my $start = monotonic();
 my $first = send_frame("{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n");

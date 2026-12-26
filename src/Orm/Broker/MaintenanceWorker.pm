@@ -20,14 +20,23 @@ my %ALLOWED_FAILURE = map { $_ => 1 } qw(audit_unavailable invalid_request
     inventory_changed inventory_unavailable job_expired job_unavailable operation_failed);
 
 sub spawn {
-    my ($class, $factory) = @_;
-    return undef if $^O ne 'linux' || ref($factory) ne 'CODE';
+    my ($class, $factory, $admit) = @_;
+    # No caller may construct a scan worker without a shared update fence.
+    return undef if $^O ne 'linux' || ref($factory) ne 'CODE' || ref($admit) ne 'CODE';
     socketpair(my $parent, my $child, AF_UNIX, SOCK_STREAM, 0) or return undef;
-    for my $socket ($parent, $child) {
+    my ($gate_reader, $gate_writer);
+    if (!pipe($gate_reader, $gate_writer)) {
+        close($parent);
+        close($child);
+        return undef;
+    }
+    for my $socket ($parent, $child, $gate_reader, $gate_writer) {
         my $flags = fcntl($socket, F_GETFD, 0);
         if (!defined($flags) || !fcntl($socket, F_SETFD, $flags | FD_CLOEXEC)) {
             close($parent);
             close($child);
+            close($gate_reader);
+            close($gate_writer);
             return undef;
         }
     }
@@ -35,19 +44,33 @@ sub spawn {
     if (!defined($pid)) {
         close($parent);
         close($child);
+        close($gate_reader);
+        close($gate_writer);
         return undef;
     }
     if ($pid == 0) {
         close($parent);
+        close($gate_writer);
         POSIX::setpgid(0, 0) == 0 or POSIX::_exit(1);
-        my $code = eval { _child_main($child, $factory) } ? 0 : 1;
+        # A failed parent-side group confirmation can only kill an idle child.
+        # Never construct an inventory or spawn a CLI until the parent releases
+        # this gate after it has a safe process-group target for timeouts.
+        my $release = '';
+        my $got;
+        do { $got = sysread($gate_reader, $release, 1) }
+            while !defined($got) && $! == EINTR;
+        POSIX::_exit(1) if !defined($got) || $got != 1 || $release ne 'G';
+        close($gate_reader);
+        my $code = eval { _child_main($child, $factory, $admit) } ? 0 : 1;
         POSIX::_exit($code);
     }
     close($child);
+    close($gate_reader);
     my $flags = fcntl($parent, F_GETFL, 0);
     if (!defined($flags) || !fcntl($parent, F_SETFL, $flags | O_NONBLOCK)) {
         kill 9, $pid;
         close($parent);
+        close($gate_writer);
         return bless { pid => $pid, socket => undef, group_confirmed => 0, dead => 1 }, $class;
     }
     my $group_confirmed = POSIX::setpgid($pid, $pid) == 0
@@ -55,20 +78,42 @@ sub spawn {
     if (!$group_confirmed) {
         kill 9, $pid;
         close($parent);
+        close($gate_writer);
         return bless { pid => $pid, socket => undef, group_confirmed => 0, dead => 1 }, $class;
+    }
+    my $identity = _leader_fields($pid);
+    if (!defined($identity) || $identity->{group} != $pid) {
+        kill 9, $pid;
+        close($parent);
+        close($gate_writer);
+        return bless { pid => $pid, socket => undef, group_confirmed => 0, dead => 1 }, $class;
+    }
+    my $released;
+    {
+        local $SIG{PIPE} = 'IGNORE';
+        $released = syswrite($gate_writer, 'G');
+    }
+    close($gate_writer);
+    if (!defined($released) || $released != 1) {
+        kill 9, -$pid;
+        kill 9, $pid;
+        close($parent);
+        return bless {
+            pid => $pid, socket => undef, group_confirmed => 1,
+            start_ticks => $identity->{start}, dead => 1,
+        }, $class;
     }
     return bless {
         pid => $pid, socket => $parent, group_confirmed => $group_confirmed ? 1 : 0,
-        dead => 0, buffer => '',
+        start_ticks => $identity->{start}, dead => 0, buffer => '',
     }, $class;
 }
 
 sub _child_main {
-    my ($socket, $factory) = @_;
+    my ($socket, $factory, $admit) = @_;
     local $SIG{PIPE} = 'IGNORE';
     return 0 if !_close_inherited_fds(fileno($socket));
-    my $inventory = eval { $factory->() };
-    return 0 if !defined($inventory);
+    my $inventory;
     my $buffer = '';
     while (1) {
         my $newline = index($buffer, "\n");
@@ -85,10 +130,18 @@ sub _child_main {
         my $frame = substr($buffer, 0, $newline + 1, '');
         my $request = parse_request($frame);
         return 0 if !$request || $request->{operation} !~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/;
+        my $lock = eval { $admit->() };
+        my $admitted = defined($lock) && defined(fileno($lock));
+        if ($admitted) {
+            my $flags = fcntl($lock, F_GETFD, 0);
+            $admitted = defined($flags) && fcntl($lock, F_SETFD, $flags | FD_CLOEXEC);
+        }
+        $inventory = eval { $factory->() } if $admitted && !defined($inventory);
         my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
             : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
             : 'maintenance_cancel';
-        my $result = eval { $inventory->$method($request->{job_id}) };
+        my $result = $admitted && defined($inventory)
+            ? eval { $inventory->$method($request->{job_id}) } : undef;
         $result = { error => 'operation_failed', success => JSON::PP::false, version => 1 }
             if ref($result) ne 'HASH';
         my $reply = encode_response($result);
@@ -99,13 +152,23 @@ sub _child_main {
             return 0 if !defined($sent) || !$sent;
             substr($reply, 0, $sent, '');
         }
+        # The broker ACKs only after it has validated and handled the client
+        # reply. The update admission lease stays held until that point.
+        my $ack = '';
+        my $got;
+        do { $got = sysread($socket, $ack, 1) }
+            while !defined($got) && $! == EINTR;
+        return 0 if !defined($got) || $got != 1 || $ack ne 'A';
+        return 0 if !defined($lock) || !close($lock);
     }
 }
 
 sub _close_inherited_fds {
     my ($keep) = @_;
     opendir(my $directory, '/proc/self/fd') or return 0;
-    my @fds = grep { /\A[0-9]+\z/ && $_ > 2 && $_ != $keep } readdir($directory);
+    my $directory_fd = fileno($directory);
+    my @fds = grep { /\A[0-9]+\z/ && $_ > 2 && $_ != $keep
+        && $_ != $directory_fd } readdir($directory);
     closedir($directory) or return 0;
     for my $fd (@fds) {
         # No Perl handle destruction runs in this fork; exit uses _exit.
@@ -122,6 +185,14 @@ sub send_request {
     local $SIG{PIPE} = 'IGNORE';
     my $sent = syswrite($self->{socket}, $frame);
     return defined($sent) && $sent == length($frame) ? 1 : 0;
+}
+
+sub acknowledge_reply {
+    my ($self) = @_;
+    return 0 if $self->{dead} || !defined($self->{socket});
+    local $SIG{PIPE} = 'IGNORE';
+    my $sent = syswrite($self->{socket}, 'A');
+    return defined($sent) && $sent == 1 ? 1 : 0;
 }
 
 # Called only after select says the socket is readable.  A malformed, oversized,
@@ -146,6 +217,16 @@ sub read_reply {
 sub reap {
     my ($self) = @_;
     return 1 if !defined($self->{pid});
+    # Do not reap a worker leader before its descendants have been signalled:
+    # once waitpid consumes that PID, its process-group ID is no longer a safe
+    # cleanup target. A healthy idle worker stays alive with its scan cursor.
+    if ($self->{group_confirmed}) {
+        my $fields = _leader_fields($self->{pid});
+        return 0 if !defined($fields) || $fields->{group} != $self->{pid}
+            || $fields->{start} ne $self->{start_ticks}
+            || $fields->{state} !~ /\A(?:Z|X)\z/;
+        kill 9, -$self->{pid};
+    }
     my $result = waitpid($self->{pid}, WNOHANG);
     if ($result == $self->{pid} || ($result == -1 && $! != EINTR)) {
         $self->{pid} = undef;
@@ -167,10 +248,29 @@ sub stop {
         $self->{socket} = undef;
     }
     if (defined($self->{pid})) {
-        kill 9, -$self->{pid} if $self->{group_confirmed};
+        my $fields = _leader_fields($self->{pid});
+        kill 9, -$self->{pid} if $self->{group_confirmed}
+            && defined($fields) && $fields->{group} == $self->{pid}
+            && $fields->{start} eq $self->{start_ticks};
+        # This is still our direct, unreaped child in the supported broker.
+        # A future caller with an independent SIGCHLD reaper must not use this
+        # module without an equivalent child-ownership contract.
         kill 9, $self->{pid};
         $self->reap();
     }
+}
+
+sub _leader_fields {
+    my ($pid) = @_;
+    return undef if !defined($pid) || $pid !~ /\A[1-9][0-9]{0,9}\z/;
+    open(my $file, '<', "/proc/$pid/stat") or return undef;
+    my $line = <$file>;
+    close($file);
+    return undef if !defined($line) || $line !~ /\A[0-9]+ \(.*\) (.*)\z/s;
+    my @fields = split /\s+/, $1;
+    return undef if @fields < 20 || $fields[2] !~ /\A[0-9]+\z/
+        || $fields[19] !~ /\A[1-9][0-9]{0,20}\z/;
+    return { state => $fields[0], group => 0 + $fields[2], start => $fields[19] };
 }
 
 sub validate_reply {

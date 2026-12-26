@@ -140,10 +140,16 @@ sub run {
                     $maintenance_state = undef;
                 } else {
                     $maintenance_state = $validated->{state};
-                    $maintenance_worker->stop() if $validated->{retire};
-                    close($maintenance_pending->{lock});
                     _write_and_close_encoded($selector, \%clients,
                         $maintenance_pending->{fd}, $validated->{raw});
+                    # The child retains shared update admission until the
+                    # parent has handled the client reply. A failed ACK
+                    # retires its private cursor and releases the lock by
+                    # killing the confirmed worker group.
+                    if ($validated->{retire} || !$maintenance_worker->acknowledge_reply()) {
+                        $maintenance_worker->stop();
+                        $maintenance_state = undef;
+                    }
                 }
                 $maintenance_pending = undef;
                 next;
@@ -205,14 +211,21 @@ sub run {
                     });
                     next;
                 }
-                my $admission_lock = _acquire_maintenance_admission(
+                my $peer_uid = $clients{$fd}->{uid};
+                my $root_maintenance = $peer_uid == 0
+                    && $request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/;
+                my $maintenance_deadline = $root_maintenance
+                    ? clock_gettime(CLOCK_MONOTONIC) + $MAINTENANCE_REQUEST_DEADLINE_SECONDS
+                    : undef;
+                # Root fleet pages acquire admission in their bounded child.
+                # All other operations keep the existing parent-side fence.
+                my $admission_lock = $root_maintenance ? undef : _acquire_maintenance_admission(
                     $maintenance_lock_path, $maintenance_marker_path, 0, 0
                 );
-                if (!defined($admission_lock)) {
+                if (!$root_maintenance && !defined($admission_lock)) {
                     _close_client($selector, \%clients, $fd);
                     next;
                 }
-                my $peer_uid = $clients{$fd}->{uid};
                 my $limit = $request->{operation} eq 'identity'
                     ? $IDENTITY_RATE_LIMIT_PER_SECOND
                     : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.backup.plan' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
@@ -263,6 +276,18 @@ sub run {
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, $action) }
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+                        # The legacy metadata-only denial audit remains under
+                        # shared admission. This rejected path is not yet a
+                        # bounded worker path; #429 remains open for it.
+                        if ($root_maintenance) {
+                            $admission_lock = _acquire_maintenance_admission(
+                                $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                            );
+                            if (!defined($admission_lock)) {
+                                _close_client($selector, \%clients, $fd);
+                                next;
+                            }
+                        }
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, 'global', 'maintenance.scan') }
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} eq 'fleet.support_export') {
@@ -293,7 +318,7 @@ sub run {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'rate_limited', success => JSON::PP::false, version => 1,
                     });
-                    close($admission_lock);
+                    close($admission_lock) if defined($admission_lock);
                     next;
                 }
                 if ($request->{operation} =~ /\Afleet\.backup\.batch\./) {
@@ -305,7 +330,13 @@ sub run {
                     }
                     $request->{rate_limited_targets} = \%rate_limited;
                 }
-                if ($peer_uid == 0 && $request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+                if ($root_maintenance) {
+                    if (clock_gettime(CLOCK_MONOTONIC) >= $maintenance_deadline) {
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'operation_failed', success => JSON::PP::false, version => 1,
+                        });
+                        next;
+                    }
                     if (!$maintenance_worker) {
                         $maintenance_worker = Orm::Broker::MaintenanceWorker->spawn(sub {
                             my $worker_resolver = Orm::Broker::AccountResolver->new(account_root => $account_root);
@@ -318,12 +349,16 @@ sub run {
                                 resolver => $worker_resolver, instance_manager => $worker_manager,
                                 provider_policy => $worker_policy,
                             );
+                        }, sub {
+                            return _acquire_maintenance_admission(
+                                $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                            );
                         });
                     }
                     if (!$maintenance_worker || $maintenance_worker->{dead}
+                        || clock_gettime(CLOCK_MONOTONIC) >= $maintenance_deadline
                         || !$maintenance_worker->send_request($frame)) {
                         $maintenance_worker->stop() if $maintenance_worker;
-                        close($admission_lock);
                         _write_and_close($selector, \%clients, $fd, {
                             error => 'operation_failed', success => JSON::PP::false, version => 1,
                         });
@@ -333,8 +368,7 @@ sub run {
                     $selector->remove($clients{$fd}->{socket});
                     $selector->add($maintenance_worker->{socket});
                     $maintenance_pending = {
-                        fd => $fd, lock => $admission_lock, request => $request,
-                        deadline => clock_gettime(CLOCK_MONOTONIC) + $MAINTENANCE_REQUEST_DEADLINE_SECONDS,
+                        fd => $fd, request => $request, deadline => $maintenance_deadline,
                     };
                     next;
                 }
@@ -626,7 +660,6 @@ sub _write_and_close_encoded {
 
 sub _maintenance_failed {
     my ($selector, $clients, $pending) = @_;
-    close($pending->{lock});
     _write_and_close($selector, $clients, $pending->{fd}, {
         error => 'operation_failed', success => JSON::PP::false, version => 1,
     });

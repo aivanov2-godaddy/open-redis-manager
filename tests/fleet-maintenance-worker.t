@@ -90,9 +90,24 @@ sub read_page {
 }
 
 my $root = tempdir(CLEANUP => 1);
+ok(!Orm::Broker::MaintenanceWorker->spawn(sub { Local::WorkerPages->new() }),
+    'worker refuses to run without a per-page admission callback');
+my $page_lock_path = "$root/page-admission.lock";
+open(my $created_page_lock, '>', $page_lock_path) or die 'cannot create page admission fixture';
+close($created_page_lock) or die 'cannot close page admission fixture';
+my $admit_page = sub {
+    open(my $lease, '<', $page_lock_path) or return undef;
+    if (!flock($lease, LOCK_SH | LOCK_NB)) {
+        close($lease);
+        return undef;
+    }
+    return $lease;
+};
 open(my $lock, '>', "$root/admission.lock") or die 'cannot create fixture lock';
 flock($lock, LOCK_SH) or die 'cannot hold fixture lock';
-my $worker = Orm::Broker::MaintenanceWorker->spawn(sub { Local::WorkerPages->new() });
+my $worker = Orm::Broker::MaintenanceWorker->spawn(
+    sub { Local::WorkerPages->new() }, $admit_page
+);
 ok($worker && !$worker->{dead}, 'spawned isolated worker');
 ok($worker->send_request($start_frame), 'sent bounded start frame');
 my $first_raw = read_page($worker);
@@ -105,6 +120,7 @@ close($lock);
 open(my $exclusive, '+<', "$root/admission.lock") or die 'cannot reopen fixture lock';
 ok(flock($exclusive, LOCK_EX | LOCK_NB), 'worker closed inherited admission descriptor');
 close($exclusive);
+ok($worker->acknowledge_reply(), 'parent releases first verified page');
 
 ok($worker->send_request($next_frame), 'sent next frame');
 my $second_raw = read_page($worker);
@@ -123,11 +139,63 @@ $regressed->{counts}->{service_running} = 1;
 ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($regressed),
     { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state}),
     'inconsistent cumulative counts are rejected');
+ok($worker->acknowledge_reply(), 'parent releases second verified page');
 $worker->stop();
+
+# The lease remains held until the parent acknowledges its handled reply.
+my $admitted_worker = Orm::Broker::MaintenanceWorker->spawn(
+    sub { Local::WorkerPages->new() }, $admit_page
+);
+ok($admitted_worker && !$admitted_worker->{dead}, 'spawned admission-bound worker');
+ok($admitted_worker->send_request($start_frame), 'sent admission-bound page');
+my $admitted_raw = read_page($admitted_worker);
+ok(defined($admitted_raw), 'admission-bound page returned');
+ok(Orm::Broker::MaintenanceWorker->validate_reply($admitted_raw,
+    { operation => 'fleet.maintenance.start' }, undef), 'admission-bound page validated');
+open(my $exclusive_page, '+<', $page_lock_path) or die 'cannot inspect page admission fixture';
+ok(!flock($exclusive_page, LOCK_EX | LOCK_NB),
+    'worker keeps shared admission while parent handles its reply');
+ok($admitted_worker->acknowledge_reply(), 'parent acknowledges handled reply');
+my $released = 0;
+my $until_release = clock_gettime(CLOCK_MONOTONIC) + 2;
+while (clock_gettime(CLOCK_MONOTONIC) < $until_release) {
+    if (flock($exclusive_page, LOCK_EX | LOCK_NB)) { $released = 1; last }
+    sleep(0.01);
+}
+ok($released, 'worker releases shared admission after acknowledgement');
+close($exclusive_page);
+ok($admitted_worker->send_request($next_frame), 'admitted worker accepts resumed page');
+my $resumed_raw = read_page($admitted_worker);
+ok(Orm::Broker::MaintenanceWorker->validate_reply($resumed_raw,
+    { operation => 'fleet.maintenance.next', job_id => $id },
+    Orm::Broker::MaintenanceWorker->validate_reply($admitted_raw,
+        { operation => 'fleet.maintenance.start' }, undef)->{state}),
+    'worker preserves its private scan cursor across admissions');
+ok($admitted_worker->acknowledge_reply(), 'parent acknowledges resumed page');
+$admitted_worker->stop();
+
+my $denied_worker = Orm::Broker::MaintenanceWorker->spawn(
+    sub { Local::WorkerPages->new() }, sub { return undef }
+);
+ok($denied_worker && !$denied_worker->{dead}, 'spawned denied-admission worker');
+ok($denied_worker->send_request($start_frame), 'sent request to denied-admission worker');
+is(read_page($denied_worker), encode_response({
+    error => 'operation_failed', success => JSON::PP::false, version => 1,
+}), 'denied update admission cannot inspect accounts');
+$denied_worker->stop();
+
+my $slow_admission = Orm::Broker::MaintenanceWorker->spawn(
+    sub { Local::WorkerPages->new() }, sub { sleep(5); return undef }
+);
+ok($slow_admission && !$slow_admission->{dead}, 'spawned stalled-admission worker');
+ok($slow_admission->send_request($start_frame), 'sent request to stalled admission');
+ok(!IO::Select->new($slow_admission->{socket})->can_read(0.2),
+    'stalled admission stays off the parent event loop');
+$slow_admission->stop();
 
 sub assert_hang_bounded {
     my ($label, $factory) = @_;
-    my $hung = Orm::Broker::MaintenanceWorker->spawn($factory);
+    my $hung = Orm::Broker::MaintenanceWorker->spawn($factory, $admit_page);
     ok($hung && !$hung->{dead}, "$label worker spawned");
     ok($hung->send_request($start_frame), "$label request dispatched without waiting");
     my $selector = IO::Select->new($hung->{socket});
