@@ -20,6 +20,19 @@ use Orm::Broker::PeerCredentials;
 use Orm::Broker::Server;
 use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
 
+{
+    package Local::ProvisionFixtureResolver;
+    sub resolve_name {
+        my ($self, $name) = @_;
+        return undef if !defined($name) || ref($name);
+        return $name eq 'ormtest' ? $self->{base}->resolve_name($name)
+            : exists($self->{fixtures}->{$name}) ? $self->{fixtures}->{$name}->resolve_name($name) : undef;
+    }
+    sub username_in_use { return $_[0]->{base}->username_in_use($_[1]); }
+    sub uid_in_use { return $_[0]->{base}->uid_in_use($_[1]); }
+    sub gid_in_use { return $_[0]->{base}->gid_in_use($_[1]); }
+}
+
 my $maintenance_dir = tempdir('orm-maintenance-admission-XXXXXX', TMPDIR => 1, CLEANUP => 1);
 chmod 0700, $maintenance_dir or die "could not secure maintenance fixture directory: $!";
 my $maintenance_lock_path = "$maintenance_dir/maintenance.lock";
@@ -736,6 +749,18 @@ my $configure_uid = $test_uid;
 my $configure_gid = $test_gid;
 my $configure_name = 'ormtest';
 my $configure_account_present = 1;
+my $write_account_record = sub {
+    my ($plan, $owner, $name) = @_;
+    $name //= 'ormtest';
+    my $path = "$account_root/$name";
+    open(my $record, '>', $path) or die "write account fixture: $!";
+    print {$record} "SHELL=/bin/bash\nPLAN=$plan\nOWNER=$owner\n";
+    close($record) or die "close account fixture: $!";
+    chmod(0644, $path) or die "chmod account fixture: $!";
+};
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct)) {
+    $write_account_record->('starter', 'reseller1', $name);
+}
 my $configure_resolver = Orm::Broker::AccountResolver->new(
     account_root => $account_root,
     expected_owner_uid => $<,
@@ -747,11 +772,36 @@ my $configure_resolver = Orm::Broker::AccountResolver->new(
         return { name => 'ormtest', uid => $configure_uid, gid => $configure_gid };
     },
 );
+my %provision_fixture_resolvers;
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct ormauto)) {
+    my $fixture_name = $name;
+    $provision_fixture_resolvers{$name} = Orm::Broker::AccountResolver->new(
+        account_root => $account_root,
+        expected_owner_uid => $<,
+        lookup => sub {
+            return undef if $_[0] != $test_uid;
+            return { name => $fixture_name, uid => $test_uid, gid => $test_gid };
+        },
+        lookup_name => sub {
+            return undef if $_[0] ne $fixture_name;
+            return { name => $fixture_name, uid => $test_uid, gid => $test_gid };
+        },
+    );
+}
+my $provision_resolver = bless {
+    base => $configure_resolver, fixtures => \%provision_fixture_resolvers,
+}, 'Local::ProvisionFixtureResolver';
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct)) {
+    is_deeply($provision_resolver->resolve_name($name), {
+        name => $name, uid => $test_uid, gid => $test_gid,
+        plan => 'starter', owner => 'reseller1',
+    }, "resolve the $name provisioning fixture with a coherent name and UID lookup");
+}
 my $manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances,
     data_root => $data_instances,
     policy => $policy,
-    resolver => $configure_resolver,
+    resolver => $provision_resolver,
     provider_policy => Orm::Broker::ProviderPolicy->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
@@ -894,7 +944,8 @@ is_deeply([map { [@{$_}[2 .. $#$_]] } @config_get_cli_calls], [
 my $account = { name => 'ormtest', uid => $test_uid, gid => $test_gid,
     plan => 'starter', owner => 'reseller1' };
 is($manager->dispatch('instance.status', $account)->{state}, 'not_configured', 'status is scoped to an unconfigured account');
-my $diskfull_account = { name => 'ormdiskfull', uid => $test_uid, gid => $test_gid };
+my $diskfull_account = { name => 'ormdiskfull', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $write_calls_before_diskfull = scalar @systemctl_calls;
 $manager->{atomic_write_call} = sub {
     my ($handle, $content, $path) = @_;
@@ -918,6 +969,67 @@ is_deeply($manager->dispatch('instance.status', $diskfull_account),
     { state => 'not_configured', success => JSON::PP::true, version => 1 },
     'leave the account unconfigured after partial state is rolled back');
 delete $manager->{atomic_write_call};
+my $quota_lock_acquire = Orm::Broker::InstanceManager->can('_acquire_reseller_quota_lock');
+my $assert_quota_lock_released = sub {
+    my ($label) = @_;
+    open(my $probe, '+<', "$etc_instances/.orm-reseller-quota.lock")
+        or die "open quota lock fixture: $!";
+    my $released = flock($probe, LOCK_EX | LOCK_NB);
+    ok($released, "release the reseller quota lock after $label");
+    die "quota lock remained held after $label" if !$released;
+    flock($probe, LOCK_UN) or die "unlock quota lock fixture: $!";
+    close($probe) or die "close quota lock fixture: $!";
+};
+for my $identity_case (
+    ['account removal', sub { $configure_account_present = 0 }],
+    ['UID reuse', sub { $configure_uid = $test_uid + 1 }],
+    ['GID change', sub { $configure_gid = $test_gid + 1 }],
+    ['name rebound', sub { $configure_name = 'otheraccount' }],
+    ['plan change', sub { $write_account_record->('restricted', 'reseller1') }],
+    ['owner change', sub { $write_account_record->('starter', 'reseller2') }],
+) {
+    my ($label, $change) = @{$identity_case};
+    my $calls_before = scalar @systemctl_calls;
+    my $result;
+    {
+        no warnings 'redefine';
+        local *Orm::Broker::InstanceManager::_acquire_reseller_quota_lock = sub {
+            my $lock = $quota_lock_acquire->(@_);
+            $change->() if defined($lock);
+            return $lock;
+        };
+        $result = $manager->provision($account, 'generic');
+    }
+    is($result->{error}, 'account_unavailable', "reject provisioning after $label while acquiring the quota lock");
+    ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest"
+        && scalar(@systemctl_calls) == $calls_before,
+        "create no files or service for $label");
+    $assert_quota_lock_released->($label);
+    $configure_account_present = 1;
+    $configure_uid = $test_uid;
+    $configure_gid = $test_gid;
+    $configure_name = 'ormtest';
+    $write_account_record->('starter', 'reseller1');
+}
+my $provider_decision = Orm::Broker::ProviderPolicy->can('provision_decision');
+my $prewrite_calls = scalar @systemctl_calls;
+my $prewrite_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::ProviderPolicy::provision_decision = sub {
+        my $decision = $provider_decision->(@_);
+        $configure_uid = $test_uid + 1;
+        return $decision;
+    };
+    $prewrite_result = $manager->provision($account, 'generic');
+}
+is($prewrite_result->{error}, 'account_unavailable',
+    'reject identity reuse after provider policy evaluation and before the first mkdir');
+ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest"
+    && scalar(@systemctl_calls) == $prewrite_calls,
+    'leave files and services untouched when identity changes before the first mkdir');
+$assert_quota_lock_released->('the pre-write identity recheck');
+$configure_uid = $test_uid;
 my $provision_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.provision', version => 1 }) . "\n";
 my $provisioned = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $provision_frame, $account->{uid}, $resolver, $manager,
@@ -1557,7 +1669,8 @@ open(my $custom_defaults_file, '>', $custom_defaults_path) or die "write custom 
 print {$custom_defaults_file} JSON::PP->new->canonical(1)->encode($custom_defaults_policy) . "\n";
 close($custom_defaults_file) or die "close custom defaults policy: $!";
 chmod(0600, $custom_defaults_path) or die "chmod custom defaults policy: $!";
-my $defaults_account = { name => 'ormdefaults', uid => $test_uid, gid => $test_gid, plan => 'starter' };
+my $defaults_account = { name => 'ormdefaults', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $defaults_provisioned = $manager->provision($defaults_account, 'generic');
 ok($defaults_provisioned->{success} && $defaults_provisioned->{config}->{memory_mib} == 24
     && $defaults_provisioned->{config}->{maxmemory_policy} eq 'allkeys-lfu'
@@ -1602,7 +1715,8 @@ open($custom_defaults_file, '>', $custom_defaults_path) or die "rewrite package 
 print {$custom_defaults_file} JSON::PP->new->canonical(1)->encode($custom_defaults_policy) . "\n";
 close($custom_defaults_file) or die "close package memory ceiling policy: $!";
 chmod(0600, $custom_defaults_path) or die "chmod package memory ceiling policy: $!";
-my $capped_account = { name => 'ormcapped', uid => $test_uid, gid => $test_gid, plan => 'starter' };
+my $capped_account = { name => 'ormcapped', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 is($manager->provision($capped_account, 'generic')->{error}, 'provider_policy_denied',
     'continue enforcing the package memory ceiling against global defaults');
 ok(!-e "$etc_instances/ormcapped" && !-e "$data_instances/ormcapped",
@@ -1635,6 +1749,7 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
     etc_root => $migration_etc,
     data_root => $migration_data,
     policy => $policy,
+    resolver => $provision_resolver,
     provider_policy => Orm::Broker::ProviderPolicy->new(
         path => "$tmp/etc/missing-migration-policy.json", expected_owner_uid => $<,
     ),
@@ -1717,7 +1832,8 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
         return (1, '');
     },
 );
-my $migration_account = { name => 'ormmig', uid => $test_uid, gid => $test_gid };
+my $migration_account = { name => 'ormmig', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $migration_provisioned = $migration_manager->provision($migration_account, 'generic');
 ok($migration_provisioned->{success}, 'provision an isolated Redis fixture for migration tests');
 my $run_migration = sub {
@@ -2583,13 +2699,6 @@ $saved_config_before_identity_checks = do { local $/; <$identity_config> };
 close($identity_config);
 my %live_before_identity_checks = %runtime_settings;
 my $locked_acquire = Orm::Broker::InstanceManager->can('_acquire_instance_lock');
-my $write_account_record = sub {
-    my ($plan, $owner) = @_;
-    open(my $record, '>', $account_file) or die "rewrite account fixture: $!";
-    print {$record} "SHELL=/bin/bash\nPLAN=$plan\nOWNER=$owner\n";
-    close($record) or die "close account fixture: $!";
-    chmod(0644, $account_file) or die "chmod account fixture: $!";
-};
 for my $identity_case (
     ['removed', sub { $configure_account_present = 0 }],
     ['UID rebound', sub { $configure_uid = $test_uid + 1 }],
@@ -3149,7 +3258,8 @@ close($config_file);
 like($generated_config, qr/^port 0$/m, 'Redis TCP listener is disabled');
 like($generated_config, qr/^unixsocketperm 700$/m, 'Redis Unix socket is account-private');
 like($generated_config, qr/^maxmemory 41943040$/m, 'saved failed-service config keeps its selected memory setting');
-my $wordpress_account = { name => 'ormwp', uid => $account->{uid}, gid => $account->{gid} };
+my $wordpress_account = { name => 'ormwp', uid => $account->{uid}, gid => $account->{gid},
+    plan => 'starter', owner => 'reseller1' };
 my $wordpress_provisioned = $manager->dispatch('instance.provision', $wordpress_account, 'wordpress');
 ok($wordpress_provisioned->{success} && $wordpress_provisioned->{preset} eq 'wordpress',
     'provision an account with its selected fixed preset');
@@ -3174,9 +3284,11 @@ is($manager->dispatch('instance.status', $account)->{preset}, 'generic', 'read l
 my $no_policy = Orm::Broker::BackendPolicy->new(path => "$tmp/etc/missing-policy.json", expected_owner_uid => $<);
 my $no_policy_manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances, data_root => $data_instances, policy => $no_policy,
+    resolver => $provision_resolver,
     expected_owner_uid => $<, binary_probe => sub { 1 },
 );
-is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid, gid => $account->{gid} })->{error},
+is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid,
+    gid => $account->{gid}, plan => 'starter', owner => 'reseller1' })->{error},
     'backend_policy_required', 'provisioning requires an explicit provider backend policy');
 
 my $auto_backend_path = "$tmp/etc/auto-backend-policy.json";
@@ -3187,13 +3299,33 @@ chmod(0600, $auto_backend_path) or die "chmod auto backend policy: $!";
 my $auto_backend_policy = Orm::Broker::BackendPolicy->new(path => $auto_backend_path, expected_owner_uid => $<);
 my $auto_backend_manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances, data_root => $data_instances, policy => $auto_backend_policy,
+    resolver => $provision_resolver,
     expected_owner_uid => $<, binary_probe => sub { 1 },
 );
 is($auto_backend_manager->dispatch('instance.provision',
-    { name => 'autoacct', uid => $test_uid, gid => $account->{gid} })->{error},
+    { name => 'autoacct', uid => $test_uid, gid => $account->{gid},
+        plan => 'starter', owner => 'reseller1' })->{error},
     'backend_auto_unsupported', 'auto policy refuses a new instance without a reviewed host row');
 ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
     'unresolved auto mode leaves the account config and data absent');
+my $auto_account = { name => 'autoacct', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
+my $auto_identity_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_reseller_quota_lock = sub {
+        my $lock = $quota_lock_acquire->(@_);
+        $write_account_record->('restricted', 'reseller1', 'autoacct') if defined($lock);
+        return $lock;
+    };
+    $auto_identity_result = $auto_backend_manager->provision($auto_account, 'generic');
+}
+is($auto_identity_result->{error}, 'account_unavailable',
+    'recheck account identity after the quota lock in Auto backend mode too');
+ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
+    'leave Auto mode files absent when the account plan changes');
+$assert_quota_lock_released->('the Auto backend identity recheck');
+$write_account_record->('starter', 'reseller1', 'autoacct');
 
 my $auto_policy = {
     version => 6, mode => 'report-only', exposure => 'simple',

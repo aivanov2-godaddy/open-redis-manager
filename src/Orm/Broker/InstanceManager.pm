@@ -1209,7 +1209,7 @@ sub auto_provision {
     if (!$created->{success}) {
         return {
             error => defined($created->{error}) && !ref($created->{error})
-                && $created->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed)\z/
+                && $created->{error} =~ /\A(?:account_unavailable|provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed)\z/
                 ? $created->{error} : 'operation_failed',
             outcome => 'failed',
             success => JSON::PP::false,
@@ -1353,6 +1353,12 @@ sub _remove_removed_account_locked {
 
 sub _provision_locked {
     my ($self, $account, $preset) = @_;
+    # The account may have disappeared or been rebound while we waited for the
+    # reseller quota lock. Use only a freshly resolved account for policy checks.
+    my $locked_account = $self->_current_configure_account($account);
+    return _failure('account_unavailable') if !defined($locked_account);
+    $account = $locked_account;
+
     return _failure('instance_exists') if -e $self->_manifest_path($account->{name})
         || -l $self->_manifest_path($account->{name})
         || -e $self->_account_config_dir($account->{name})
@@ -1405,6 +1411,12 @@ sub _provision_locked {
         databases => 0 + $provider_decision->{provision_databases},
         metrics_history_retention_days => 0 + $provider_decision->{instance_defaults}->{metrics_history_retention_days},
     };
+
+    # Policy and backend probes can take time; recheck immediately before the
+    # first directory is created, while the quota lock is still held.
+    my $current_account = $self->_current_configure_account($account);
+    return _failure('account_unavailable') if !defined($current_account);
+    $account = $current_account;
 
     my $config_dir = $self->_account_config_dir($account->{name});
     my $data_dir = $self->_account_data_dir($account->{name});
