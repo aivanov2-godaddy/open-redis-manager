@@ -102,7 +102,7 @@ function ormSendAutoProvision(string $frame, string $username): string
         && ($decoded['success'] ? in_array($outcome, ['disabled', 'already_present', 'provisioned'], true) : $outcome === 'failed');
     $earlyFailure = !$decoded['success'] && $fields === $failureFields;
     $failureErrors = $earlyFailure ? ['account_unavailable', 'operation_failed']
-        : ['operation_failed', 'provider_policy_denied', 'provider_policy_unavailable', 'backend_policy_required',
+        : ['account_unavailable', 'operation_failed', 'provider_policy_denied', 'provider_policy_unavailable', 'backend_policy_required',
             'backend_unavailable', 'backend_auto_unsupported', 'backend_auto_unknown', 'backend_auto_missing',
             'backend_auto_incomplete', 'backend_auto_ambiguous', 'storage_unavailable', 'service_failed', 'instance_unavailable'];
     if ((!$normal && !$earlyFailure) || (!$decoded['success']
