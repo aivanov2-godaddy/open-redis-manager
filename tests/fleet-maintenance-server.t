@@ -133,11 +133,12 @@ END {
                 && $still_ours->{parent} == $test_pid;
             my $wait_until = clock_gettime(CLOCK_MONOTONIC) + 2;
             my $waited;
-            do {
+            while (1) {
                 $waited = waitpid($broker_pid, WNOHANG);
-                last if $waited == $broker_pid || $waited == -1;
+                last if $waited == $broker_pid || $waited == -1
+                    || clock_gettime(CLOCK_MONOTONIC) >= $wait_until;
                 sleep(0.02);
-            } while (clock_gettime(CLOCK_MONOTONIC) < $wait_until);
+            }
             warn "isolated broker fixture child did not reap\n"
                 if $waited != $broker_pid;
         }
