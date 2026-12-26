@@ -4,6 +4,10 @@ This project has a strict boundary between repository tests and live cPanel
 control-plane validation. The boundary exists because a cPanel host can contain
 both disposable fixtures and unrelated production accounts.
 
+For a host that also contains unrelated accounts, follow the narrower
+[shared-host account-only scope](shared-host-scope.md). Creating test accounts
+does not isolate global cPanel, WHM, package, broker, or updater operations.
+
 ## Required preflight
 
 Before a validation action that can mutate state, the operator must be able to
