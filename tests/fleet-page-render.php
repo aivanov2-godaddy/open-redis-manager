@@ -153,9 +153,9 @@ namespace Orm\Cpanel {
                 'raw_secret' => 'must-not-appear', 'version' => 1,
             ];
         }
-        public function requestFleetMaintenance(string $action, ?string $jobId = null): ?array {
-            self::$maintenanceCalls[] = [$action, $jobId];
-            if (!self::$maintenanceAvailable) { return null; }
+        public function requestFleetMaintenance(string $action, ?string $jobId = null, ?int $afterScanned = null): ?array {
+            self::$maintenanceCalls[] = [$action, $jobId, $afterScanned];
+            if (!self::$maintenanceAvailable || ($action === 'next' && $afterScanned !== 1)) { return null; }
             if ($action === 'cancel') { return ['cancelled' => true, 'success' => true, 'version' => 1]; }
             $counts = array_fill_keys([
                 'identity_unavailable', 'manifest_unavailable', 'service_unavailable',
@@ -447,8 +447,9 @@ namespace {
     $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture'],
         'non-root WHM users cannot invoke support export');
     $scan = $render([], 'root', ['orm_action' => 'fleet.maintenance.start']);
-    $assert(\Orm\Cpanel\BrokerClient::$maintenanceCalls === [['start', null]]
+    $assert(\Orm\Cpanel\BrokerClient::$maintenanceCalls === [['start', null, null]]
         && str_contains($scan, 'partial coverage') && str_contains($scan, 'Scan next page')
+        && str_contains($scan, 'name="maintenance_after_scanned" value="1"')
         && str_contains($scan, 'Scan this account'), 'root sees bounded scan progress and one-account follow-up');
     preg_match('/href="data:application\/json;base64,([A-Za-z0-9+\/=]+)"/', $scan, $exportMatch);
     $export = isset($exportMatch[1]) ? base64_decode($exportMatch[1], true) : false;
@@ -457,10 +458,18 @@ namespace {
         'downloadable maintenance JSON contains only aggregate coverage and counts');
     $next = $render([], 'root', [
         'orm_action' => 'fleet.maintenance.next', 'maintenance_job_id' => str_repeat('a', 32),
+        'maintenance_after_scanned' => '1',
     ]);
-    $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32)]
+    $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32), 1]
         && str_contains($next, 'complete coverage') && !str_contains($next, 'Scan next page'),
-        'resume uses the bound job ID and renders completed coverage');
+        'resume uses the bound job ID and cursor to render completed coverage');
+    $invalidCursor = $render([], 'root', [
+        'orm_action' => 'fleet.maintenance.next', 'maintenance_job_id' => str_repeat('a', 32),
+        'maintenance_after_scanned' => '01',
+    ]);
+    $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32), null]
+        && str_contains($invalidCursor, 'response could not be verified'),
+        'malformed POST cursor cannot produce a maintenance page');
     $countBefore = count(\Orm\Cpanel\BrokerClient::$maintenanceCalls);
     $render([], 'reseller', ['orm_action' => 'fleet.maintenance.start']);
     $assert(count(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === $countBefore,

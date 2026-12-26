@@ -14,7 +14,7 @@ use Orm::Broker::Protocol qw(encode_response);
 
 our $id = 'a' x 32;
 my $start_frame = "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n";
-my $next_frame = "{\"job_id\":\"$id\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n";
+my $next_frame = "{\"after_scanned\":1,\"job_id\":\"$id\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n";
 our %counts = map { $_ => 0 } qw(identity_unavailable manifest_unavailable
     metrics_stale metrics_unavailable scan_unavailable service_failed service_running
     service_stopped service_transitioning service_unavailable);
@@ -44,6 +44,53 @@ ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($exposed_iden
     { operation => 'fleet.maintenance.start' }, undef),
     'page cannot disclose an unverified candidate identity');
 
+my $first_page = {
+    success => JSON::PP::true, version => 1, job_id => $id,
+    coverage => 'partial', scanned => 1, total => 2, remaining => 1,
+    counts => { %counts, service_running => 1 }, entries => [{
+        username => 'acct01', backend => 'redis', state => 'running',
+        metrics_coverage => 'fresh', finding => 'service_running',
+    }], audit_logged => JSON::PP::true,
+};
+my $second_page = {
+    success => JSON::PP::true, version => 1, job_id => $id,
+    coverage => 'complete', scanned => 2, total => 2, remaining => 0,
+    counts => { %counts, service_running => 2 }, entries => [{
+        username => 'acct02', backend => 'redis', state => 'running',
+        metrics_coverage => 'fresh', finding => 'service_running',
+    }], audit_logged => JSON::PP::true,
+};
+my $first_validated = Orm::Broker::MaintenanceWorker->validate_reply(
+    encode_response($first_page), { operation => 'fleet.maintenance.start' }, undef);
+my $replayed_start = Orm::Broker::MaintenanceWorker->validate_reply(
+    encode_response($first_page), { operation => 'fleet.maintenance.start' },
+    $first_validated->{state});
+is_deeply($replayed_start->{state}, $first_validated->{state},
+    'lost Start response replays without counting the first account twice');
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($first_page),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 0 },
+    $first_validated->{state}), 'Next with zero cannot masquerade as a first-page retry');
+my $second_validated = Orm::Broker::MaintenanceWorker->validate_reply(
+    encode_response($second_page),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 },
+    $first_validated->{state});
+ok($second_validated, 'next page advances only from the known cursor');
+my $replayed = Orm::Broker::MaintenanceWorker->validate_reply(
+    encode_response($second_page),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 },
+    $second_validated->{state});
+is_deeply($replayed->{state}, $second_validated->{state},
+    'lost final response replays without counting names twice');
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($second_page),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 0 },
+    $second_validated->{state}), 'stale cursor cannot replay a later page');
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($second_page),
+    { operation => 'fleet.maintenance.start' }, $second_validated->{state}),
+    'repeated Start cannot return an already advanced page');
+ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($second_page),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 2 },
+    $first_validated->{state}), 'future cursor cannot advance the scan');
+
 if ($^O ne 'linux') {
     note('fork and /proc descriptor isolation require Linux');
     done_testing();
@@ -53,18 +100,29 @@ if ($^O ne 'linux') {
 {
     package Local::WorkerPages;
     sub new { bless { page => 0 }, $_[0] }
-    sub maintenance_start { return $_[0]->_page() }
-    sub maintenance_next { return $_[0]->_page() }
+    sub maintenance_start {
+        my ($self) = @_;
+        return $self->{last} if $self->{page} == 1;
+        return $self->_page();
+    }
+    sub maintenance_next {
+        my ($self, $id, $after) = @_;
+        return $self->{last} if $after == $self->{last_before};
+        return { error => 'invalid_request', success => JSON::PP::false, version => 1 }
+            if $after != $self->{last}->{scanned};
+        return $self->_page();
+    }
     sub maintenance_cancel {
         return { success => JSON::PP::true, version => 1, cancelled => JSON::PP::true };
     }
     sub _page {
         my ($self) = @_;
+        $self->{last_before} = $self->{page};
         ++$self->{page};
         my $number = $self->{page};
         my %counts = %::counts;
         $counts{service_running} = $number;
-        return {
+        $self->{last} = {
             success => JSON::PP::true, version => 1, job_id => $::id,
             coverage => $number == 2 ? 'complete' : 'partial',
             scanned => $number, total => 2, remaining => 2 - $number,
@@ -73,6 +131,7 @@ if ($^O ne 'linux') {
                 metrics_coverage => 'fresh', finding => 'service_running',
             }], audit_logged => JSON::PP::true,
         };
+        return $self->{last};
     }
 }
 
@@ -121,25 +180,43 @@ open(my $exclusive, '+<', "$root/admission.lock") or die 'cannot reopen fixture 
 ok(flock($exclusive, LOCK_EX | LOCK_NB), 'worker closed inherited admission descriptor');
 close($exclusive);
 ok($worker->acknowledge_reply(), 'parent releases first verified page');
+ok($worker->send_request($start_frame), 'retry a lost Start after parent ACK');
+my $replayed_first_raw = read_page($worker);
+is($replayed_first_raw, $first_raw, 'worker replays the exact first page');
+my $replayed_first = Orm::Broker::MaintenanceWorker->validate_reply(
+    $replayed_first_raw, { operation => 'fleet.maintenance.start' }, $first->{state});
+is_deeply($replayed_first->{state}, $first->{state},
+    'parent replay validation does not add the first account again');
+ok($worker->acknowledge_reply(), 'parent releases replayed first page');
 
 ok($worker->send_request($next_frame), 'sent next frame');
 my $second_raw = read_page($worker);
 my $second = Orm::Broker::MaintenanceWorker->validate_reply($second_raw,
-    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state});
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 }, $first->{state});
 ok($second, 'next page validated');
 is($second->{state}->{scanned}, 2, 'counts advance without duplicate processing');
 
 my $duplicate = JSON::PP->new->decode($second_raw);
 $duplicate->{entries}->[0]->{username} = 'acct01';
 ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($duplicate),
-    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state}),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 }, $first->{state}),
     'repeated account across pages is rejected');
 my $regressed = JSON::PP->new->decode($second_raw);
 $regressed->{counts}->{service_running} = 1;
 ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($regressed),
-    { operation => 'fleet.maintenance.next', job_id => $id }, $first->{state}),
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 }, $first->{state}),
     'inconsistent cumulative counts are rejected');
 ok($worker->acknowledge_reply(), 'parent releases second verified page');
+ok($worker->send_request($next_frame), 'retry a lost final Next after parent ACK');
+my $replayed_second_raw = read_page($worker);
+is($replayed_second_raw, $second_raw, 'worker replays the exact final page');
+my $replayed_second = Orm::Broker::MaintenanceWorker->validate_reply(
+    $replayed_second_raw,
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 },
+    $second->{state});
+is_deeply($replayed_second->{state}, $second->{state},
+    'parent replay validation does not add the final account again');
+ok($worker->acknowledge_reply(), 'parent releases replayed final page');
 $worker->stop();
 
 # The lease remains held until the parent acknowledges its handled reply.
@@ -167,7 +244,7 @@ close($exclusive_page);
 ok($admitted_worker->send_request($next_frame), 'admitted worker accepts resumed page');
 my $resumed_raw = read_page($admitted_worker);
 ok(Orm::Broker::MaintenanceWorker->validate_reply($resumed_raw,
-    { operation => 'fleet.maintenance.next', job_id => $id },
+    { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 },
     Orm::Broker::MaintenanceWorker->validate_reply($admitted_raw,
         { operation => 'fleet.maintenance.start' }, undef)->{state}),
     'worker preserves its private scan cursor across admissions');

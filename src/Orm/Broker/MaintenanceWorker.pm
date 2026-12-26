@@ -140,8 +140,10 @@ sub _child_main {
         my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
             : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
             : 'maintenance_cancel';
+        my @args = $request->{operation} eq 'fleet.maintenance.next'
+            ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
         my $result = $admitted && defined($inventory)
-            ? eval { $inventory->$method($request->{job_id}) } : undef;
+            ? eval { $inventory->$method(@args) } : undef;
         $result = { error => 'operation_failed', success => JSON::PP::false, version => 1 }
             if ref($result) ne 'HASH';
         my $reply = encode_response($result);
@@ -290,6 +292,20 @@ sub validate_reply {
             || !JSON::PP::is_bool($value->{cancelled}) || !$value->{cancelled};
         return { raw => $raw, state => undef };
     }
+    # A worker may have completed a page even when WHM never received it.
+    # Only the exact previously validated frame may be replayed for the same
+    # client cursor; otherwise a repeated request cannot advance invisibly.
+    if (defined($previous) && defined($previous->{raw}) && $raw eq $previous->{raw}) {
+        return { raw => $raw, state => $previous }
+            if $request->{operation} eq 'fleet.maintenance.start'
+                && $previous->{before_scanned} == 0;
+        return { raw => $raw, state => $previous }
+            if $request->{operation} eq 'fleet.maintenance.next'
+                && ($request->{job_id} // '') eq $previous->{job_id}
+                && _bounded_integer($request->{after_scanned}, 10000)
+                && $previous->{before_scanned} > 0
+                && $request->{after_scanned} == $previous->{before_scanned};
+    }
     return undef if _keys($value) ne 'audit_logged,counts,coverage,entries,job_id,remaining,scanned,success,total,version'
         || !JSON::PP::is_bool($value->{audit_logged}) || !$value->{audit_logged}
         || !defined($value->{job_id}) || ref($value->{job_id}) || $value->{job_id} !~ /\A[a-f0-9]{32}\z/
@@ -316,14 +332,18 @@ sub validate_reply {
             || !_public_row($row);
     }
     return undef if $request->{operation} eq 'fleet.maintenance.next'
-        && (!defined($previous) || $request->{job_id} ne $value->{job_id});
+        && (!defined($previous) || $request->{job_id} ne $value->{job_id}
+            || !_bounded_integer($request->{after_scanned}, 10000)
+            || $request->{after_scanned} != $previous->{scanned});
+    return undef if $request->{operation} eq 'fleet.maintenance.start'
+        && defined($previous) && $previous->{job_id} eq $value->{job_id};
     my $prior_scanned = 0;
     my $prior_identity_unavailable = 0;
     if (defined($previous) && $previous->{job_id} eq $value->{job_id}) {
         $prior_scanned = $previous->{scanned};
         $prior_identity_unavailable = $previous->{counts}->{identity_unavailable};
         return undef if $value->{total} != $previous->{total}
-            || $value->{scanned} < $previous->{scanned}
+            || $value->{scanned} <= $previous->{scanned}
             || $value->{scanned} - $previous->{scanned} > 16
             || @{$value->{entries}} > $value->{scanned} - $previous->{scanned};
         for my $key (@COUNT_KEYS) {
@@ -335,7 +355,9 @@ sub validate_reply {
             - ($value->{counts}->{identity_unavailable} - $prior_identity_unavailable);
     my $state = {
         job_id => $value->{job_id}, total => $value->{total}, scanned => $value->{scanned},
-        counts => { %{$value->{counts}} }, seen => \%seen,
+        counts => { %{$value->{counts}} }, seen => \%seen, raw => $raw,
+        before_scanned => $request->{operation} eq 'fleet.maintenance.next'
+            ? $previous->{scanned} : 0,
     };
     return { raw => $raw, state => $state };
 }
