@@ -61,6 +61,13 @@ if ($^O ne 'linux' || $> != 0) {
     our @ISA = ('Orm::Broker::InstanceManager');
     sub _read_manifest { return $_[0]->{fixture_manifest} }
     sub _systemctl { return ($_[0]->{fixture_state} eq 'active' ? 1 : 0, $_[0]->{fixture_state}) }
+    sub _fleet_backup_target_recheck_locked {
+        my ($self, @args) = @_;
+        ++$self->{fleet_recheck_count};
+        $self->{resolver}->{uid} = 1002
+            if $self->{drift_at_pre_cli} && $self->{fleet_recheck_count} == 2;
+        return $self->SUPER::_fleet_backup_target_recheck_locked(@args);
+    }
     sub _run_backup_cli {
         my ($self, undef, undef, $path) = @_;
         ++$self->{backup_calls};
@@ -91,6 +98,10 @@ my $instance = File::Spec->catdir($etc_root, 'ormfixture');
 mkdir($instance, 0750) or die $!;
 chown(0, 1001, $instance) or die $!;
 chmod(0750, $instance) or die $!;
+my $operation_lock = File::Spec->catfile($instance, '.operation.lock');
+open(my $created_lock, '>', $operation_lock) or die $!;
+close($created_lock) or die $!;
+chmod(0600, $operation_lock) or die $!;
 my $resolver = Local::Resolver->new();
 my $policy = Local::Policy->new();
 my $ledger = Local::Ledger->new();
@@ -165,12 +176,42 @@ is($manager->{backup_calls} // 0, 0, 'all stale targets stopped before backup CL
 ok(!-e File::Spec->catdir($data_root, '.orm-backups'),
     'stale preflight created no backup directory');
 
+unlink($operation_lock) or die $!;
+is(submit($row, $planned_id)->{error}, 'operation_in_progress',
+    'missing instance lock fails without creating one');
+ok(!-e $operation_lock, 'fleet lock acquisition does not create missing lock file');
+open($created_lock, '>', $operation_lock) or die $!;
+close($created_lock) or die $!;
+chmod(0600, $operation_lock) or die $!;
+
+my $moved_instance = File::Spec->catdir($etc_root, 'prior-instance');
+rename($instance, $moved_instance) or die $!;
+mkdir($instance, 0750) or die $!;
+chown(0, 1001, $instance) or die $!;
+chmod(0750, $instance) or die $!;
+is(submit($row, $planned_id)->{error}, 'target_changed',
+    'reused same-name directory inode fails before any lock creation');
+ok(!-e $operation_lock, 'reused directory received no operation lock');
+rmdir($instance) or die $!;
+rename($moved_instance, $instance) or die $!;
+
+$manager->{fleet_recheck_count} = 0;
+$manager->{drift_at_pre_cli} = 1;
+is(submit($row, $planned_id)->{error}, 'fleet_backup_outcome_unknown',
+    'identity drift immediately before CLI is not reported as completion');
+is($manager->{backup_calls} // 0, 0, 'pre-CLI drift never starts backup CLI');
+my $backup_directory = File::Spec->catdir($data_root, '.orm-backups', 'ormfixture');
+ok(!-e File::Spec->catfile($backup_directory, '.backup-transaction.json'),
+    'prepublication drift clears the transaction fence after safe abort');
+$manager->{drift_at_pre_cli} = 0;
+$manager->{fleet_recheck_count} = 0;
+$resolver->{uid} = 1001;
+
 my $created = submit($row, $planned_id);
 ok($created->{success}, 'verified target creates one backup');
 is($created->{backup}->{id}, $planned_id, 'durable planned ID is the published snapshot ID');
 is($manager->{backup_calls}, 1, 'backup CLI ran exactly once');
-is($admission_calls, 5, 'each submission acquired admission only once');
-my $backup_directory = File::Spec->catdir($data_root, '.orm-backups', 'ormfixture');
+is($admission_calls, 8, 'each submission acquired admission only once');
 my ($record, $record_state) = $manager->_backup_transaction($backup_directory, $account)->read();
 is($record_state, 'valid', 'published transaction journal validates');
 is($record->{backup_id}, $planned_id, 'journal contains the preselected ID');

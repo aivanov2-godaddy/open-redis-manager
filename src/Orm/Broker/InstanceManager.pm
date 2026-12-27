@@ -2686,6 +2686,15 @@ sub _fleet_manifest_sha256 {
     return sha256_hex(JSON::PP->new->canonical(1)->encode(\%identity));
 }
 
+sub _fleet_instance_matches {
+    my ($self, $row) = @_;
+    my @instance = lstat($self->_account_config_dir($row->{name}));
+    return @instance && S_ISDIR($instance[2])
+        && $instance[4] == $self->{expected_owner_uid} && $instance[5] == $row->{gid}
+        && ($instance[2] & 0027) == 0
+        && "$instance[0]" eq "$row->{dev}" && "$instance[1]" eq "$row->{ino}" ? 1 : 0;
+}
+
 sub _valid_fleet_planned_id {
     my ($planned_id) = @_;
     return 0 if !defined($planned_id) || ref($planned_id)
@@ -2706,11 +2715,7 @@ sub _fleet_backup_target_recheck_locked {
     return (undef, undef, 'target_changed') if !_valid_account($account)
         || $account->{name} ne $row->{name}
         || $account->{uid} != $row->{uid} || $account->{gid} != $row->{gid};
-    my @instance = lstat($self->_account_config_dir($row->{name}));
-    return (undef, undef, 'target_changed') if !@instance || !S_ISDIR($instance[2])
-        || $instance[4] != $self->{expected_owner_uid} || $instance[5] != $row->{gid}
-        || ($instance[2] & 0027) != 0
-        || "$instance[0]" ne "$row->{dev}" || "$instance[1]" ne "$row->{ino}";
+    return (undef, undef, 'target_changed') if !$self->_fleet_instance_matches($row);
     my $manifest = eval { $self->_read_manifest($account) };
     return (undef, undef, 'target_changed') if ref($manifest) ne 'HASH'
         || ($manifest->{backend} // '') ne $row->{backend}
@@ -2741,7 +2746,8 @@ sub create_fleet_backup_target {
     my $expected = { name => $row->{name}, uid => $row->{uid}, gid => $row->{gid} };
     return _failure('backup_storage_unavailable')
         if !$self->{backup_rate_ledger}->consume($reservation, $expected);
-    my $instance_lock = $self->_acquire_instance_lock($expected);
+    return _failure('target_changed') if !$self->_fleet_instance_matches($row);
+    my $instance_lock = $self->_acquire_instance_lock($expected, 1);
     return _failure('operation_in_progress') if !defined($instance_lock);
     my ($account, $manifest, $error) = $self->_fleet_backup_target_recheck_locked($row);
     if ($error) { close($instance_lock); return _failure($error) }
@@ -2752,8 +2758,18 @@ sub create_fleet_backup_target {
     }
     my ($backup_lock, $lock_error) = $self->_acquire_backup_lock($directory);
     if (!defined($backup_lock)) { close($instance_lock); return _failure($lock_error) }
+    my @backup_directory = lstat($directory);
+    my $pre_cli_check = sub {
+        my @current_directory = lstat($directory);
+        return 0 if !@backup_directory || !@current_directory
+            || "$backup_directory[0]" ne "$current_directory[0]"
+            || "$backup_directory[1]" ne "$current_directory[1]";
+        my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
+        return $changed ? 0 : 1;
+    };
     my $response = eval {
-        $self->_create_backup_locked($account, $manifest, $directory, undef, undef, $planned_id)
+        $self->_create_backup_locked($account, $manifest, $directory, undef, undef,
+            $planned_id, $pre_cli_check)
     };
     my $raised = $@;
     my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
@@ -2811,7 +2827,9 @@ sub _backup_transaction {
 }
 
 sub _create_backup_locked {
-    my ($self, $account, $manifest, $directory, $preserve_id, $allowed_restore_stage, $planned_id) = @_;
+    my ($self, $account, $manifest, $directory, $preserve_id, $allowed_restore_stage,
+        $planned_id, $pre_cli_check) = @_;
+    return _failure('invalid_request') if defined($pre_cli_check) && ref($pre_cli_check) ne 'CODE';
     my $transaction = $self->_backup_transaction($directory, $account);
     return _failure('backup_recovery_required')
         if $transaction->status($allowed_restore_stage) ne 'ready';
@@ -2869,6 +2887,9 @@ sub _create_backup_locked {
     if (!$stage_ok) {
         return $abort->('backup_storage_unavailable');
     }
+
+    return $abort->('target_changed') if defined($pre_cli_check)
+        && !eval { $pre_cli_check->() };
 
     my $created = $self->_run_backup_cli($manifest->{backend}, $manifest->{socket}, $temporary);
     my @stage_stat = lstat($temporary);
@@ -4552,7 +4573,7 @@ sub _acquire_reseller_quota_lock {
 }
 
 sub _acquire_instance_lock {
-    my ($self, $account) = @_;
+    my ($self, $account, $existing_only) = @_;
     return undef if !_valid_account($account);
     my $directory = $self->_account_config_dir($account->{name});
     my @directory_stat = lstat($directory);
@@ -4561,7 +4582,8 @@ sub _acquire_instance_lock {
         || $directory_stat[5] != $account->{gid} || ($directory_stat[2] & 0027) != 0;
     my $path = File::Spec->catfile($directory, '.operation.lock');
     my $handle;
-    return undef if !sysopen($handle, $path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    my $flags = $existing_only ? O_RDONLY | O_NOFOLLOW : O_RDWR | O_CREAT | O_NOFOLLOW;
+    return undef if !sysopen($handle, $path, $flags, 0600);
     my @file_stat = stat($handle);
     my @path_stat = lstat($path);
     if (!@file_stat || !@path_stat || !S_ISREG($file_stat[2])
