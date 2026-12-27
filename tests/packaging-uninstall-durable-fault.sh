@@ -10,12 +10,19 @@ set -Eeuo pipefail
     exit 1
 }
 group=all
+selected_case=''
 if [[ $# -ne 0 ]]; then
-    [[ $# -eq 2 && "$1" == --group ]] || {
-        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission]\n' "$0" >&2
+    [[ $# -eq 2 && ( "$1" == --group || "$1" == --case ) ]] || {
+        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission] [--case rollback-link-kill-after-link]\n' "$0" >&2
         exit 2
     }
-    group="$2"
+    if [[ "$1" == --case ]]; then
+        [[ "$2" == rollback-link-kill-after-link ]] || { printf 'Unknown fixture case: %s\n' "$2" >&2; exit 2; }
+        selected_case="$2"
+        group=drift
+    else
+        group="$2"
+    fi
 fi
 case "$group" in
     all|gates|interruptions|drift|absent-units|external|admission) ;;
@@ -545,6 +552,7 @@ done
 fi
 
 if run_group drift; then
+if [[ -z "$selected_case" ]]; then
 checkpoint 'start target-drift-during-drain'
 configure_case target-drift-during-drain
 job_state complete
@@ -580,8 +588,10 @@ fi
 [[ "$(cat "$ORM_BROKER_UNIT")" == 'foreign replacement' ]]
 assert_preserved
 checkpoint 'passed target-recreated-before-rollback'
+fi
 
 for swap_kind in directory symlink kill-after-link; do
+    [[ -z "$selected_case" || "$selected_case" == "rollback-link-$swap_kind" ]] || continue
     checkpoint "start rollback-link-$swap_kind"
     configure_case "rollback-link-$swap_kind"
     job_state complete
@@ -621,8 +631,10 @@ SH
         bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
         printf 'Rollback survived injected %s target race.\n' "$swap_kind" >&2; exit 1
     fi
+    checkpoint "uninstaller returned rollback-link-$swap_kind"
     [[ -f "$TEST_ROOT/swap-injected" \
         && -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+    checkpoint "marker and journal verified rollback-link-$swap_kind"
     [[ "$(cat "$TEST_ROOT/foreign-directory/sentinel")" == untouched ]]
     [[ "$(find "$TEST_ROOT/foreign-directory" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')" == sentinel ]]
     if [[ "$swap_kind" == directory ]]; then
@@ -633,9 +645,12 @@ SH
     else
         [[ -f "$ORM_BROKER_UNIT" && ! -L "$ORM_BROKER_UNIT" \
             && "$(stat -c '%h' -- "$ORM_BROKER_UNIT")" == 2 ]]
+        checkpoint 'hardlink verified rollback-link-kill-after-link'
+        checkpoint 'starting recovery rollback-link-kill-after-link'
         if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
             printf 'Recovery accepted an interrupted rollback hardlink.\n' >&2; exit 1
         fi
+        checkpoint 'recovery refused rollback-link-kill-after-link'
         [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
     fi
     assert_preserved
