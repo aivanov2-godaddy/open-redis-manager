@@ -930,6 +930,40 @@ orm_acquire_direct_maintenance_admission() {
     ORM_DIRECT_MAINTENANCE_ADMISSION_FD="$fd"
 }
 
+# A retained signed transaction may be rolled back while maintenance is
+# recovery-required. Unlike direct admission, this requires an existing marker
+# and never creates or removes maintenance state. Keep the descriptor open
+# through the complete file rollback.
+orm_acquire_retained_recovery_admission() {
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened
+    [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
+    life_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
+    [[ "$life_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] || return 1
+    life_named="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK" 2>/dev/null)" || return 1
+    life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$life_fd" 2>/dev/null)" || return 1
+    orm_lifecycle_lock_identity_is_safe "$life_named" "$life_opened" || return 1
+    flock -x -n "$life_fd" || return 1
+    orm_safe_root_owned_parent_chain "$state_root" || return 1
+    [[ -d "$state_root" && ! -L "$state_root" \
+        && "$(stat -c '%u:%g:%a' -- "$state_root" 2>/dev/null)" == 0:0:700 ]] || return 1
+    [[ -f "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" ]] || return 1
+    path="$state_root/maintenance.lock"
+    [[ -f "$path" && ! -L "$path" \
+        && "$(stat -c '%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == '0:0:600:1:0' ]] || return 1
+    exec {fd}<>"$path" || return 1
+    named="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$$/fd/$fd" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    if [[ -L "$path" || "$named" != "$opened" || "$named" != *':0:0:600:1:0' ]] \
+        || ! flock -x -n "$fd"; then
+        exec {fd}>&-
+        return 1
+    fi
+    [[ -f "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" \
+        && ! -L "$path" && "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == "$opened" ]] \
+        || { exec {fd}>&-; return 1; }
+    ORM_RETAINED_RECOVERY_ADMISSION_FD="$fd"
+}
+
 orm_validate_legacy_managed_v1_instance_roots() {
     local path owner mode
     for path in "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA"; do

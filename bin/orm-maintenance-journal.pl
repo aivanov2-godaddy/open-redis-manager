@@ -370,6 +370,48 @@ sub held_exclusively_by {
     return !$shared && ($error == EWOULDBLOCK || $error == EAGAIN);
 }
 
+sub validate_retained_recovery_window {
+    my ($job_id, $installed_version, $candidate_version, $artifact_digest, $plan_digest,
+        $timer_digest, $owner_pid, $lifecycle_fd, $admission_fd) = @_;
+    return 0 if @_ != 9 || $> != 0
+        || !defined($job_id) || $job_id !~ /\A[a-f0-9]{32}\z/
+        || !defined($artifact_digest) || $artifact_digest !~ /\A[a-f0-9]{64}\z/
+        || !defined($plan_digest) || $plan_digest !~ /\A[a-f0-9]{64}\z/
+        || !defined($timer_digest) || $timer_digest !~ /\A[a-f0-9]{64}\z/
+        || !defined($owner_pid) || $owner_pid !~ /\A[1-9][0-9]{0,9}\z/
+        || !defined($lifecycle_fd) || $lifecycle_fd !~ /\A[0-9]{1,4}\z/
+        || !defined($admission_fd) || $admission_fd !~ /\A[0-9]{1,4}\z/
+        || !defined(proc_start_ticks($owner_pid))
+        || !has_process_ancestor($owner_pid, $$);
+    my $journal = read_journal();
+    my $marker = safe_read_json($marker_path, 'orm-maintenance-marker-v1', 4096);
+    return 0 if !defined($journal) || !defined($marker)
+        || $journal->{phase} ne 'recovery_required'
+        || $marker->{phase} ne 'recovery_required'
+        || $journal->{job_id} ne $job_id
+        || $journal->{installed_version} ne $installed_version
+        || $journal->{candidate_version} ne $candidate_version
+        || $journal->{artifact_sha256} ne $artifact_digest
+        || $journal->{preview_plan_sha256} ne $plan_digest
+        || $journal->{timer_enablement_sha256} ne $timer_digest;
+    my %marker_allowed = map { $_ => 1 } qw(
+        schema job_id phase coordinator_pid coordinator_start_ticks lifecycle_fd admission_fd
+        installed_version candidate_version artifact_sha256 preview_plan_sha256
+    );
+    return 0 if scalar(grep { !$marker_allowed{$_} } keys %{$marker})
+        || scalar(grep { !exists($marker->{$_}) } keys %marker_allowed);
+    for my $field (keys %marker_allowed) {
+        next if $field eq 'schema';
+        return 0 if $marker->{$field} ne $journal->{$field};
+    }
+    my $lifecycle_path = $ENV{ORM_LIFECYCLE_LOCK} // '/run/lock/orm-lifecycle.lock';
+    return 0 if !descriptor_matches($lifecycle_path, $owner_pid, $lifecycle_fd)
+        || !descriptor_matches("$state_root/maintenance.lock", $owner_pid, $admission_fd)
+        || !held_exclusively_by($lifecycle_path)
+        || !held_exclusively_by("$state_root/maintenance.lock");
+    return 1;
+}
+
 sub recovery_claim {
     my ($pid, $start, $lifecycle_fd, $admission_fd) = @_;
     return 0 if @_ != 4 || $> != 0 || !defined($pid) || $pid !~ /\A[1-9][0-9]{0,9}\z/
@@ -496,6 +538,14 @@ if ($command eq 'validate-apply') {
     exit 0;
 }
 
+if ($command eq 'validate-retained-recovery') {
+    @ARGV == 9 or fail('validate-retained-recovery requires the job, release and timer identities, and both live lock descriptors.');
+    validate_retained_recovery_window(@ARGV)
+        or fail('retained signed recovery is not inside its exact, locked maintenance recovery window.');
+    print "retained recovery window verified\n";
+    exit 0;
+}
+
 if ($command eq 'recovery-claim') {
     @ARGV == 4 or fail('recovery-claim requires coordinator PID, start ticks, lifecycle FD, and admission FD.');
     recovery_claim(@ARGV) or fail('the recovery process does not own the active maintenance locks.');
@@ -519,4 +569,4 @@ if ($command eq 'recovery-resolve') {
     exit 0;
 }
 
-fail('usage: orm-maintenance-journal.pl init|phase|show|clear-complete-marker|validate-apply');
+fail('usage: orm-maintenance-journal.pl init|phase|show|clear-complete-marker|validate-apply|validate-retained-recovery|recovery-claim|recovery-resolve');
