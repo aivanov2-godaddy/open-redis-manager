@@ -1683,6 +1683,7 @@ orm_wait_for_fleet_backup_step_idle() {
 orm_fleet_backup_package_mutation_ready() {
     local timer_present=0 service_present=0 module_present=0 path identity
     local timer_enabled timer_active service_enabled service_active
+    local store_root="${ORM_FLEET_BACKUP_JOB_ROOT:-/var/cpanel/orm/fleet-backup-jobs}"
     for path in "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"; do
         orm_safe_root_owned_parent_chain "$path" || return 1
         if [[ -e "$path" || -L "$path" ]]; then
@@ -1712,6 +1713,8 @@ orm_fleet_backup_package_mutation_ready() {
         module_present=1
     fi
     if (( timer_present && ! module_present )); then return 1; fi
+    # Preserved job data without its reader cannot be proved idle.
+    if (( ! module_present )) && [[ -e "$store_root" || -L "$store_root" ]]; then return 1; fi
     if (( module_present )); then orm_fleet_backup_uninstall_ready || return 1; fi
     orm_maintenance_systemd_idle || return 1
     # A timer or one-shot may have changed while the Store audit ran.

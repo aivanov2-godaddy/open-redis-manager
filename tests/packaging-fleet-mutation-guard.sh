@@ -50,6 +50,7 @@ ORM_PERL="$fixture/perl"
 ORM_FLEET_BACKUP_STEP_TIMER="$fixture/orm-fleet-backup-step.timer"
 ORM_FLEET_BACKUP_STEP_SERVICE="$fixture/orm-fleet-backup-step.service"
 ORM_3RDPARTY="$fixture/orm"
+ORM_FLEET_BACKUP_JOB_ROOT="$fixture/fleet-backup-jobs"
 module="$ORM_3RDPARTY/lib/Orm/Broker/FleetBackupJobStore.pm"
 
 set_state() {
@@ -66,6 +67,9 @@ expect_rejected() {
 }
 set_state not-found not-found not-found not-found
 orm_fleet_backup_package_mutation_ready
+mkdir -p -- "$ORM_FLEET_BACKUP_JOB_ROOT"
+expect_rejected 'orphan Store root without installed reader'
+rmdir -- "$ORM_FLEET_BACKUP_JOB_ROOT"
 mkdir -p -- "$(dirname -- "$module")"
 printf 'fixture\n' >"$module"
 printf 'fixture\n' >"$ORM_FLEET_BACKUP_STEP_TIMER"
