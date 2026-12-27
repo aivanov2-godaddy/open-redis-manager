@@ -2591,7 +2591,7 @@ sub _reserve_backup_operation {
         return $self->{backup_rate_ledger}->consume($reservation, $account)
             ? undef : 'backup_storage_unavailable';
     }
-    my $result = $self->{backup_rate_ledger}->reserve([$account], 0);
+    my $result = $self->{backup_rate_ledger}->reserve([$account]);
     return 'backup_storage_unavailable' if ref($result) ne 'HASH' || $result->{status} eq 'unavailable';
     return 'rate_limited' if $result->{status} ne 'ok' || !$result->{tokens}->{$account->{name}};
     return $self->{backup_rate_ledger}->consume($result->{tokens}->{$account->{name}}, $account)
@@ -2604,7 +2604,7 @@ sub reserve_backup_batch {
         || !@{$accounts} || @{$accounts} > 2 || grep { !_valid_account($_) } @{$accounts};
     my $admission = eval { $self->{backup_admission_call}->() };
     return { status => 'unavailable' } if !$admission;
-    my $result = $self->{backup_rate_ledger}->reserve($accounts, 1);
+    my $result = $self->{backup_rate_ledger}->reserve($accounts);
     close($admission) or return { status => 'unavailable' };
     return $result;
 }

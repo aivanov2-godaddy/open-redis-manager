@@ -2986,6 +2986,17 @@ ok(Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 30, 1, 1, 60, '
 ok(!Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 89, 1, 1, 60, 'fleet.recovery.repair:acct01'),
     'rate-limit repeated recovery repairs within sixty seconds');
 my %backup_rates;
+my %backup_spam_rates;
+my $spam_bucket = Orm::Broker::Server::_rate_bucket_for(
+    { operation => 'backup.create', username => 'ormtest' }, 1);
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100, 1, 0, 1, $spam_bucket),
+    'admit the first account backup to the durable ledger');
+for (1 .. 20) {
+    ok(!Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100.1, 1, 0, 1, $spam_bucket),
+        'cheap peer guard rejects repeated backup submissions before ledger access');
+}
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 101, 1, 0, 1, $spam_bucket),
+    'peer guard readmits after its short window; durable ledger still enforces global cooldown');
 ok(Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 100, 1, 0, 60, 60),
     'allow one account backup operation in its sixty-second window');
 ok(!Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 101, 1, 0, 60, 60),

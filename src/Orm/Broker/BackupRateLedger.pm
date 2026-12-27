@@ -12,7 +12,7 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 my $MAX_BYTES = 524_288;
 my $MAX_ACCOUNTS = 10_000;
 my $ACCOUNT_WINDOW_MS = 60_000;
-my $BATCH_WINDOW_MS = 5_000;
+my $GLOBAL_WINDOW_MS = 5_000;
 my $LOCK = 'ledger.lock';
 my $STATE = 'ledger.json';
 
@@ -86,8 +86,8 @@ sub _valid_state {
         || ($state->{schema} // '') ne 'orm-backup-rate-v1'
         || ($state->{boot_id} // '') !~ /\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z/
         || !_valid_ms($state->{last_seen_ms})
-        || (defined($state->{batch_ms}) && (!_valid_ms($state->{batch_ms})
-            || $state->{batch_ms} > $state->{last_seen_ms}))
+        || (defined($state->{global_ms}) && (!_valid_ms($state->{global_ms})
+            || $state->{global_ms} > $state->{last_seen_ms}))
         || ref($state->{accounts}) ne 'HASH' || keys(%{$state->{accounts}}) > $MAX_ACCOUNTS;
     for my $name (keys %{$state->{accounts}}) {
         return 0 if $name !~ /\A[a-zA-Z0-9_-]{1,16}\z/
@@ -172,9 +172,9 @@ sub _save_state {
 }
 
 sub reserve {
-    my ($self, $accounts, $batch) = @_;
+    my ($self, $accounts) = @_;
     return { status => 'unavailable' } if ref($accounts) ne 'ARRAY'
-        || !@{$accounts} || @{$accounts} > 2 || ($batch && @{$accounts} > 2);
+        || !@{$accounts} || @{$accounts} > 2;
     my %requested;
     for my $account (@{$accounts}) {
         return { status => 'unavailable' } if ref($account) ne 'HASH'
@@ -193,16 +193,16 @@ sub reserve {
     if ($status eq 'unsafe') { close($lock); return { status => 'unavailable' } }
     if ($status eq 'absent') {
         $state = { schema => 'orm-backup-rate-v1', boot_id => $boot_id,
-            last_seen_ms => $now, batch_ms => undef, accounts => {} };
+            last_seen_ms => $now, global_ms => undef, accounts => {} };
     } elsif ($state->{boot_id} ne $boot_id) {
         if ($now < $ACCOUNT_WINDOW_MS) { close($lock); return { status => 'rate_limited' } }
         $state = { schema => 'orm-backup-rate-v1', boot_id => $boot_id,
-            last_seen_ms => $now, batch_ms => undef, accounts => {} };
+            last_seen_ms => $now, global_ms => undef, accounts => {} };
     } elsif ($now < $state->{last_seen_ms}) {
         close($lock);
         return { status => 'unavailable' };
     }
-    if ($batch && defined($state->{batch_ms}) && $now - $state->{batch_ms} < $BATCH_WINDOW_MS) {
+    if (defined($state->{global_ms}) && $now - $state->{global_ms} < $GLOBAL_WINDOW_MS) {
         close($lock);
         return { status => 'rate_limited' };
     }
@@ -222,7 +222,7 @@ sub reserve {
             if $now - $state->{accounts}->{$name} >= $ACCOUNT_WINDOW_MS;
     }
     $state->{accounts}->{$_->{name}} = $now for @allowed;
-    $state->{batch_ms} = $now if $batch;
+    $state->{global_ms} = $now;
     $state->{last_seen_ms} = $now;
     my $saved = keys(%{$state->{accounts}}) <= $MAX_ACCOUNTS
         && eval { $self->_save_state($state) };
