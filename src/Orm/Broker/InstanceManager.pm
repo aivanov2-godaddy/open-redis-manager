@@ -2762,12 +2762,16 @@ sub create_fleet_backup_target {
     if (!defined($backup_lock)) { close($instance_lock); return _failure($lock_error) }
     my @backup_directory = lstat($directory);
     my $pre_cli_check = sub {
+        my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
+        return 0 if $changed;
+        my ($verified_directory, $verified_state) = $self->_backup_directory($account, 0);
+        return 0 if !$verified_directory || $verified_state ne 'ready'
+            || $verified_directory ne $directory;
         my @current_directory = lstat($directory);
         return 0 if !@backup_directory || !@current_directory
             || "$backup_directory[0]" ne "$current_directory[0]"
             || "$backup_directory[1]" ne "$current_directory[1]";
-        my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
-        return $changed ? 0 : 1;
+        return 1;
     };
     my $response = eval {
         $self->_create_backup_locked($account, $manifest, $directory, undef, undef,

@@ -66,6 +66,10 @@ if ($^O ne 'linux' || $> != 0) {
         ++$self->{fleet_recheck_count};
         $self->{resolver}->{uid} = 1002
             if $self->{drift_at_pre_cli} && $self->{fleet_recheck_count} == 2;
+        if ($self->{drift_backup_mode_at_pre_cli} && $self->{fleet_recheck_count} == 2) {
+            my $directory = File::Spec->catdir($self->{data_root}, '.orm-backups', 'ormfixture');
+            chmod(0770, $directory) or die $!;
+        }
         return $self->SUPER::_fleet_backup_target_recheck_locked(@args);
     }
     sub _run_backup_cli {
@@ -250,5 +254,15 @@ my $stale_id = sprintf('snapshot-%010d-00000001.rdb', time - 600);
 is(submit($row, $stale_id)->{error}, 'invalid_request',
     'stale planned ID is rejected before another CLI call');
 is($manager->{backup_calls}, 2, 'stale planned ID did not invoke backup CLI');
+
+$manager->{fleet_recheck_count} = 0;
+$manager->{drift_backup_mode_at_pre_cli} = 1;
+my $third_id = sprintf('snapshot-%010d-ccddeeff.rdb', time);
+is(submit($row, $third_id)->{error}, 'backup_recovery_required',
+    'account-writable backup directory drift blocks CLI and keeps recovery fence');
+is($manager->{backup_calls}, 2, 'backup CLI never writes through changed directory mode');
+ok(-f File::Spec->catfile($backup_directory, '.backup-transaction.json'),
+    'unsafe directory prevents unproven prepublication cleanup');
+chmod(0750, $backup_directory) or die $!;
 
 done_testing();
