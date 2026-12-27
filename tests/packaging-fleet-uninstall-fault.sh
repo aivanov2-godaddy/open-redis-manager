@@ -4,6 +4,7 @@ set -Eeuo pipefail
 # Full uninstall uses an isolated root-owned package tree. The runner sources
 # the production library, remaps every writable path, and fails before a
 # lifecycle command if any target escapes this fixture.
+# Alpine disposable fixture dependency: apk add util-linux-misc (mountpoint).
 [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || {
     printf 'Run this fixture as root on isolated Linux.\n' >&2
     exit 1
@@ -28,6 +29,14 @@ repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d /run/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
 trap 'rm -rf -- "$fixture"' EXIT
+command -v mountpoint >/dev/null 2>&1 && mountpoint -q -- /proc || {
+    printf 'The util-linux mountpoint command is required.\n' >&2; exit 1;
+}
+mountpoint_status=0
+mountpoint -q -- "$fixture" || mountpoint_status=$?
+[[ "$mountpoint_status" == 32 ]] || {
+    printf 'The mountpoint command lacks util-linux exit semantics.\n' >&2; exit 1;
+}
 source "$repo/packaging/lib.sh"
 
 configure_case() {
@@ -36,7 +45,7 @@ configure_case() {
     export TEST_CALLS="$TEST_ROOT/calls"
     export TEST_SYSTEMCTL_STATE="$TEST_ROOT/systemctl"
     export TEST_PLUGIN_STATE="$TEST_ROOT/plugin"
-    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0
+    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_RETIRE=0
     export TEST_FLEET_JOBS="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs"
     export TMPDIR="$TEST_ROOT/tmp"
     export ORM_CPANEL_ROOT="$TEST_ROOT/cpanel" ORM_CPanel_THEME=jupiter
@@ -44,6 +53,7 @@ configure_case() {
     export ORM_UNINSTALL_PLUGIN="$TEST_ROOT/bin/uninstall_plugin"
     export ORM_REGISTER_APPCONFIG="$TEST_ROOT/bin/register_appconfig"
     export ORM_UNREGISTER_APPCONFIG="$TEST_ROOT/bin/unregister_appconfig"
+    export ORM_RESTART_CPANELD="$TEST_ROOT/bin/restartsrv_cpsrvd"
     export ORM_IS_REGISTERED="$TEST_ROOT/bin/is_registered_with_appconfig"
     export ORM_MANAGE_HOOKS="$TEST_ROOT/bin/manage_hooks"
     export ORM_ACCOUNT_CREATE_HOOK="$ORM_CPANEL_ROOT/3rdparty/bin/orm-account-create-hook.php"
@@ -88,6 +98,16 @@ configure_case() {
     chmod 0600 "$ORM_INSTANCE_ROOT/fixture.json" "$ORM_INSTANCE_DATA/fixture.rdb"
     printf 'registered\n' >"$TEST_PLUGIN_STATE"
     printf '1\n' >"$TEST_ROOT/appconfig-registered"
+    mkdir -p -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
+    cat >"$TEST_ROOT/dynamicui-feature-baseline" <<'DYNAMICUI'
+description=>$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48
+DYNAMICUI
+    cat >"$TEST_ROOT/dynamicui-group-baseline" <<'DYNAMICUI'
+description=>$LANG{'Open Redis Manager'},file=>group_orm_cache_control,group=>orm_cache_control,groupdesc=>$LANG{'Open Redis Manager'},grouporder=>75,height=>32,imgtype=>icon,subtype=>img,type=>image,width=>32
+DYNAMICUI
+    cp -- "$TEST_ROOT/dynamicui-feature-baseline" "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+    cp -- "$TEST_ROOT/dynamicui-group-baseline" "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
+    chmod 0644 -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/"*.conf
     printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
     printf 'active\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.step-active"
@@ -101,16 +121,26 @@ set -Eeuo pipefail
 printf '%s\n' "$*" >>"$TEST_CALLS"
 unit="${*: -1}"
 case "$unit" in
-    orm-fleet-backup-step.timer) key=fleet ;;
-    orm-fleet-backup-step.service) key=step ;;
-    orm-broker.service) key=broker ;;
-    orm-provider-events.timer|orm-provider-events.service) key=events ;;
-    orm-podman-metrics.timer|orm-podman-metrics.service) key=podman ;;
-    *) key=none ;;
+    orm-fleet-backup-step.timer) key=fleet; unit_file="$ORM_FLEET_BACKUP_STEP_TIMER" ;;
+    orm-fleet-backup-step.service) key=step; unit_file="$ORM_FLEET_BACKUP_STEP_SERVICE" ;;
+    orm-broker.service) key=broker; unit_file="$ORM_BROKER_UNIT" ;;
+    orm-provider-events.timer) key=events; unit_file="$ORM_PROVIDER_EVENTS_TIMER" ;;
+    orm-provider-events.service) key=events; unit_file="$ORM_PROVIDER_EVENTS_SERVICE" ;;
+    orm-podman-metrics.timer) key=podman; unit_file="$ORM_PODMAN_METRICS_TIMER" ;;
+    orm-podman-metrics.service) key=podman; unit_file="$ORM_PODMAN_METRICS_SERVICE" ;;
+    *) key=none; unit_file= ;;
 esac
 case "$1" in
-    list-units) exit 0 ;;
-    is-enabled) cat -- "$TEST_SYSTEMCTL_STATE.$key-enabled" ;;
+    list-units|list-unit-files) exit 0 ;;
+    is-enabled)
+        if [[ -n "$unit_file" && ! -f "$unit_file" ]]; then
+            printf 'not-found\n'
+        elif [[ -f "$TEST_SYSTEMCTL_STATE.$key-enabled" ]]; then
+            cat -- "$TEST_SYSTEMCTL_STATE.$key-enabled"
+        else
+            printf 'not-found\n'
+        fi
+        ;;
     is-active)
         if [[ "$key" == step && "$TEST_DRAIN" == 1 ]]; then
             polls="$(cat -- "$TEST_SYSTEMCTL_STATE.polls")"
@@ -149,6 +179,8 @@ SH
 set -Eeuo pipefail
 [[ "$2" == --theme=jupiter ]]
 rm -- "$TEST_PLUGIN_STATE"
+rm -f -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf" \
+    "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
 printf 'uninstall-plugin\n' >>"$TEST_CALLS"
 if [[ "${TEST_KILL_AFTER_PLUGIN:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 SH
@@ -157,6 +189,9 @@ SH
 set -Eeuo pipefail
 [[ "$2" == --theme && "$3" == jupiter ]]
 printf 'registered\n' >"$TEST_PLUGIN_STATE"
+cp -- "$TEST_ROOT/dynamicui-feature-baseline" "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_open_redis_manager.conf"
+cp -- "$TEST_ROOT/dynamicui-group-baseline" "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/dynamicui_group_orm_cache_control.conf"
+chmod 0644 -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui/"*.conf
 printf 'install-plugin\n' >>"$TEST_CALLS"
 SH
     cat >"$ORM_IS_REGISTERED" <<'SH'
@@ -173,8 +208,16 @@ SH
     cat >"$ORM_REGISTER_APPCONFIG" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-[[ "$1" == "$ORM_APPCONFIG" || "$1" == "$TEST_ROOT/package/whm/open_redis_manager.conf" ]]
+if [[ "$1" != "$ORM_APPCONFIG" ]]; then
+    { cat -- "$1"; printf '\nname=open_redis_manager\n'; } >"$ORM_APPCONFIG"
+    chmod 0600 -- "$ORM_APPCONFIG"
+fi
 printf '1\n' >"$TEST_ROOT/appconfig-registered"
+SH
+    cat >"$ORM_RESTART_CPANELD" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == --restart ]]
+printf 'restart-cpsrvd\n' >>"$TEST_CALLS"
 SH
     cat >"$ORM_MANAGE_HOOKS" <<'SH'
 #!/usr/bin/env bash
@@ -193,7 +236,7 @@ SH
     done < <(orm_package_file_map)
     orm_write_install_manifest "$ORM_INSTALL_MANIFEST"
     write_runner "$TEST_ROOT/run-uninstaller.sh" uninstall.sh
-    write_runner "$TEST_ROOT/run-recovery.sh" recover-uninstall-timer.sh
+    write_runner "$TEST_ROOT/run-recovery.sh" recover-uninstall.sh
 }
 
 write_runner() {
@@ -203,7 +246,7 @@ write_runner() {
         printf 'source %q\n' "$repo/packaging/lib.sh"
         for variable in TEST_ROOT TEST_CALLS TEST_SYSTEMCTL_STATE TEST_PLUGIN_STATE \
             TEST_FLEET_JOBS TMPDIR ORM_CPANEL_ROOT ORM_CPanel_THEME ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN \
-            ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG ORM_IS_REGISTERED ORM_MANAGE_HOOKS \
+            ORM_REGISTER_APPCONFIG ORM_UNREGISTER_APPCONFIG ORM_RESTART_CPANELD ORM_IS_REGISTERED ORM_MANAGE_HOOKS \
             ORM_ACCOUNT_CREATE_HOOK ORM_ACCOUNT_REMOVE_HOOK ORM_CPanel_LIVE ORM_WHM_CGI ORM_WHM_ICONS \
             ORM_3RDPARTY ORM_INSTALL_MANIFEST ORM_APPCONFIG ORM_UPDATE_STATE_ROOT ORM_LIFECYCLE_LOCK \
             ORM_BROKER_SOCKET ORM_SYSTEMCTL ORM_BROKER_BIN ORM_BROKER_LIB ORM_BROKER_UNIT \
@@ -218,7 +261,7 @@ write_runner() {
 orm_require_root_and_platform() {
     [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]]
     local key source target mode path
-    for path in "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN" "$ORM_SYSTEMCTL" \
+    for path in "$ORM_INSTALL_PLUGIN" "$ORM_UNINSTALL_PLUGIN" "$ORM_RESTART_CPANELD" "$ORM_SYSTEMCTL" \
         "$ORM_MANAGE_HOOKS" "$ORM_LIFECYCLE_LOCK" "$ORM_APPCONFIG" \
         "$ORM_INSTALL_MANIFEST" "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" \
         "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE" \
@@ -231,13 +274,19 @@ orm_require_root_and_platform() {
 }
 eval "$(declare -f orm_no_retained_update_transaction | sed '1s/orm_no_retained_update_transaction/orm_no_retained_update_transaction_real/')"
 orm_no_retained_update_transaction() { orm_no_retained_update_transaction_real "$TEST_ROOT"; }
-eval "$(declare -f orm_uninstall_timer_journal_clear | sed '1s/orm_uninstall_timer_journal_clear/orm_uninstall_timer_journal_clear_real/')"
-orm_uninstall_timer_journal_clear() {
-    [[ "${TEST_FAIL_JOURNAL_CLEAR:-0}" != 1 ]] || return 1
-    orm_uninstall_timer_journal_clear_real
+eval "$(declare -f orm_uninstall_transaction_retire | sed '1s/orm_uninstall_transaction_retire/orm_uninstall_transaction_retire_real/')"
+orm_uninstall_transaction_retire() {
+    [[ "${TEST_FAIL_RETIRE:-0}" != 1 ]] || return 1
+    orm_uninstall_transaction_retire_real
 }
 orm_fleet_backup_uninstall_ready() {
     "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
+        exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
+    ' "$TEST_FLEET_JOBS"
+}
+orm_uninstall_transaction_store_ready() {
+    "$ORM_PERL" -I "$ORM_REPO_ROOT/src" -MOrm::Broker::FleetBackupJobStore -e '
         my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
         exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
     ' "$TEST_FLEET_JOBS"
@@ -344,7 +393,7 @@ done
 fi
 
 # SIGKILL after systemd changed the timer skips the EXIT rollback. The durable
-# pre-mutation marker must stop package operations and permit explicit recovery.
+# transaction must stop package operations and permit explicit recovery.
 if run_group interruption; then
 for timer in enabled enabled-runtime disabled; do
     checkpoint "start killed-stop-$timer"
@@ -354,18 +403,18 @@ for timer in enabled enabled-runtime disabled; do
     TEST_KILL_AFTER_TIMER_STOP=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
         printf 'Injected timer-stop death was ignored.\n' >&2; exit 1;
     }
-    [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
-    [[ "$(stat -c '%u:%g:%a:%h' "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal")" == 0:0:600:1 ]]
+    [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+    [[ "$(stat -c '%u:%g:%a:%h' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal")" == 0:0:600:1 ]]
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
     [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
     if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/blocked-out" 2>&1; then
-        printf 'Retained timer journal did not block uninstall.\n' >&2; exit 1
+        printf 'Retained uninstall transaction did not block uninstall.\n' >&2; exit 1
     fi
     grep -q 'unresolved uninstall timer journal' "$TEST_ROOT/blocked-out"
-    bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1
+    bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == "$timer" ]]
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
-    [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+    [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
     checkpoint "passed killed-stop-$timer"
 done
 
@@ -375,28 +424,32 @@ job_state complete
 TEST_KILL_AFTER_PLUGIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
     printf 'Injected package-mutation death was ignored.\n' >&2; exit 1;
 }
-[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
-grep -q '^phase|package-mutation-intent$' "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal"
-if bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1; then
-    printf 'Timer-only recovery accepted interrupted package mutation.\n' >&2; exit 1
-fi
-grep -q 'timer-only recovery is unsafe' "$TEST_ROOT/recovery-out"
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+grep -q '^phase|mutation-intent$' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal"
+bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
+    cat "$TEST_ROOT/recovery-out" >&2; exit 1;
+}
+[[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" \
+    && ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
 checkpoint 'passed killed-package-mutation'
 fi
 
 if run_group completion; then
-checkpoint 'start journal-clear-failure'
-configure_case journal-clear-failure
+checkpoint 'start terminal-retire-failure'
+configure_case terminal-retire-failure
 job_state complete
-if TEST_FAIL_JOURNAL_CLEAR=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
-    printf 'Injected journal-clear failure was ignored.\n' >&2; exit 1
+if TEST_FAIL_RETIRE=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Injected terminal retirement failure was ignored.\n' >&2; exit 1
 fi
 grep -q 'administrator review is required' "$TEST_ROOT/out"
-[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
-[[ -n "$(find "$TEST_ROOT/tmp" -mindepth 1 -maxdepth 1 -type d -name 'orm-uninstall.*' -print -quit)" ]] || {
-    printf 'Uninstall discarded its recovery backup after journal-clear failure.\n' >&2; exit 1
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+grep -q '^phase|removal-verified$' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal"
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/files/broker_unit" ]]
+bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
+    cat "$TEST_ROOT/recovery-out" >&2; exit 1;
 }
-checkpoint 'passed journal-clear-failure'
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && ! -e "$ORM_INSTALL_MANIFEST" ]]
+checkpoint 'passed terminal-retire-failure'
 
 checkpoint 'start success'
 configure_case success
@@ -414,6 +467,8 @@ TEST_DRAIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1
 while IFS='|' read -r key source target mode; do
     [[ ! -e "$target" && ! -L "$target" ]] || { printf 'Uninstall retained %s.\n' "$key" >&2; exit 1; }
 done < <(orm_package_file_map)
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
+orm_no_unresolved_uninstall_timer_journal
 assert_preserved
 checkpoint 'passed success'
 fi
