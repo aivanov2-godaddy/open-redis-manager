@@ -1691,9 +1691,10 @@ orm_stop_unit_if_active() {
 
 orm_fleet_backup_uninstall_ready() {
     "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
-        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new()->uninstall_readiness();
+        my %options = @ARGV ? (directory => $ARGV[0]) : ();
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(%options)->uninstall_readiness();
         exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
-    '
+    ' "$@"
 }
 
 # A fleet step may already be running when its timer is stopped. Never kill a
@@ -1754,7 +1755,7 @@ _orm_fleet_backup_package_mutation_ready_at() {
     if (( timer_present && ! module_present )); then return 1; fi
     # Preserved job data without its reader cannot be proved idle.
     if (( ! module_present )) && [[ -e "$store_root" || -L "$store_root" ]]; then return 1; fi
-    if (( module_present )); then orm_fleet_backup_uninstall_ready || return 1; fi
+    if (( module_present )); then orm_fleet_backup_uninstall_ready "$store_root" || return 1; fi
     orm_maintenance_systemd_idle || return 1
     # A timer or one-shot may have changed while the Store audit ran.
     [[ "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_enabled"
