@@ -92,12 +92,14 @@ sub _run_target {
             $row, $planned, $token, $admission);
         return { claim => $claim, result => 'unknown', reason => 'outcome_unverified' }
             if ref($created) ne 'HASH';
-        if ($created->{success}) {
+        if (JSON::PP::is_bool($created->{success}) && $created->{success}) {
             my $proof = $self->{manager}->prove_fleet_backup_retained(
                 $row, $planned, $admission);
             return { claim => $claim, result => 'completed', reason => 'none',
-                verified => $planned } if ref($proof) eq 'HASH' && $proof->{success}
-                && $proof->{retained} && ref($proof->{backup}) eq 'HASH'
+                verified => $planned } if ref($proof) eq 'HASH'
+                && JSON::PP::is_bool($proof->{success}) && $proof->{success}
+                && JSON::PP::is_bool($proof->{retained}) && $proof->{retained}
+                && ref($proof->{backup}) eq 'HASH'
                 && ($proof->{backup}{id} // '') eq $planned;
             return { claim => $claim, result => 'unknown', reason => 'outcome_unverified' };
         }

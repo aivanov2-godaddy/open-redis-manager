@@ -55,6 +55,8 @@ my $base = File::Temp::tempdir('orm-fleet-target-XXXXXXXX', DIR => '/root', CLEA
         my ($self, $row, $planned, $admission) = @_;
         ++$self->{proofs};
         return { success => JSON::PP::false } if $self->{proof_fails};
+        return { success => 'yes', retained => 'yes', backup => { id => $planned } }
+            if $self->{proof_forged};
         return { success => JSON::PP::true, retained => JSON::PP::true,
             backup => { id => $planned } };
     }
@@ -102,6 +104,12 @@ $proof_manager->{proof_fails} = 1;
 is($proof_worker->run()->{state}, 'unknown', 'failed proof records unknown');
 is($proof_worker->run()->{state}, 'unknown', 'unknown target yields unknown job');
 is($proof_manager->{calls}, 1, 'unknown target is not retried');
+
+my ($forged_store, $forged_id, undef, $forged_manager, $forged_worker) =
+    fixture('forged', 'alpha');
+$forged_manager->{proof_forged} = 1;
+is($forged_worker->run()->{state}, 'unknown',
+    'truthy non-boolean proof cannot complete a job');
 
 my ($rate_store, $rate_id, undef, $rate_manager, $rate_worker) = fixture('rate', 'alpha');
 $rate_manager->{limited} = 1;
