@@ -1,0 +1,200 @@
+use strict;
+use warnings;
+use Test::More;
+use JSON::PP ();
+use FindBin;
+use lib "$FindBin::Bin/../src";
+use Orm::Broker::Protocol qw(parse_request);
+use Orm::Broker::Handler;
+use Orm::Broker::Server;
+use Orm::Broker::FleetBackupJobStore;
+
+my $request_id = 'e' x 32;
+my $issued_at = time();
+my $submit = '{"confirmation":"partial_results_possible","issued_at":' . $issued_at
+    . ',"operation":"fleet.backup.job.submit","request_id":"' . $request_id
+    . '","version":1}' . "\n";
+my $active_status = '{"offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n";
+is(parse_request($submit)->{operation}, 'fleet.backup.job.submit',
+    'canonical fixed-confirmation submit is parsed');
+is(parse_request($submit)->{request_id}, $request_id, 'opaque request ID is parsed');
+is(parse_request($submit)->{issued_at}, $issued_at, 'issued timestamp is parsed');
+is(parse_request($active_status)->{offset}, 0, 'active-job status uses a bounded offset');
+for my $invalid (
+    '{"operation":"fleet.backup.job.submit","version":1}',
+    '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","targets":["alpha"],"version":1}',
+    '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","path":"/tmp/x","version":1}',
+    '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","version":2}',
+    '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","version":1,"username":"alpha"}',
+    '{"offset":10001,"operation":"fleet.backup.job.status","version":1}',
+    '{"offset":0,"operation":"fleet.backup.job.status","username":"alpha","version":1}',
+    '{"job_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","offset":0,"operation":"fleet.backup.job.status","version":1}',
+) {
+    ok(!parse_request($invalid . "\n"), 'extra, forged, or oversized fleet job frame is rejected');
+}
+my $with_target = $submit;
+$with_target =~ s/,"version":1/,"targets":["alpha"],"version":1/;
+ok(!parse_request($with_target), 'submit cannot carry a browser-selected account list');
+my $with_path = $submit;
+$with_path =~ s/,"version":1/,"path":"\/tmp\/x","version":1/;
+ok(!parse_request($with_path), 'submit cannot carry a filesystem path');
+my $uppercase_nonce = $submit;
+$uppercase_nonce =~ s/$request_id/('E' x 32)/e;
+ok(!parse_request($uppercase_nonce), 'submit rejects uppercase request IDs');
+my $id = 'a' x 32;
+my $specific = '{"job_id":"' . $id . '","offset":16,"operation":"fleet.backup.job.status","version":1}' . "\n";
+is(parse_request($specific)->{job_id}, $id, 'exact opaque job ID is accepted');
+is(parse_request($specific)->{offset}, 16, 'status offset is parsed');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.submit' }, 5),
+    'fleet.backup.job.submit', 'submit has its own broker rate bucket');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.status' }, 1),
+    'fleet.backup.job.status', 'status has a separate broker rate bucket');
+ok(Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.submit')
+    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.status'),
+    'broker admits root peer to the two exact job operations');
+ok(!Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.remove')
+    && !Orm::Broker::Server::_root_operation_allowed('instance.start'),
+    'broker does not broaden root access to arbitrary operations');
+
+{
+    package LocalBombJobStore;
+    sub new { bless {}, shift }
+    sub create_job { die 'non-root reached submit store' }
+    sub read_active { die 'non-root reached status store' }
+    sub read_seals { die 'non-root reached status store' }
+}
+sub response {
+    my ($frame, $uid, $store) = @_;
+    return JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+        $frame, $uid, undef, undef, undef, undef, undef, undef, $store,
+    ));
+}
+my $bomb = LocalBombJobStore->new();
+is(response($submit, 1001, $bomb)->{error}, 'not_authorized',
+    'non-root submit is denied before store access');
+is(response($active_status, 1001, $bomb)->{error}, 'not_authorized',
+    'non-root status is denied before store access');
+is(response($submit, 0, undef)->{error}, 'operation_failed',
+    'root submit fails closed without a store');
+is(response($active_status, 0, undef)->{error}, 'operation_failed',
+    'root status fails closed without a store');
+is(response('{"operation":"fleet.backup.job.submit","version":1}' . "\n", 0, $bomb)->{error},
+    'invalid_request', 'missing confirmation is rejected before store access');
+
+{
+    package LocalSnapshotStore;
+    sub new { my ($class, $record, $rows) = @_; bless { record => $record, rows => $rows }, $class }
+    sub read_active { return ($_[0]->{record}, 'valid') }
+    sub read_seals { return ({ record => $_[0]->{record}, rows => $_[0]->{rows} }, 'valid') }
+}
+my @snapshot_rows = map { {
+    name => sprintf('acct%02d', $_), classification => 'skipped', reason => 'stopped',
+    private_marker => 'do-not-emit',
+} } 1 .. 20;
+my $snapshot_counts = { map { $_ => 0 } qw(
+    discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded
+) };
+$snapshot_counts->{discovered} = 20;
+$snapshot_counts->{skipped} = 20;
+my $snapshot_record = {
+    schema => 'orm-fleet-backup-job-v1', id => $id, state => 'ready',
+    created => 1, updated => 1, names_sha256 => ('b' x 64),
+    inventory_sha256 => ('c' x 64), outcomes_sha256 => undef,
+    counts => $snapshot_counts,
+};
+my $snapshot_store = LocalSnapshotStore->new($snapshot_record, \@snapshot_rows);
+my $first_page = response('{"job_id":"' . $id
+    . '","offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n",
+    0, $snapshot_store);
+is(scalar(@{$first_page->{entries}}), 16, 'status page is capped at sixteen rows');
+is($first_page->{next_offset}, 16, 'status continuation offset is bounded');
+is($first_page->{total_rows}, 20, 'status reports all sealed rows without truncating coverage');
+unlike(JSON::PP->new->encode($first_page), qr/do-not-emit/,
+    'status does not copy unrecognized private row fields');
+my $last_page = response('{"job_id":"' . $id
+    . '","offset":16,"operation":"fleet.backup.job.status","version":1}' . "\n",
+    0, $snapshot_store);
+is(scalar(@{$last_page->{entries}}), 4, 'second status page contains the remainder');
+ok(!defined($last_page->{next_offset}), 'final status page has no continuation');
+
+if ($^O eq 'linux' && $> == 0) {
+    require File::Temp;
+    require File::Spec;
+    my $base = File::Temp::tempdir('orm-fleet-broker-XXXXXXXX', DIR => '/root', CLEANUP => 1);
+    my $store = Orm::Broker::FleetBackupJobStore->new(
+        directory => File::Spec->catdir($base, 'jobs'));
+    my $absent = response($active_status, 0, $store);
+    ok($absent->{success} && !$absent->{active} && !exists($absent->{job_id}),
+        'no active job is a bounded empty status');
+    my $created = response($submit, 0, $store);
+    ok($created->{success} && $created->{state} eq 'queued'
+        && $created->{job_id} =~ /\A[a-f0-9]{32}\z/,
+        'root submit durably queues one job and returns its opaque ID');
+    my $replayed = response($submit, 0, $store);
+    is($replayed->{job_id}, $created->{job_id},
+        'same request ID replays the original active job');
+    my $second_submit = $submit;
+    $second_submit =~ s/$request_id/('d' x 32)/e;
+    is(response($second_submit, 0, $store)->{error}, 'job_active',
+        'different request ID cannot enqueue during an active job');
+    my $queued = response($active_status, 0, $store);
+    is($queued->{state}, 'queued', 'active status exposes the queued state');
+    is($queued->{counts}{discovered}, 0, 'queued status has zero discovered count');
+    is($queued->{total_rows}, 0, 'queued status has no account rows');
+    is(response('{"job_id":"' . ('b' x 32)
+        . '","offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n",
+        0, $store)->{error}, 'job_not_found', 'unknown ID has a fixed error');
+
+    my @names = qw(alpha bravo);
+    my ($named, $named_state) = $store->seal_names($created->{job_id}, \@names, 0);
+    is($named_state, 'valid', 'test job seals a name list');
+    my $eligible = { name => 'alpha', classification => 'eligible', reason => 'none',
+        uid => 1001, gid => 1001, dev => 8, ino => 42, backend => 'redis',
+        manifest_sha256 => ('f' x 64), retention => 2, effective_retention => 2 };
+    my $skipped = { name => 'bravo', classification => 'skipped', reason => 'stopped',
+        uid => undef, gid => undef, dev => undef, ino => undef, backend => undef,
+        manifest_sha256 => undef, retention => undef, effective_retention => undef };
+    my ($sealed, $seal_state) = $store->seal_inventory($created->{job_id}, [$eligible, $skipped]);
+    is($seal_state, 'valid', 'test job seals typed inventory');
+    my $page = response('{"job_id":"' . $created->{job_id}
+        . '","offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n",
+        0, $store);
+    is($page->{state}, 'ready', 'status reports preflight-ready state');
+    is_deeply($page->{entries}, [
+        { name => 'alpha', state => 'pending', reason => 'none' },
+        { name => 'bravo', state => 'skipped', reason => 'stopped' },
+    ], 'status maps sealed inventory to fixed account outcomes');
+    is($page->{counts}{pending}, 1, 'status exposes reconciled pending count');
+    is($page->{total_rows}, 2, 'status reports sealed row count');
+    ok(!defined($page->{next_offset}), 'short page has no next offset');
+    my $encoded = JSON::PP->new->canonical->encode($page);
+    unlike($encoded, qr/manifest_sha256|backend|retention|socket|password|uid|gid|snapshot-|\/root\/|\/var\//,
+        'status omits private identities, internals, and snapshot IDs');
+    my $second_page = response('{"job_id":"' . $created->{job_id}
+        . '","offset":1,"operation":"fleet.backup.job.status","version":1}' . "\n",
+        0, $store);
+    is_deeply($second_page->{entries}, [
+        { name => 'bravo', state => 'skipped', reason => 'stopped' },
+    ], 'offset pagination returns only the requested bounded row');
+    is(response('{"job_id":"' . $created->{job_id}
+        . '","offset":10000,"operation":"fleet.backup.job.status","version":1}' . "\n",
+        0, $store)->{total_rows}, 2, 'high bounded offset does not invent coverage');
+
+    my $replay_store = Orm::Broker::FleetBackupJobStore->new(
+        directory => File::Spec->catdir($base, 'replay-jobs'));
+    my $first = response($submit, 0, $replay_store);
+    ok($first->{success}, 'separate replay fixture accepts one queued job');
+    my ($terminal, $terminal_state) = $replay_store->mark_inventory_unknown($first->{job_id}, 0);
+    is($terminal_state, 'valid', 'test job becomes terminal without touching an account');
+    my $terminal_replay = response($submit, 0, $replay_store);
+    is($terminal_replay->{job_id}, $first->{job_id},
+        'same request ID after terminal state returns original job');
+    is($terminal_replay->{state}, 'unknown',
+        'terminal replay does not claim that a new job was queued');
+    ok(!response($active_status, 0, $replay_store)->{active},
+        'status no longer claims an active job after terminal transition');
+} else {
+    note('root-owned job store fixture runs only on isolated Linux root');
+}
+
+done_testing();

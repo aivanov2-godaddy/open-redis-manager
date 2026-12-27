@@ -23,6 +23,18 @@ sub parse_request {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.backup.plan', version => 1 };
     }
+    if ($frame =~ /\A\{"confirmation":"partial_results_possible","issued_at":([1-9][0-9]{9}),"operation":"fleet\.backup\.job\.submit","request_id":"([a-f0-9]{32})","version":1\}\n\z/) {
+        return { issued_at => 0 + $1, operation => 'fleet.backup.job.submit',
+            request_id => $2, version => 1 };
+    }
+    if ($frame =~ /\A\{"job_id":"([a-f0-9]{32})","offset":(0|[1-9][0-9]{0,4}),"operation":"fleet\.backup\.job\.status","version":1\}\n\z/) {
+        return undef if $2 > 10000;
+        return { job_id => $1, offset => 0 + $2, operation => 'fleet.backup.job.status', version => 1 };
+    }
+    if ($frame =~ /\A\{"offset":(0|[1-9][0-9]{0,4}),"operation":"fleet\.backup\.job\.status","version":1\}\n\z/) {
+        return undef if $1 > 10000;
+        return { offset => 0 + $1, operation => 'fleet.backup.job.status', version => 1 };
+    }
     if ($frame =~ /\A\{"offset":(0|[1-9][0-9]{0,4}),"operation":"fleet\.search","query":"([a-zA-Z0-9_-]{0,16})","state":"(all|running|starting|stopping|stopped|failed|unhealthy)","version":1\}\n\z/) {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.search', query => $2, state => $3, version => 1 };
