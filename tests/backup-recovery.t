@@ -28,18 +28,25 @@ my $stage = '.snapshot-1234-dddddddd.tmp';
 }
 {
     package LocalManager;
-    use Fcntl qw(O_RDONLY O_NOFOLLOW :flock);
-    sub new { my ($class, $directory) = @_; bless { directory => $directory, expected_owner_uid => 0 }, $class }
-    sub _read_manifest { return { backend => 'redis' } }
-    sub _backup_directory { return ($_[0]->{directory}, 'ready') }
+    use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_NOFOLLOW :flock);
+    sub new { my ($class, $directory) = @_; bless { directory => $directory, expected_owner_uid => 0, events => [] }, $class }
+    sub _read_manifest { push @{$_[0]->{events}}, 'manifest'; return { backend => 'redis' } }
+    sub _backup_directory { push @{$_[0]->{events}}, 'directory'; return ($_[0]->{directory}, 'ready') }
     sub _lock {
-        my ($path) = @_;
-        sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or return undef;
+        my ($path, $read_only) = @_;
+        my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
+        sysopen(my $fh, $path, $flags, 0600) or return undef;
         return undef if !flock($fh, LOCK_EX | LOCK_NB);
         return $fh;
     }
-    sub _acquire_instance_lock { return _lock(File::Spec->catfile($_[0]->{directory}, '..', '..', 'instance.lock')) }
-    sub _acquire_backup_lock { return (_lock(File::Spec->catfile($_[1], 'backup.lock')), undef) }
+    sub _acquire_instance_lock {
+        push @{$_[0]->{events}}, 'instance';
+        return _lock(File::Spec->catfile($_[0]->{directory}, '..', '..', 'instance.lock'), $_[2]);
+    }
+    sub _acquire_backup_lock {
+        push @{$_[0]->{events}}, 'backup';
+        return (_lock(File::Spec->catfile($_[1], 'backup.lock'), $_[2]), undef);
+    }
     sub _backup_transaction {
         my ($self, $directory, $account) = @_;
         return Orm::Broker::BackupTransaction->new(
@@ -99,13 +106,14 @@ sub fixture {
     my $recovery = Orm::Broker::BackupRecovery->new(
         manager => $manager, resolver => $resolver,
         admission_acquire => sub {
+            push @{$manager->{events}}, 'admission';
             sysopen(my $fh, File::Spec->catfile($base, 'instance.lock'), O_RDONLY | O_NOFOLLOW)
                 or die 'admission fixture unavailable';
             return $fh;
         },
         fault => $args{fault},
     );
-    return ($recovery, $resolver, $directory, $parent, $record);
+    return ($recovery, $resolver, $directory, $parent, $record, $manager);
 }
 
 sub read_bytes {
@@ -128,13 +136,17 @@ sub archived {
 }
 
 {
-    my ($recovery, undef, $directory, $parent) = fixture(phase => 'prepared', stage => 1);
+    my ($recovery, undef, $directory, $parent, undef, $manager) = fixture(phase => 'prepared', stage => 1);
     my $before = $recovery->preview('ormfixture');
     ok($before->{success}, 'prepared preview succeeds');
+    is_deeply($manager->{events}, [qw(admission instance manifest directory backup)],
+        'preview takes admission, instance, then backup lock before scanning');
     is_deeply($before->{actions}, ['abort'], 'prepared attempt can only abort');
     ok(-f File::Spec->catfile($directory, '.backup-transaction.json'), 'preview did not mutate journal');
     my $bad = $recovery->apply('ormfixture', 'abort', '0' x 64);
     is($bad->{error}, 'recovery_state_changed', 'stale digest rejected');
+    is_deeply([@{$manager->{events}}[5..9]], [qw(admission instance manifest directory backup)],
+        'rejected apply uses the same lock order');
     my $done = $recovery->apply('ormfixture', 'abort', $before->{digest});
     ok($done->{success}, 'prepared abort succeeded');
     ok(!-e File::Spec->catfile($directory, '.backup-transaction.json'), 'journal removed after abort');
@@ -172,6 +184,21 @@ sub archived {
     $resolver->{uid} = 1001;
     ok(!$recovery->apply('ormfixture', 'abort', $digest)->{success}, 'account UID reuse fails closed');
     ok(-f File::Spec->catfile($directory, '.backup-transaction.json'), 'reuse retains journal');
+}
+{
+    my ($recovery, undef, $directory, $parent) = fixture(phase => 'prepared', stage => 1);
+    my $digest = $recovery->preview('ormfixture')->{digest};
+    my $instance_lock = File::Spec->catfile($parent, '..', 'instance.lock');
+    unlink($instance_lock) or die "instance-lock fixture failed: $!";
+    ok(!$recovery->apply('ormfixture', 'abort', $digest)->{success},
+        'apply rejects absent instance lock');
+    ok(!-e $instance_lock, 'rejected apply did not create instance lock');
+    write_file($instance_lock, '', 0600);
+    my $backup_lock = File::Spec->catfile($directory, 'backup.lock');
+    unlink($backup_lock) or die "backup-lock fixture failed: $!";
+    ok(!$recovery->apply('ormfixture', 'abort', $digest)->{success},
+        'apply rejects absent backup lock');
+    ok(!-e $backup_lock, 'rejected apply did not create backup lock');
 }
 {
     my ($recovery, undef, $directory) = fixture(phase => 'prepared');
@@ -215,7 +242,7 @@ sub archived {
     is(read_bytes(File::Spec->catfile($archive, 'copy-00.rdb')), 'RDB!stage',
         'archived excluded bytes remain');
     is($recovery->apply('ormfixture', 'abort', $digest)->{error},
-        'recovery_state_changed', 'changed inventory cannot reuse old confirmation');
+        'recovery_quarantine_pending', 'archived transaction blocks changed digest');
 }
 {
     my ($recovery, undef, $directory, $parent) = fixture(
