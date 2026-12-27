@@ -44,6 +44,7 @@ my $MAX_METRICS_HISTORY_SAMPLES = 2160;
 my $MAX_METRICS_HISTORY_BYTES = 1048576;
 my $MAX_PING_LATENCY_US = 250_000;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
+my $MAX_BACKUP_DIRECTORY_ENTRIES = 32;
 my $MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 my $BACKUP_TIMEOUT_SECONDS = 60;
 my $BACKUP_JOURNAL_BYTES = 4096;
@@ -3155,11 +3156,30 @@ sub _sync_backup_parent {
     return $ok ? 1 : 0;
 }
 
+sub _next_backup_directory_entry {
+    my ($self, $handle) = @_;
+    return scalar(readdir($handle));
+}
+
 sub _read_backup_entries {
     my ($self, $directory, $account) = @_;
     return undef if !opendir(my $handle, $directory);
-    my @names = readdir($handle);
-    closedir($handle) or return undef;
+    my @names;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_backup_directory_entry($handle);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($handle);
+            return undef if $read_error || !$closed;
+            last;
+        }
+        push @names, $name;
+        if (@names > $MAX_BACKUP_DIRECTORY_ENTRIES) {
+            closedir($handle);
+            return undef;
+        }
+    }
     my @entries;
     for my $name (@names) {
         next if $name !~ /\Asnapshot-([0-9]{10})-([a-f0-9]{8})[.]rdb\z/;

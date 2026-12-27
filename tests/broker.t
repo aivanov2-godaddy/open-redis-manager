@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Errno qw(ENOSPC);
+use Errno qw(EIO ENOSPC);
 use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
@@ -1785,6 +1785,46 @@ ok(!(grep { $_->{id} eq $created_backup->{backup}->{id} } @{$listed_backups->{ba
     'remove the oldest snapshot only after its replacements complete');
 my @transaction_baseline = map { $_->{id} } @{$listed_backups->{backups}};
 my %transaction_sizes = map { $_->{id} => $_->{size_bytes} } @{$listed_backups->{backups}};
+{
+    my $next = \&Orm::Broker::BackupTransaction::_next_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'partial transaction directory read fails closed instead of hiding journal or stage residue');
+}
+{
+    my $next = \&Orm::Broker::InstanceManager::_next_backup_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_storage_unavailable',
+        'partial snapshot directory read cannot return a truncated backup listing');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'transaction directory scan rejects more than the bounded number of entries');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    ok(!defined($manager->_read_backup_entries($account_backup_path, $account)),
+        'snapshot directory scan rejects excessive entries before returning an empty listing');
+}
+ok($manager->dispatch('backup.list', $account)->{success},
+    'normal backup listing recovers after injected directory read failures');
 my %transaction_bytes;
 for my $id (@transaction_baseline) {
     open(my $saved, '<', "$account_backup_path/$id") or die "read isolated snapshot: $!";

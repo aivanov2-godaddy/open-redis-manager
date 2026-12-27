@@ -143,13 +143,31 @@ sub read {
     return ($record, 'valid');
 }
 
+sub _next_directory_entry {
+    my ($self, $dir) = @_;
+    return scalar(readdir($dir));
+}
+
 sub status {
     my ($self, $allowed_restore_stage) = @_;
     return 'unsafe' if !$self->_directory_identity();
     opendir(my $dir, $self->{directory}) or return 'unsafe';
-    my @names = readdir($dir);
-    closedir($dir) or return 'unsafe';
-    return 'unsafe' if @names > 32;
+    my @names;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_directory_entry($dir);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($dir);
+            return 'unsafe' if $read_error || !$closed;
+            last;
+        }
+        push @names, $name;
+        if (@names > 32) {
+            closedir($dir);
+            return 'unsafe';
+        }
+    }
     my $residue = grep {
         /\A(?:$STAGE|[.]retired-$ID|[.]backup-txn-[0-9]{1,10}-[a-f0-9]{8}[.]tmp)\z/
             || (/\A[.](?:restore|rollback)-[0-9]{1,10}-[a-f0-9]{8}[.]tmp\z/
