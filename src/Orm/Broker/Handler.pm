@@ -71,6 +71,41 @@ sub _fleet_job_failure {
     return { error => $error // 'operation_failed', success => JSON::PP::false, version => 1 };
 }
 
+sub _fleet_job_history {
+    my ($store) = @_;
+    my ($recent, $state) = eval { $store->list_recent() };
+    return _fleet_job_failure() if $@ || !defined($state) || $state ne 'valid'
+        || ref($recent) ne 'HASH' || ref($recent->{jobs}) ne 'ARRAY'
+        || @{$recent->{jobs}} > 16
+        || !Orm::Broker::FleetBackupJobStore::_uint($recent->{total_jobs}, 17)
+        || $recent->{total_jobs} < @{$recent->{jobs}}
+        || !defined($recent->{truncated}) || ref($recent->{truncated})
+        || $recent->{truncated} !~ /\A[01]\z/
+        || ($recent->{truncated} ? $recent->{total_jobs} != 17
+            || @{$recent->{jobs}} != 16 : $recent->{total_jobs} != @{$recent->{jobs}});
+    my @jobs;
+    my %seen;
+    for my $item (@{$recent->{jobs}}) {
+        return _fleet_job_failure() if ref($item) ne 'HASH'
+            || ($item->{job_id} // '') !~ /\A[a-f0-9]{32}\z/
+            || $seen{$item->{job_id}}++
+            || ($item->{state} // '') !~ /\A(?:queued|inventory|ready|running|complete|partial|unknown)\z/
+            || !Orm::Broker::FleetBackupJobStore::_uint($item->{created}, 9_999_999_999)
+            || !Orm::Broker::FleetBackupJobStore::_uint($item->{updated}, 9_999_999_999)
+            || $item->{updated} < $item->{created}
+            || !Orm::Broker::FleetBackupJobStore::_valid_counts($item->{counts});
+        my %counts = map { $_ => 0 + $item->{counts}{$_} } qw(
+            discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded
+        );
+        push @jobs, { job_id => $item->{job_id}, state => $item->{state},
+            created => 0 + $item->{created}, updated => 0 + $item->{updated},
+            counts => \%counts };
+    }
+    return { jobs => \@jobs, total_jobs => 0 + $recent->{total_jobs},
+        truncated => $recent->{truncated} ? JSON::PP::true : JSON::PP::false,
+        success => JSON::PP::true, version => 1 };
+}
+
 sub _fleet_job_status {
     my ($store, $request) = @_;
     my $id = $request->{job_id};
@@ -189,11 +224,14 @@ sub handle_frame {
             }
         }
         if ($request->{operation} eq 'fleet.backup.job.submit'
-            || $request->{operation} eq 'fleet.backup.job.status') {
+            || $request->{operation} eq 'fleet.backup.job.status'
+            || $request->{operation} eq 'fleet.backup.job.history') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
             } elsif (!ref($fleet_backup_job_store)) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.history') {
+                $response = _fleet_job_history($fleet_backup_job_store);
             } elsif ($request->{operation} eq 'fleet.backup.job.submit'
                 && !eval { $fleet_backup_job_store->can('supports_idempotent_submit')
                     && $fleet_backup_job_store->supports_idempotent_submit() }) {

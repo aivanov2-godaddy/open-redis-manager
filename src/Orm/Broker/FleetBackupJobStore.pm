@@ -717,6 +717,31 @@ sub read_active {
     });
 }
 
+# Discover active and retained terminal jobs without exposing request IDs,
+# account seals, backup paths, or raw diagnostics. The queue audit verifies
+# every referenced record and file before any partial history is returned.
+sub list_recent {
+    my ($self) = @_;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        my @ids = (defined($store->{index}{active}) ? ($store->{index}{active}) : (),
+            reverse(@{$store->{index}{history}}));
+        my $total = scalar(@ids);
+        splice(@ids, $MAX_HISTORY) if @ids > $MAX_HISTORY;
+        my @jobs;
+        for my $id (@ids) {
+            my $record = $store->{jobs}{$id}{record};
+            my %counts = map { $_ => 0 + $record->{counts}{$_} } @COUNT_KEYS;
+            push @jobs, { job_id => $id, state => $record->{state},
+                created => 0 + $record->{created}, updated => 0 + $record->{updated},
+                counts => \%counts };
+        }
+        return ({ jobs => \@jobs, total_jobs => $total,
+            truncated => $total > $MAX_HISTORY ? 1 : 0 }, 'valid');
+    });
+}
+
 # Only inventory work may use this transition. Once unknown, the history entry
 # deliberately blocks another submission until an operator reviews coverage.
 sub mark_inventory_unknown {
