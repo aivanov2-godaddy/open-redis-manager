@@ -32,13 +32,29 @@ is($first->{status}, 'ok', 'initial account reservation is durable');
 ok(!$one->consume($first->{tokens}->{acct01}, $b), 'token cannot be used for a different account');
 ok($one->consume($first->{tokens}->{acct01}, $a), 'bound token can be consumed once');
 ok(!$one->consume($first->{tokens}->{acct01}, $a), 'token replay fails');
-is(ledger()->reserve([$a], 0)->{limited}->{acct01}, 1, 'a new process sees the account cooldown');
+is(ledger()->reserve([$b])->{status}, 'rate_limited',
+    'a distinct account cannot bypass the global submission window after restart');
+open(my $before_file, '<', "$root/ledger.json") or die $!;
+my $before_denials = do { local $/; <$before_file> };
+close($before_file);
+my $denied_writes = 0;
+my $denied_ledger = ledger(fault => sub { $denied_writes++ if $_[0] eq 'file_sync' });
+for (1 .. 100) {
+    is($denied_ledger->reserve([$a])->{status}, 'rate_limited',
+        'repeated global cooldown denial is fail closed');
+}
+open(my $after_file, '<', "$root/ledger.json") or die $!;
+my $after_denials = do { local $/; <$after_file> };
+close($after_file);
+is($denied_writes, 0, 'denied submissions do not fsync the ledger');
+is($after_denials, $before_denials, 'denied submissions do not rewrite state');
 $now += 5_000;
 my $batch = ledger()->reserve([$a, $b], 1);
 ok($batch->{status} eq 'ok' && $batch->{limited}->{acct01} && $batch->{tokens}->{acct02},
     'one busy account does not discard the other batch target');
 is(ledger()->reserve([$c], 1)->{status}, 'rate_limited', 'global five-second batch cooldown survives restart');
-is(ledger()->reserve([$b], 0)->{limited}->{acct02}, 1, 'single operation shares the batch account cooldown');
+is(ledger()->reserve([$b])->{status}, 'rate_limited',
+    'single operation shares the global window after a batch');
 $now += 5_000;
 my $second_batch = ledger()->reserve([$b, $c], 1);
 ok($second_batch->{status} eq 'ok' && $second_batch->{limited}->{acct02} && $second_batch->{tokens}->{acct03},
@@ -80,11 +96,14 @@ my $manager = Local::RateManager->new(backup_rate_ledger => ledger(), backup_adm
 my $inventory = Orm::Broker::FleetInventory->new(resolver => bless({}, 'Local::RateResolver'),
     instance_manager => $manager, audit => sub { return 1 });
 ok($manager->create_backup($a)->{success}, 'account route reserves after admission');
+is($inventory->backup('acct02', 'backup.create')->{error}, 'rate_limited',
+    'WHM single action for a different account shares the global cooldown');
 is(Local::RateManager->new(backup_rate_ledger => ledger(), backup_admission_call => $admit)
     ->restore_backup($a, 'snapshot-1794760000-a1b2c3d4.rdb')->{error}, 'rate_limited',
     'direct manager restore cannot bypass the persisted account cooldown');
 is($inventory->backup('acct01', 'backup.create')->{error}, 'rate_limited',
     'WHM single action shares account route cooldown');
+$now += 5_000;
 my $mixed = $inventory->backup_batch('create', [{ username => 'acct01' }, { username => 'acct02' }]);
 ok($mixed->{partial} && $mixed->{succeeded_count} == 1
     && $mixed->{results}->[0]->{error} eq 'rate_limited' && $mixed->{results}->[1]->{success},
