@@ -935,12 +935,12 @@ orm_acquire_direct_maintenance_admission() {
 # and never creates or removes maintenance state. Keep the descriptor open
 # through the complete file rollback.
 orm_acquire_retained_recovery_admission() {
-    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened owner_pid="$BASHPID"
     [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
     life_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
     [[ "$life_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] || return 1
     life_named="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK" 2>/dev/null)" || return 1
-    life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$life_fd" 2>/dev/null)" || return 1
+    life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$owner_pid/fd/$life_fd" 2>/dev/null)" || return 1
     orm_lifecycle_lock_identity_is_safe "$life_named" "$life_opened" || return 1
     flock -x -n "$life_fd" || return 1
     orm_safe_root_owned_parent_chain "$state_root" || return 1
@@ -952,7 +952,7 @@ orm_acquire_retained_recovery_admission() {
         && "$(stat -c '%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == '0:0:600:1:0' ]] || return 1
     exec {fd}<>"$path" || return 1
     named="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" || { exec {fd}>&-; return 1; }
-    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$$/fd/$fd" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$owner_pid/fd/$fd" 2>/dev/null)" || { exec {fd}>&-; return 1; }
     if [[ -L "$path" || "$named" != "$opened" || "$named" != *':0:0:600:1:0' ]] \
         || ! flock -x -n "$fd"; then
         exec {fd}>&-
