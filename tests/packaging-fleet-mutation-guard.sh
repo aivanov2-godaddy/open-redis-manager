@@ -50,8 +50,12 @@ ORM_PERL="$fixture/perl"
 ORM_FLEET_BACKUP_STEP_TIMER="$fixture/orm-fleet-backup-step.timer"
 ORM_FLEET_BACKUP_STEP_SERVICE="$fixture/orm-fleet-backup-step.service"
 ORM_3RDPARTY="$fixture/orm"
-ORM_FLEET_BACKUP_JOB_ROOT="$fixture/fleet-backup-jobs"
+fixture_store_root="$fixture/fleet-backup-jobs"
 module="$ORM_3RDPARTY/lib/Orm/Broker/FleetBackupJobStore.pm"
+
+check_ready() {
+    _orm_fleet_backup_package_mutation_ready_at "$fixture_store_root"
+}
 
 set_state() {
     printf '%s\n' "$1" >"$fixture/timer-enabled"
@@ -60,23 +64,23 @@ set_state() {
     printf '%s\n' "$4" >"$fixture/service-active"
 }
 expect_rejected() {
-    if orm_fleet_backup_package_mutation_ready; then
+    if check_ready; then
         printf 'Unsafe fleet state was accepted: %s\n' "$1" >&2
         exit 1
     fi
 }
 set_state not-found not-found not-found not-found
-orm_fleet_backup_package_mutation_ready
-mkdir -p -- "$ORM_FLEET_BACKUP_JOB_ROOT"
+check_ready
+mkdir -p -- "$fixture_store_root"
 expect_rejected 'orphan Store root without installed reader'
-rmdir -- "$ORM_FLEET_BACKUP_JOB_ROOT"
+rmdir -- "$fixture_store_root"
 mkdir -p -- "$(dirname -- "$module")"
 printf 'fixture\n' >"$module"
 printf 'fixture\n' >"$ORM_FLEET_BACKUP_STEP_TIMER"
 printf 'fixture\n' >"$ORM_FLEET_BACKUP_STEP_SERVICE"
 chmod 0644 -- "$module" "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"
 set_state disabled inactive static inactive
-orm_fleet_backup_package_mutation_ready
+check_ready
 
 set_state enabled active static inactive; expect_rejected 'enabled timer'
 set_state enabled-runtime inactive static inactive; expect_rejected 'runtime-enabled timer'
@@ -104,6 +108,7 @@ done
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/apply-release.sh"
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/recover-release.sh"
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/upgrade.sh"
+grep -Fq '_orm_fleet_backup_package_mutation_ready_at /var/cpanel/orm/fleet-backup-jobs' "$repo_root/packaging/lib.sh"
 grep -q 'orm_acquire_direct_maintenance_admission' "$repo_root/packaging/apply-release.sh"
 grep -q 'orm_acquire_direct_maintenance_admission' "$repo_root/packaging/recover-release.sh"
 printf 'Fleet package mutation guard fixtures passed.\n'

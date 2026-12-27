@@ -1680,10 +1680,10 @@ orm_wait_for_fleet_backup_step_idle() {
 # Until it can quiesce and restore that state across an interrupted update,
 # package replacement is allowed only when the installed timer is already off
 # and there is no unresolved fleet job. This function never changes systemd.
-orm_fleet_backup_package_mutation_ready() {
+_orm_fleet_backup_package_mutation_ready_at() {
     local timer_present=0 service_present=0 module_present=0 path identity
     local timer_enabled timer_active service_enabled service_active
-    local store_root="${ORM_FLEET_BACKUP_JOB_ROOT:-/var/cpanel/orm/fleet-backup-jobs}"
+    local store_root="$1"
     for path in "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"; do
         orm_safe_root_owned_parent_chain "$path" || return 1
         if [[ -e "$path" || -L "$path" ]]; then
@@ -1722,6 +1722,10 @@ orm_fleet_backup_package_mutation_ready() {
         && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_active"
         && "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service 2>/dev/null || true)" == "$service_enabled"
         && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)" == "$service_active" ]]
+}
+
+orm_fleet_backup_package_mutation_ready() {
+    _orm_fleet_backup_package_mutation_ready_at /var/cpanel/orm/fleet-backup-jobs
 }
 
 orm_restore_systemd_unit_state() {
