@@ -64,6 +64,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     our @CONTROL_CALLS;
     our %CONTROL_STATES;
     our @BACKUP_CALLS;
+    our $BACKUP_CREATE_ERROR;
     our %BACKUPS;
     our @MIGRATION_CALLS;
     our @MIGRATION_PREFLIGHT_CALLS;
@@ -229,6 +230,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     sub create_backup {
         my ($self, $account) = @_;
         push @BACKUP_CALLS, ['create', $account->{name}];
+        return { success => 0, error => $BACKUP_CREATE_ERROR } if defined($BACKUP_CREATE_ERROR);
         return { success => 1, backup => { id => 'snapshot-1794760000-a1b2c3d4.rdb', created_at => 1794760000, size_bytes => 4096 } };
     }
     sub restore_backup {
@@ -772,6 +774,10 @@ ok($backup_page->{entries}[0]->{backups_available}
 my $create_response = $inventory->backup('acct01', 'backup.create');
 ok($create_response->{success} && $create_response->{backup}->{id} eq $backup_id,
     'create a snapshot for the resolved account');
+$Local::FleetManager::BACKUP_CREATE_ERROR = 'backup_validation_unavailable';
+is($inventory->backup('acct01', 'backup.create')->{error}, 'backup_validation_unavailable',
+    'preserve a missing-checker outcome for the selected root fleet account');
+undef $Local::FleetManager::BACKUP_CREATE_ERROR;
 is_deeply($Local::FleetManager::BACKUP_CALLS[-1], ['create', 'acct01'],
     'never pass a caller-selected account path to backup creation');
 my $restore_response = $inventory->backup('acct01', 'backup.restore', $backup_id);

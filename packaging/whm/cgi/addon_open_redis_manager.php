@@ -613,6 +613,7 @@ if ($fleetBackupRequest) {
             'backup_not_found' => 'The selected snapshot is no longer retained for this account.',
             'backup_failed' => 'The snapshot could not be created.',
             'backup_invalid' => 'The snapshot did not pass validation and was not applied.',
+            'backup_validation_unavailable' => 'The installed RDB validator is unavailable; no new snapshot was kept.',
             'backup_in_progress' => 'A backup or restore is already running for this account.',
             'backup_retention_failed' => 'The snapshot operation could not safely finish retention cleanup.',
             'backup_storage_unavailable' => 'Backup storage is unavailable or failed its security checks.',

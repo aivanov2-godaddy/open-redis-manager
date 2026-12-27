@@ -2590,7 +2590,8 @@ sub _acquire_backup_lock {
 sub _create_backup_locked {
     my ($self, $account, $manifest, $directory, $preserve_id) = @_;
     my $existing = $self->_read_backup_entries($directory, $account);
-    return _failure('backup_storage_unavailable') if ref($existing) ne 'ARRAY';
+    return _failure('backup_storage_unavailable') if ref($existing) ne 'ARRAY'
+        || @{$existing} > $MAX_BACKUPS_PER_ACCOUNT;
     my $effective_policy = $self->{provider_policy}->effective_for($account);
     return _failure('provider_policy_unavailable') if ref($effective_policy) ne 'HASH';
     my $retention = $manifest->{version} >= 3
@@ -2630,7 +2631,16 @@ sub _create_backup_locked {
 
     my $destination = File::Spec->catfile($directory, $backup_id);
     if (!chown($self->{expected_owner_uid}, $account->{gid}, $temporary)
-        || !chmod(0640, $temporary) || !rename($temporary, $destination)) {
+        || !chmod(0640, $temporary)) {
+        unlink($temporary) if -e $temporary || -l $temporary;
+        return _failure('backup_storage_unavailable');
+    }
+    my $rdb_valid = $self->_run_rdb_check($manifest->{backend}, $temporary, $account);
+    if (!$rdb_valid) {
+        unlink($temporary) if -e $temporary || -l $temporary;
+        return _failure(defined($rdb_valid) ? 'backup_invalid' : 'backup_validation_unavailable');
+    }
+    if (!rename($temporary, $destination)) {
         unlink($temporary) if -e $temporary || -l $temporary;
         return _failure('backup_storage_unavailable');
     }
