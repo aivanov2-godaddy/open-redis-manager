@@ -2625,7 +2625,7 @@ sub with_fleet_backup_admission {
     return _failure('backup_storage_unavailable') if !$handle || !defined(fileno($handle));
     my $token = bless {}, 'Orm::Broker::InstanceManager::FleetAdmission';
     my $address = refaddr($token);
-    $self->{fleet_backup_admissions}->{$address} = $token;
+    $self->{fleet_backup_admissions}->{$address} = { token => $token, pid => $$ };
     my $response = eval { $callback->($token) };
     my $raised = $@;
     delete $self->{fleet_backup_admissions}->{$address};
@@ -2639,8 +2639,9 @@ sub _fleet_admission_held {
     my ($self, $token) = @_;
     return 0 if ref($token) ne 'Orm::Broker::InstanceManager::FleetAdmission';
     my $address = refaddr($token);
-    return exists($self->{fleet_backup_admissions}->{$address})
-        && refaddr($self->{fleet_backup_admissions}->{$address}) == $address ? 1 : 0;
+    my $issued = $self->{fleet_backup_admissions}->{$address};
+    return ref($issued) eq 'HASH' && $issued->{pid} == $$
+        && refaddr($issued->{token}) == $address ? 1 : 0;
 }
 
 sub reserve_fleet_backup_target {
