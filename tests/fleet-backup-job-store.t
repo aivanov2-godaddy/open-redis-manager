@@ -32,6 +32,10 @@ ok($valid_inventory->([$eligible, $skipped], \@names), 'bounded typed inventory 
 ok(!$valid_inventory->([$skipped, $eligible], \@names), 'inventory name order must match seal');
 ok(!$valid_inventory->([{ %$eligible, uid => '1001x' }, $skipped], \@names), 'malformed identity rejected');
 ok(!$valid_inventory->([{ %$eligible, uid => 0 }, $skipped], \@names), 'root identity rejected');
+ok(!$valid_inventory->([{ %$eligible, dev => '18446744073709551616' }, $skipped], \@names), 'device above unsigned 64-bit bound rejected');
+ok(!$valid_inventory->([{ %$eligible, ino => '18446744073709551616' }, $skipped], \@names), 'inode above unsigned 64-bit bound rejected');
+ok($valid_inventory->([{ %$eligible, ino => '18446744073709551615' }, $skipped], \@names), 'maximum unsigned 64-bit inode accepted');
+ok(!$valid_inventory->([{ %$eligible, retention => 1 }, $skipped], \@names), 'package retention below supported bound rejected');
 ok(!$valid_inventory->([{ %$eligible, backend => 'podman' }, $skipped], \@names), 'Podman excluded');
 ok(!$valid_inventory->([{ %$eligible, password => 'secret' }, $skipped], \@names), 'unknown metadata rejected');
 ok(!$valid_inventory->([$eligible, { %$skipped, uid => 1002 }], \@names), 'skipped row cannot carry identity');
