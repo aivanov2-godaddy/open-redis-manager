@@ -9,7 +9,7 @@ Usage:
   sudo bash packaging/recover-release.sh --list [TEST_TARGET_ROOT]
   sudo bash packaging/recover-release.sh --preview TRANSACTION_ID [TEST_TARGET_ROOT]
   sudo bash packaging/recover-release.sh --confirm TRANSACTION_ID [TEST_TARGET_ROOT]
-  sudo bash packaging/recover-release.sh --confirm-maintenance TRANSACTION_ID JOB_ID
+  sudo bash packaging/recover-release.sh --confirm-maintenance TRANSACTION_ID JOB_ID [PRIVATE_TEST_ROOT]
 
 Preview inspects one retained transaction without changing files. Confirm
 restores the exact previous allowlisted ORM file set. TEST_TARGET_ROOT is only
@@ -32,10 +32,10 @@ if [[ "$operation" == --list ]]; then
     test_target_root="${2:-}"
     transaction_id=''
 elif [[ "$operation" == --confirm-maintenance ]]; then
-    [[ $# -eq 3 && "${3:-}" =~ ^[a-f0-9]{32}$ ]] \
+    [[ ( $# -eq 3 || $# -eq 4 ) && "${3:-}" =~ ^[a-f0-9]{32}$ ]] \
         || orm_die 'maintenance rollback requires an exact transaction and update job ID.'
     maintenance_job_id="$3"
-    test_target_root=''
+    test_target_root="${4:-}"
     [[ "$transaction_id" =~ ^transaction\.[A-Za-z0-9]+$ ]] \
         || orm_die 'transaction ID must be an exact transaction.<suffix> directory name.'
 elif [[ "$operation" == --preview || "$operation" == --confirm ]]; then
@@ -45,10 +45,25 @@ else
     orm_die 'operation must be --list, --preview, or --confirm.'
 fi
 if [[ -n "$test_target_root" ]]; then
+    if [[ "$operation" == --confirm-maintenance ]]; then
+        [[ "$test_target_root" =~ ^/run/orm-retained-fixture\.[A-Za-z0-9]{8}$ ]] \
+            || orm_die 'maintenance fixture root must be a private /run test directory.'
+    fi
     [[ "$test_target_root" == /* && -d "$test_target_root" && ! -L "$test_target_root" \
         && "$(stat -c '%u:%a' -- "$test_target_root")" == 0:700 ]] \
         || orm_die 'test target root must be an existing root-owned directory with mode 0700.'
     export ORM_TEST_TARGET_ROOT="$test_target_root"
+    if [[ "$operation" == --confirm-maintenance ]]; then
+        ORM_LIFECYCLE_LOCK="$test_target_root/run/lock/orm-lifecycle.lock"
+        ORM_UPDATE_STATE_ROOT="$test_target_root/var/cpanel/orm/updates"
+        ORM_MAINTENANCE_TESTING=1
+        ORM_MAINTENANCE_STATE_ROOT="$ORM_UPDATE_STATE_ROOT"
+        ORM_SYSTEMCTL="$test_target_root/.orm-test/systemctl"
+        [[ -f "$ORM_SYSTEMCTL" && ! -L "$ORM_SYSTEMCTL" \
+            && "$(stat -c '%u:%a' -- "$ORM_SYSTEMCTL")" == 0:700 ]] \
+            || orm_die 'maintenance fixture systemctl is missing or unsafe.'
+        export ORM_LIFECYCLE_LOCK ORM_UPDATE_STATE_ROOT ORM_MAINTENANCE_TESTING ORM_MAINTENANCE_STATE_ROOT
+    fi
 fi
 
 orm_acquire_lifecycle_lock "$0" "$@"
@@ -377,14 +392,20 @@ if [[ "$operation" == --confirm-maintenance ]]; then
     orm_acquire_retained_recovery_admission "$state_root" \
         || orm_die 'maintenance recovery could not hold its protected admission lock.'
     retained_recovery_ready() {
-        local digest journal_tool="$ORM_3RDPARTY/bin/orm-maintenance-journal.pl"
+        local digest journal_tool="${test_target_root:+$test_target_root}$ORM_3RDPARTY/bin/orm-maintenance-journal.pl" store_root
+        store_root="${test_target_root:+$test_target_root}/var/cpanel/orm/fleet-backup-jobs"
         digest="$(orm_fleet_timer_enablement_digest)" || return 1
         "$ORM_PERL" "$journal_tool" validate-retained-recovery \
             "$maintenance_job_id" "$installed_version" "$candidate_version" "$artifact_digest" \
             "$plan_digest" "$digest" "$$" "$ORM_LIFECYCLE_LOCK_FD" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" \
             || return 1
         [[ "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == inactive ]] || return 1
-        _orm_fleet_backup_package_mutation_ready_at /var/cpanel/orm/fleet-backup-jobs 1 || return 1
+        (
+            ORM_3RDPARTY="${test_target_root:+$test_target_root}$ORM_3RDPARTY"
+            ORM_FLEET_BACKUP_STEP_TIMER="${test_target_root:+$test_target_root}$ORM_FLEET_BACKUP_STEP_TIMER"
+            ORM_FLEET_BACKUP_STEP_SERVICE="${test_target_root:+$test_target_root}$ORM_FLEET_BACKUP_STEP_SERVICE"
+            _orm_fleet_backup_package_mutation_ready_at "$store_root" 1
+        ) || return 1
         digest="$(orm_fleet_timer_enablement_digest)" || return 1
         "$ORM_PERL" "$journal_tool" validate-retained-recovery \
             "$maintenance_job_id" "$installed_version" "$candidate_version" "$artifact_digest" \
