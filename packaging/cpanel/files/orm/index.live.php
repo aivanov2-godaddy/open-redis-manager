@@ -393,6 +393,7 @@ $errorMessages = [
     'storage_unavailable' => 'The cache could not be initialized because its private storage is unavailable.',
     'backup_failed' => 'The snapshot transfer did not complete. No new backup was kept.',
     'backup_invalid' => 'The generated snapshot did not pass validation and was discarded.',
+    'backup_validation_unavailable' => 'The installed Redis-compatible RDB checker is unavailable. No new snapshot was kept; contact your hosting provider.',
     'backup_in_progress' => 'A backup is already running for this cache. Wait before starting another.',
     'backup_retention_failed' => 'The new snapshot was saved, but ORM could not remove older backups. Contact your hosting provider.',
     'backup_storage_unavailable' => 'Backup storage is unavailable or failed security checks. Contact your hosting provider.',

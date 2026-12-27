@@ -442,6 +442,12 @@ $backupFailure = new BrokerClient(static fn (string $request): string =>
 );
 $assert($backupFailure->request('backup.create') === ['success' => false, 'error' => 'backup_failed', 'version' => 1],
     'Parse a generic failed snapshot transfer without exposing command output.');
+$checkerUnavailable = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"backup_validation_unavailable\",\"success\":false,\"version\":1}\n"
+);
+$assert($checkerUnavailable->request('backup.create') === [
+    'success' => false, 'error' => 'backup_validation_unavailable', 'version' => 1,
+], 'Preserve the fixed missing-checker error for backup creation.');
 $before = count($requests);
 $assert($client->request('instance.delete') === null, 'Reject unrecognized operations.');
 $assert(count($requests) === $before, 'Do not send an unrecognized operation to the broker.');

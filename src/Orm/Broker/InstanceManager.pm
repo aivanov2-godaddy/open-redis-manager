@@ -2635,9 +2635,10 @@ sub _create_backup_locked {
         unlink($temporary) if -e $temporary || -l $temporary;
         return _failure('backup_storage_unavailable');
     }
-    if (!$self->_run_rdb_check($manifest->{backend}, $temporary, $account)) {
+    my $rdb_valid = $self->_run_rdb_check($manifest->{backend}, $temporary, $account);
+    if (!$rdb_valid) {
         unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure('backup_invalid');
+        return _failure(defined($rdb_valid) ? 'backup_invalid' : 'backup_validation_unavailable');
     }
     if (!rename($temporary, $destination)) {
         unlink($temporary) if -e $temporary || -l $temporary;

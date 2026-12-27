@@ -1811,6 +1811,12 @@ is($manager->dispatch('backup.create', $account)->{error}, 'backup_invalid',
 $fail_rdb_check = 0;
 ok(@rdb_check_calls == $rdb_checks_before_invalid_backup + 1,
     'run the backend checker against the new staged backup');
+{
+    local $manager->{rdb_check} = undef;
+    local $manager->{rdb_check_paths} = { redis => [], valkey => [] };
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_validation_unavailable',
+        'distinguish an unavailable trusted RDB checker from an invalid transfer');
+}
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'invalid new RDB does not prune previously retained snapshots');
