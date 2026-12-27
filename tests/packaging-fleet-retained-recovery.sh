@@ -37,7 +37,7 @@ chmod 0644 "$root$ORM_FLEET_BACKUP_STEP_TIMER" "$root$ORM_FLEET_BACKUP_STEP_SERV
 cat >"$mock" <<'SH'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-root="${ORM_TEST_TARGET_ROOT:?}"
+root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
 case "$1:${2:-}" in
     list-unit-files:*) printf 'orm-fleet-backup-step.timer %s\n' "$(cat "$root/.orm-test/timer-enabled")" ;;
     is-enabled:orm-fleet-backup-step.timer) cat "$root/.orm-test/timer-enabled" ;;
