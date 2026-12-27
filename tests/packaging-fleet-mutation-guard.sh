@@ -20,7 +20,14 @@ case "$1:$2" in
             if (( count > 1 )); then printf 'active\n'; exit 0; fi
         fi
         cat "$fixture/timer-active" ;;
-    is-enabled:orm-fleet-backup-step.service) cat "$fixture/service-enabled" ;;
+    is-enabled:orm-fleet-backup-step.service)
+        if [[ -e "$fixture/flip-service" ]]; then
+            count="$(cat "$fixture/service-reads")"
+            count=$((count + 1))
+            printf '%s\n' "$count" >"$fixture/service-reads"
+            if (( count > 1 )); then printf 'enabled\n'; exit 0; fi
+        fi
+        cat "$fixture/service-enabled" ;;
     is-active:orm-fleet-backup-step.service) cat "$fixture/service-active" ;;
     list-jobs:*) [[ ! -e "$fixture/list-failure" ]] ;;
     list-units:*) [[ ! -e "$fixture/list-failure" ]] ;;
@@ -78,6 +85,8 @@ touch "$fixture/store-unresolved"; expect_rejected 'unresolved Store'; rm "$fixt
 touch "$fixture/list-failure"; expect_rejected 'unavailable systemd inventory'; rm "$fixture/list-failure"
 printf '0\n' >"$fixture/timer-reads"
 touch "$fixture/flip-timer"; expect_rejected 'timer changed after Store audit'; rm "$fixture/flip-timer"
+printf '0\n' >"$fixture/service-reads"
+touch "$fixture/flip-service"; expect_rejected 'step enablement changed after Store audit'; rm "$fixture/flip-service"
 rm "$ORM_FLEET_BACKUP_STEP_SERVICE"; expect_rejected 'incomplete installed pair'
 printf 'fixture\n' >"$ORM_FLEET_BACKUP_STEP_SERVICE"; chmod 0644 "$ORM_FLEET_BACKUP_STEP_SERVICE"
 rm "$ORM_FLEET_BACKUP_STEP_TIMER"
@@ -91,4 +100,6 @@ done
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/apply-release.sh"
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/recover-release.sh"
 grep -q 'orm_fleet_backup_package_mutation_ready' "$repo_root/packaging/upgrade.sh"
+grep -q 'orm_acquire_direct_maintenance_admission' "$repo_root/packaging/apply-release.sh"
+grep -q 'orm_acquire_direct_maintenance_admission' "$repo_root/packaging/recover-release.sh"
 printf 'Fleet package mutation guard fixtures passed.\n'

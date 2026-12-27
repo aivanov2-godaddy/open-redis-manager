@@ -90,8 +90,8 @@ if [[ -n "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
         "$expected_artifact_sha256" "$expected_preview_plan_sha256" \
         || orm_die 'the signed apply is not inside its owned, locked maintenance window.'
 else
-    orm_prepare_maintenance_admission "$state_root" \
-        || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
+    orm_acquire_direct_maintenance_admission "$state_root" \
+        || orm_die 'the direct signed apply could not hold exclusive broker-maintenance admission.'
 fi
 audit_file="$state_root/update-audit.jsonl"
 [[ ! -L "$audit_file" && ( ! -e "$audit_file" || -f "$audit_file" ) ]] \

@@ -320,6 +320,8 @@ if [[ "$operation" == --preview ]]; then
 fi
 [[ "$operation" == --confirm ]] || orm_die 'expected --preview or --confirm.'
 if [[ -z "$test_target_root" ]]; then
+    orm_acquire_direct_maintenance_admission "$state_root" \
+        || orm_die 'signed recovery could not hold exclusive broker-maintenance admission.'
     orm_fleet_backup_package_mutation_ready \
         || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; recovery did not change package files.'
 fi
