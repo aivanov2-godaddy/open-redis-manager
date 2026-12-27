@@ -117,6 +117,7 @@ chmod 0600 "$state/maintenance.lock"
 chmod 0600 "$root/run/lock/orm-lifecycle.lock"
 printf 'active\n' >"$root/timer-state"
 printf 'active\n' >"$root/fleet-timer-state"
+printf 'enabled\n' >"$root/fleet-enable-state"
 printf 'inactive\n' >"$root/broker-state"
 
 cat >"$root/check-start-fence.pl" <<'PL'
@@ -230,7 +231,7 @@ case "$1" in
         ;;
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
-        printf 'orm-fleet-backup-step.timer enabled\n'
+        printf 'orm-fleet-backup-step.timer %s\n' "$(cat -- "$root/fleet-enable-state")"
         printf 'orm-metrics-collect@.timer static -\n'
         printf 'orm-metrics-collect@fixture.timer disabled\n'
         ;;
@@ -649,9 +650,11 @@ run_recovery "$job_crash"
 flock -u "$lifecycle_fd"
 [[ "$(run_verify "$job_crash")" == rolled_back ]]
 
-# A display-only release may skip the maintenance journal, but its apply child
-# still runs under the coordinator's lifecycle lock. Preserve only that
-# validated lock handoff across the sanitized subprocess boundary.
+# An enabled fleet timer sends even a display-only release through the
+# journaled maintenance path so the timer is stopped and drained.
+rm -f -- "$root/apply.fail"
+job_ui_enabled="77777777777777777777777777777777"
+job_ui_masked="88888888888888888888888888888888"
 job_nonmaintenance="44444444444444444444444444444444"
 preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
     my $plan = {
@@ -676,8 +679,32 @@ preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MD
     print sha256_hex($json->encode($plan));
 ' "$artifact_digest")"
 chmod 0600 "$root/preview.json"
-write_job "$job_nonmaintenance"
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+printf 'masked\n' >"$root/fleet-enable-state"
+write_job "$job_ui_masked"
 flock -x "$lifecycle_fd"
+rm -f -- "$root/apply-called" "$root/nonmaintenance-lock-handoff"
+if run_coordinator "$job_ui_masked"; then
+    printf 'An unverifiable fleet timer enablement must block release routing.\n' >&2
+    exit 1
+fi
+[[ ! -e "$state/maintenance.json" && ! -e "$root/apply-called" ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
+printf 'enabled\n' >"$root/fleet-enable-state"
+write_job "$job_ui_enabled"
+run_coordinator "$job_ui_enabled"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" && ! -e "$root/nonmaintenance-lock-handoff" ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
+
+# With the fleet timer disabled and inactive, the display-only release can
+# still use the validated direct lifecycle-lock handoff.
+printf 'disabled\n' >"$root/fleet-enable-state"
+printf 'inactive\n' >"$root/fleet-timer-state"
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+write_job "$job_nonmaintenance"
 run_coordinator "$job_nonmaintenance"
 [[ -f "$root/nonmaintenance-lock-handoff" ]]
 [[ "$(cat -- "$root/nonmaintenance-lock-handoff")" == "1|$lifecycle_fd|$ORM_LIFECYCLE_LOCK" ]]
