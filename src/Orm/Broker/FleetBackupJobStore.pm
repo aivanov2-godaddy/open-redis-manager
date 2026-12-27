@@ -21,7 +21,8 @@ my $MAX_RECORD = 4096;
 my $MAX_INDEX = 2048;
 my $MAX_HISTORY = 16;
 my @COUNT_KEYS = qw(discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded);
-my %REASON = map { $_ => 1 } qw(none unmanaged podman missing stopped identity_changed invalid_manifest policy_unavailable metadata_unsafe probe_unavailable inventory_unavailable);
+my %SKIPPED_REASON = map { $_ => 1 } qw(unmanaged podman missing stopped);
+my %UNKNOWN_REASON = map { $_ => 1 } qw(identity_changed invalid_manifest policy_unavailable metadata_unsafe probe_unavailable inventory_unavailable);
 
 sub new {
     my ($class, %args) = @_;
@@ -102,16 +103,18 @@ sub _valid_inventory {
         return 0 if !_exact_keys($row, qw(name classification reason uid gid dev ino backend manifest_sha256 retention))
             || ($row->{name} // '') ne $names->[$i]
             || ($row->{classification} // '') !~ /\A(?:eligible|skipped|unknown)\z/
-            || !defined($row->{reason}) || ref($row->{reason}) || !$REASON{$row->{reason}};
+            || !defined($row->{reason}) || ref($row->{reason});
         if ($row->{classification} eq 'eligible') {
             return 0 if $row->{reason} ne 'none' || !_uint($row->{uid}, 4_294_967_295)
-                || !_uint($row->{gid}, 4_294_967_295) || !_uint($row->{dev}, 18_446_744_073_709_551_615)
-                || !_uint($row->{ino}, 18_446_744_073_709_551_615)
+                || $row->{uid} < 1 || !_uint($row->{gid}, 4_294_967_295) || $row->{gid} < 1
+                || !_uint($row->{dev}, 18_446_744_073_709_551_615) || $row->{dev} < 1
+                || !_uint($row->{ino}, 18_446_744_073_709_551_615) || $row->{ino} < 1
                 || ($row->{backend} // '') !~ /\A(?:redis|valkey)\z/
                 || ($row->{manifest_sha256} // '') !~ /\A$DIGEST\z/
                 || !_uint($row->{retention}, 3) || $row->{retention} < 1;
         } else {
-            return 0 if $row->{reason} eq 'none';
+            return 0 if $row->{classification} eq 'skipped' && !$SKIPPED_REASON{$row->{reason}};
+            return 0 if $row->{classification} eq 'unknown' && !$UNKNOWN_REASON{$row->{reason}};
             for my $key (qw(uid gid dev ino backend manifest_sha256 retention)) {
                 return 0 if defined($row->{$key});
             }
@@ -128,6 +131,8 @@ sub _validated_path {
     return 0 if $> != 0 || !defined($path) || $path !~ m{\A/[A-Za-z0-9/_-]+\z}
         || $path =~ m{//|/\z} || $path =~ m{(?:\A|/)(?:[.]|[.][.])(?:/|\z)};
     my @parts = grep { length($_) } split m{/}, $path;
+    my @root = lstat('/');
+    return 0 if !@root || !S_ISDIR($root[2]) || $root[4] != 0 || ($root[2] & 0022);
     my $current = '';
     for my $i (0 .. $#parts) {
         my $parent = $current || '/';
@@ -229,6 +234,7 @@ sub _lock {
     return (undef, 'unsafe') if !$self->_validated_path($create_final);
     my $path = $self->_path('queue.lock');
     my $flags = O_RDWR | O_NOFOLLOW | ($create_final ? O_CREAT : 0);
+    my $was_absent = !-e $path && !-l $path;
     sysopen(my $lock, $path, $flags, 0600) or return (undef, 'unsafe');
     my @st = stat($lock);
     my @named = lstat($path);
@@ -238,6 +244,9 @@ sub _lock {
         close($lock); return (undef, 'unsafe');
     }
     if (!flock($lock, LOCK_EX | LOCK_NB)) { close($lock); return (undef, 'busy') }
+    if ($was_absent && !_sync_named_dir($self->{directory})) {
+        close($lock); return (undef, 'unsafe');
+    }
     return ($lock, 'valid');
 }
 

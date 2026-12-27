@@ -31,9 +31,11 @@ ok(!$valid_names->([('x') x 10_001]), 'name count cap enforced');
 ok($valid_inventory->([$eligible, $skipped], \@names), 'bounded typed inventory accepted');
 ok(!$valid_inventory->([$skipped, $eligible], \@names), 'inventory name order must match seal');
 ok(!$valid_inventory->([{ %$eligible, uid => '1001x' }, $skipped], \@names), 'malformed identity rejected');
+ok(!$valid_inventory->([{ %$eligible, uid => 0 }, $skipped], \@names), 'root identity rejected');
 ok(!$valid_inventory->([{ %$eligible, backend => 'podman' }, $skipped], \@names), 'Podman excluded');
 ok(!$valid_inventory->([{ %$eligible, password => 'secret' }, $skipped], \@names), 'unknown metadata rejected');
 ok(!$valid_inventory->([$eligible, { %$skipped, uid => 1002 }], \@names), 'skipped row cannot carry identity');
+ok(!$valid_inventory->([$eligible, { %$skipped, reason => 'metadata_unsafe' }], \@names), 'unsafe metadata cannot be called skipped');
 
 my $counts = { map { $_ => 0 } qw(discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded) };
 my $queued = { schema => 'orm-fleet-backup-job-v1', id => $id, state => 'queued',
