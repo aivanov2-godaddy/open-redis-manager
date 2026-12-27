@@ -66,6 +66,95 @@ $fleetPageUrl = static function (int $offset) use ($fleetSearchMode, $fleetQuery
     }
     return '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 };
+$fleetJobCapabilities = null;
+$fleetJobHistory = null;
+$fleetJobStatus = null;
+$fleetJobSubmit = null;
+$fleetJobMessage = null;
+$fleetJobRequestId = null;
+$fleetJobIssuedAt = null;
+$fleetJobAction = $_POST['orm_action'] ?? null;
+$fleetJobPost = $rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && is_string($fleetJobAction)
+    && in_array($fleetJobAction, ['fleet.backup.jobs.history', 'fleet.backup.jobs.status',
+        'fleet.backup.jobs.submit'], true);
+if ($fleetJobPost) {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('Referrer-Policy: no-referrer');
+    header('X-Content-Type-Options: nosniff');
+    $hasFields = static function (array $expected): bool {
+        $actual = array_keys($_POST);
+        sort($actual);
+        sort($expected);
+        return $actual === $expected;
+    };
+    if ($fleetJobAction === 'fleet.backup.jobs.history') {
+        if (!$hasFields(['orm_action'])) {
+            $fleetJobMessage = ['type' => 'error', 'text' => 'The backup job request was not valid.'];
+        } else {
+            $fleetJobCapabilities = $fleetClient->fleetBackupJobCapabilities();
+            $fleetJobHistory = $fleetClient->fleetBackupJobHistory();
+            if (($fleetJobCapabilities['success'] ?? false) !== true) {
+                $fleetJobMessage = ['type' => 'error', 'text' => 'The backup worker readiness could not be verified. Submitting a job is unavailable.'];
+            } elseif (($fleetJobHistory['success'] ?? false) !== true) {
+                $fleetJobMessage = ['type' => 'error', 'text' => 'Job history could not be verified. A new queue may not have a history yet; this is not proof that no job exists.'];
+            }
+        }
+    } elseif ($fleetJobAction === 'fleet.backup.jobs.status') {
+        $jobId = $_POST['job_id'] ?? null;
+        $offsetRaw = $_POST['job_offset'] ?? null;
+        if (!$hasFields(['orm_action', 'job_id', 'job_offset']) || !is_string($jobId)
+            || preg_match('/\A[a-f0-9]{32}\z/', $jobId) !== 1
+            || !is_string($offsetRaw) || preg_match('/\A(?:0|[1-9][0-9]{0,4})\z/', $offsetRaw) !== 1
+            || (int) $offsetRaw > 10000) {
+            $fleetJobMessage = ['type' => 'error', 'text' => 'Choose a valid job and page before checking status.'];
+        } else {
+            $fleetJobStatus = $fleetClient->fleetBackupJobStatus($jobId, (int) $offsetRaw);
+            if (($fleetJobStatus['success'] ?? false) !== true) {
+                $fleetJobMessage = ['type' => 'error', 'text' => 'The job status could not be verified. Check recent jobs before retrying an operation.'];
+            }
+        }
+    } else {
+        $requestId = $_POST['request_id'] ?? null;
+        $issuedRaw = $_POST['issued_at'] ?? null;
+        $confirmed = $_POST['partial_results_possible'] ?? null;
+        if (!$hasFields(['orm_action', 'request_id', 'issued_at', 'partial_results_possible'])
+            || !is_string($requestId) || preg_match('/\A[a-f0-9]{32}\z/', $requestId) !== 1
+            || !is_string($issuedRaw) || preg_match('/\A[1-9][0-9]{9}\z/', $issuedRaw) !== 1
+            || $confirmed !== '1') {
+            $fleetJobMessage = ['type' => 'error', 'text' => 'Confirm the partial-results warning on a fresh backup form. No job was submitted.'];
+        } else {
+            $fleetJobRequestId = $requestId;
+            $fleetJobIssuedAt = (int) $issuedRaw;
+            $fleetJobCapabilities = $fleetClient->fleetBackupJobCapabilities();
+            if (($fleetJobCapabilities['success'] ?? false) !== true
+                || ($fleetJobCapabilities['submit_ready'] ?? false) !== true) {
+                $fleetJobMessage = ['type' => 'error', 'text' => 'The scheduled backup worker is not verified. No job was submitted.'];
+            } else {
+                $fleetJobSubmit = $fleetClient->submitFleetBackupJob($requestId, $fleetJobIssuedAt);
+                if (($fleetJobSubmit['success'] ?? false) === true) {
+                    $fleetJobMessage = ['type' => 'success', 'text' => 'The job was accepted. This receipt does not mean every account was backed up. Check status and coverage.'];
+                } elseif (($fleetJobSubmit['error'] ?? null) === 'job_active') {
+                    $fleetJobMessage = ['type' => 'error', 'text' => 'A fleet backup job is already active. Check recent jobs before another submission.'];
+                } elseif (($fleetJobSubmit['error'] ?? null) === 'rate_limited') {
+                    $fleetJobMessage = ['type' => 'error', 'text' => 'Wait before retrying the same request ID; the rate limit does not prove a job was queued.'];
+                } else {
+                    $fleetJobMessage = ['type' => 'error', 'text' => 'The submission outcome could not be verified. Check recent jobs before retrying the same request ID.'];
+                }
+            }
+        }
+    }
+}
+if (($fleetJobCapabilities['success'] ?? false) === true
+    && ($fleetJobCapabilities['submit_ready'] ?? false) === true
+    && $fleetJobSubmit === null && $fleetJobRequestId === null) {
+    try {
+        $fleetJobRequestId = bin2hex(random_bytes(16));
+        $fleetJobIssuedAt = time();
+    } catch (\Throwable) {
+        $fleetJobMessage = ['type' => 'error', 'text' => 'A new request ID could not be created. Submitting a job is unavailable.'];
+    }
+}
 $providerEventStatus = $rootAuthorized ? $fleetClient->providerEventStatus() : null;
 $providerEventQueue = $rootAuthorized ? $fleetClient->providerEventQueueStatus() : null;
 $providerEventMessage = null;
@@ -1044,6 +1133,34 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-entry h1{display:flex;align-items:center;gap:10px}
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-backup-jobs{max-width:1200px;margin:24px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-backup-jobs *{box-sizing:border-box}
+.orm-fleet-backup-jobs .orm-job-logo{display:block;width:40px;height:40px;object-fit:contain;flex:none}
+.orm-fleet-backup-jobs h3{margin:0;color:#182230;font-size:21px}
+.orm-fleet-backup-jobs p{max-width:100ch;color:#526071}
+.orm-job-head{display:flex;align-items:center;gap:13px}
+.orm-job-head svg{flex:none;color:#b42318}
+.orm-job-kicker{margin:0;color:#a62620;font-size:11px;font-weight:750;letter-spacing:.07em;text-transform:uppercase}
+.orm-job-state{display:inline-block;padding:3px 9px;border-radius:999px;background:#fff4e5;color:#8a4b08;font-size:11px;font-weight:700;text-transform:uppercase}
+.orm-job-state.is-complete{background:#eaf8f1;color:#176b43}
+.orm-job-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
+.orm-job-actions button{min-height:40px;padding:8px 14px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:650 14px system-ui;cursor:pointer}
+.orm-job-actions button:disabled{border-color:#cbd5e1;background:#e2e8f0;color:#475467;cursor:not-allowed}
+.orm-job-actions :focus-visible,.orm-fleet-backup-jobs summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-job-warning{padding:10px 12px;border-left:4px solid #c48112;background:#fff8eb;color:#71420d}
+.orm-job-message{padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc}
+.orm-job-message.is-error{border-color:#f0cbc6;background:#fff8f7}
+.orm-job-confirm{display:block;margin:10px 0;font-weight:650}
+.orm-job-confirm input{margin-right:7px}
+.orm-job-counts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:14px 0}
+.orm-job-counts div{padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
+.orm-job-counts dt{color:#526071;font-size:12px}
+.orm-job-counts dd{margin:3px 0 0;color:#182230;font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+.orm-job-table-wrap{overflow:auto;max-height:420px;margin-top:12px}
+.orm-fleet-backup-jobs table{width:100%;border-collapse:collapse}
+.orm-fleet-backup-jobs th,.orm-fleet-backup-jobs td{text-align:left;padding:9px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+.orm-fleet-backup-jobs code{overflow-wrap:anywhere}
+@media(max-width:760px){.orm-fleet-backup-jobs{padding:16px}.orm-job-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .orm-fleet-health{margin:12px 0;padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f8fafc}
 .orm-fleet-health p{margin:4px 0}
 .orm-fleet-health summary{cursor:pointer;font-weight:650}
@@ -1461,6 +1578,81 @@ WHM::header('Open Redis Manager', 0, 0);
             <details><summary>Signals not evaluated</summary><ul><?php foreach ($securityReport['unmeasured'] as $signal => $reason): ?><li><?= htmlspecialchars(ucwords(str_replace('_', ' ', $signal)), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>: <?= htmlspecialchars($reason, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li><?php endforeach; ?></ul></details>
           <?php endif; ?>
         </section>
+      <?php if ($rootAuthorized): ?>
+      <section class="orm-fleet-backup-jobs" aria-labelledby="orm-fleet-backup-jobs-title">
+        <div class="orm-job-head">
+          <img class="orm-job-logo" src="/addon_plugins/orm-whm.png" alt="">
+          <div><p class="orm-job-kicker">Root-only · ORM-managed direct instances</p><h3 id="orm-fleet-backup-jobs-title">Whole-fleet backup jobs</h3></div>
+        </div>
+        <p>A queued job checks a sealed account inventory and processes eligible Redis and Valkey instances one at a time. It does not back up cPanel EA Podman containers and does not restore accounts. Discovery, validation, stopped services, account changes, or interrupted work can make coverage partial or unknown. An accepted request is not a completed backup.</p>
+        <p class="orm-job-warning" role="note">A job runs only when the root worker schedule is installed and verified. This control stays unavailable until the broker confirms that readiness. Do not retry an uncertain submission with a new request ID.</p>
+        <?php if ($fleetJobMessage !== null): ?><p class="orm-job-message<?= $fleetJobMessage['type'] === 'error' ? ' is-error' : '' ?>" role="<?= $fleetJobMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetJobMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
+        <div class="orm-job-actions">
+          <form method="post">
+            <input type="hidden" name="orm_action" value="fleet.backup.jobs.history">
+            <button type="submit">Check readiness and recent jobs</button>
+          </form>
+          <?php if (($fleetJobCapabilities['success'] ?? false) === true): ?>
+            <span class="orm-job-state<?= $fleetJobCapabilities['submit_ready'] ? ' is-complete' : '' ?>"><?= $fleetJobCapabilities['submit_ready'] ? 'Worker ready' : 'Worker unavailable' ?></span>
+          <?php else: ?><span class="orm-job-state">Readiness unverified</span><?php endif; ?>
+        </div>
+        <?php if (($fleetJobHistory['success'] ?? false) === true): ?>
+          <h4>Recent job receipts</h4>
+          <?php if ($fleetJobHistory['jobs'] === []): ?><p>No retained jobs were found in this initialized queue. This does not cover earlier releases or another host.</p><?php else: ?>
+            <div class="orm-job-table-wrap"><table><thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Coverage</th><th scope="col">Updated (UTC)</th><th scope="col">Details</th></tr></thead><tbody>
+              <?php foreach ($fleetJobHistory['jobs'] as $job): ?>
+              <tr><th scope="row"><code><?= htmlspecialchars(substr($job['job_id'], 0, 12), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>…</code></th>
+                <td><span class="orm-job-state<?= $job['state'] === 'complete' ? ' is-complete' : '' ?>"><?= htmlspecialchars(ucfirst($job['state']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></span></td>
+                <td><?= (int) $job['counts']['completed'] ?> completed, <?= (int) $job['counts']['skipped'] ?> skipped, <?= (int) $job['counts']['failed'] ?> failed, <?= (int) $job['counts']['unknown'] ?> unknown</td>
+                <td><time datetime="<?= gmdate('c', $job['updated']) ?>"><?= gmdate('Y-m-d H:i:s', $job['updated']) ?></time></td>
+                <td><form method="post"><input type="hidden" name="orm_action" value="fleet.backup.jobs.status"><input type="hidden" name="job_id" value="<?= htmlspecialchars($job['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"><input type="hidden" name="job_offset" value="0"><button type="submit">View status</button></form></td></tr>
+              <?php endforeach; ?>
+            </tbody></table></div>
+          <?php endif; ?>
+          <?php if ($fleetJobHistory['truncated']): ?><p role="note">Only the newest 16 retained job summaries are shown. Older coverage is not established by this view.</p><?php endif; ?>
+        <?php endif; ?>
+        <?php if (($fleetJobCapabilities['submit_ready'] ?? false) === true && $fleetJobRequestId !== null
+            && $fleetJobIssuedAt !== null && ($fleetJobSubmit['success'] ?? false) !== true): ?>
+          <form method="post" class="orm-job-submit">
+            <input type="hidden" name="orm_action" value="fleet.backup.jobs.submit">
+            <input type="hidden" name="request_id" value="<?= htmlspecialchars($fleetJobRequestId, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+            <input type="hidden" name="issued_at" value="<?= (int) $fleetJobIssuedAt ?>">
+            <label class="orm-job-confirm"><input type="checkbox" name="partial_results_possible" value="1" required> I understand that this may produce partial or unknown results and that a queued receipt does not prove a backup completed.</label>
+            <div class="orm-job-actions"><button type="submit">Queue whole-fleet backup</button></div>
+          </form>
+        <?php else: ?>
+          <div class="orm-job-actions"><button type="button" disabled>Queue whole-fleet backup</button></div>
+        <?php endif; ?>
+        <?php if (($fleetJobSubmit['success'] ?? false) === true): ?>
+          <p role="status">Job <code><?= htmlspecialchars($fleetJobSubmit['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code> is <?= htmlspecialchars($fleetJobSubmit['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Check its status before treating any account as backed up.</p>
+          <form method="post" class="orm-job-actions"><input type="hidden" name="orm_action" value="fleet.backup.jobs.status"><input type="hidden" name="job_id" value="<?= htmlspecialchars($fleetJobSubmit['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"><input type="hidden" name="job_offset" value="0"><button type="submit">Check this job</button></form>
+        <?php endif; ?>
+        <?php if (($fleetJobStatus['success'] ?? false) === true && isset($fleetJobStatus['job_id'])): ?>
+          <h4>Job <code><?= htmlspecialchars(substr($fleetJobStatus['job_id'], 0, 12), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>…</code> · <?= htmlspecialchars(ucfirst($fleetJobStatus['state']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h4>
+          <?php $jobCounts = $fleetJobStatus['counts']; ?>
+          <dl class="orm-job-counts">
+            <?php foreach (['discovered' => 'Discovered', 'eligible' => 'Eligible', 'completed' => 'Completed', 'skipped' => 'Skipped', 'failed' => 'Failed', 'unknown' => 'Unknown', 'pending' => 'Pending', 'in_progress' => 'In progress', 'malformed' => 'Malformed', 'cap_exceeded' => 'Cap exceeded'] as $countKey => $countLabel): ?>
+              <div><dt><?= $countLabel ?></dt><dd><?= (int) $jobCounts[$countKey] ?></dd></div>
+            <?php endforeach; ?>
+          </dl>
+          <?php if ($fleetJobStatus['state'] !== 'complete' || $jobCounts['skipped'] > 0
+              || $jobCounts['failed'] > 0 || $jobCounts['unknown'] > 0
+              || $jobCounts['pending'] > 0 || $jobCounts['in_progress'] > 0
+              || $jobCounts['malformed'] > 0 || $jobCounts['cap_exceeded'] > 0
+              || $jobCounts['completed'] < $jobCounts['eligible']): ?><p class="orm-job-warning" role="alert">Coverage is not complete. Skipped, failed, unknown, pending, or unscanned accounts must not be counted as backed up. Review each account outcome before relying on this job.</p><?php else: ?><p role="status">Every sealed eligible account has a verified retained snapshot receipt. Accounts added later are outside this job.</p><?php endif; ?>
+          <?php if ($fleetJobStatus['entries'] !== []): ?>
+            <?php $jobReasonLabels = ['none' => 'No issue recorded', 'unmanaged' => 'Not ORM-managed', 'podman' => 'EA Podman instance', 'missing' => 'Account missing', 'stopped' => 'Service stopped', 'identity_changed' => 'Account identity changed', 'invalid_manifest' => 'Manifest invalid', 'policy_unavailable' => 'Policy unavailable', 'metadata_unsafe' => 'Metadata unsafe', 'probe_unavailable' => 'Probe unavailable', 'inventory_unavailable' => 'Inventory unavailable', 'target_changed' => 'Target changed', 'not_running' => 'Service not running', 'policy_changed' => 'Policy changed', 'backup_unavailable' => 'Backup unavailable', 'backup_failed' => 'Backup failed', 'backup_invalid' => 'Snapshot invalid', 'validation_unavailable' => 'Validator unavailable', 'interrupted' => 'Interrupted', 'outcome_unverified' => 'Outcome unverified']; ?>
+            <div class="orm-job-table-wrap"><table><thead><tr><th scope="col">Account</th><th scope="col">Outcome</th><th scope="col">Reason</th></tr></thead><tbody>
+              <?php foreach ($fleetJobStatus['entries'] as $jobEntry): ?><tr><th scope="row"><code><?= htmlspecialchars($jobEntry['name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></th><td><?= htmlspecialchars(ucfirst(str_replace('_', ' ', $jobEntry['state'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= htmlspecialchars($jobReasonLabels[$jobEntry['reason']] ?? 'Reason unavailable', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td></tr><?php endforeach; ?>
+            </tbody></table></div>
+          <?php endif; ?>
+          <?php if ($fleetJobStatus['next_offset'] !== null): ?>
+            <form method="post" class="orm-job-actions"><input type="hidden" name="orm_action" value="fleet.backup.jobs.status"><input type="hidden" name="job_id" value="<?= htmlspecialchars($fleetJobStatus['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"><input type="hidden" name="job_offset" value="<?= (int) $fleetJobStatus['next_offset'] ?>"><button type="submit">Next account outcomes</button></form>
+          <?php endif; ?>
+          <p>Showing <?= count($fleetJobStatus['entries']) ?> of <?= (int) $fleetJobStatus['total_rows'] ?> sealed account outcomes on this page.</p>
+        <?php endif; ?>
+      </section>
+      <?php endif; ?>
       <form method="get" class="orm-fleet-search">
         <label for="orm-fleet-search">Search ORM account directories</label>
         <input id="orm-fleet-search" name="fleet_query" type="search" maxlength="16" pattern="[A-Za-z0-9_-]*" value="<?= htmlspecialchars($fleetQuery, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" autocomplete="off">
