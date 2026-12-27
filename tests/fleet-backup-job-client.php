@@ -52,6 +52,9 @@ $assert($client->submitFleetBackupJob($requestId, $issuedAt) === null,
 $reply = ['error' => 'job_active', 'success' => false, 'version' => 1];
 $assert($client->submitFleetBackupJob($requestId, $issuedAt) === $reply,
     'active-job denial stays explicit');
+$reply = ['error' => 'worker_unavailable', 'success' => false, 'version' => 1];
+$assert($client->submitFleetBackupJob($requestId, $issuedAt) === $reply,
+    'worker admission denial stays explicit');
 $reply = ['error' => 'unrecognized', 'success' => false, 'version' => 1];
 $assert($client->submitFleetBackupJob($requestId, $issuedAt) === null,
     'unknown broker error is not trusted');

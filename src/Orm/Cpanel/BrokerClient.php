@@ -2710,7 +2710,7 @@ final class BrokerClient
             'operation' => 'fleet.backup.job.submit', 'request_id' => $requestId, 'version' => 1,
         ]);
         if (self::fleetJobFailure($reply,
-            ['invalid_request', 'not_authorized', 'operation_failed', 'job_active', 'rate_limited'])) {
+            ['invalid_request', 'not_authorized', 'operation_failed', 'job_active', 'worker_unavailable', 'rate_limited'])) {
             return $reply;
         }
         return is_array($reply) && self::fleetJobKeys($reply, ['job_id', 'state', 'success', 'version'])

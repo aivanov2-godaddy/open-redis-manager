@@ -71,6 +71,11 @@ sub _fleet_job_failure {
     return { error => $error // 'operation_failed', success => JSON::PP::false, version => 1 };
 }
 
+# No packaged, verified root worker schedule exists in this release. Keep the
+# capability probe and the submit admission on this same fail-closed predicate.
+# A future release must verify the installed worker before changing it.
+sub _fleet_job_submit_ready { return 0 }
+
 sub _fleet_job_history {
     my ($store) = @_;
     my ($recent, $state) = eval { $store->list_recent() };
@@ -234,9 +239,11 @@ sub handle_frame {
             } elsif ($request->{operation} eq 'fleet.backup.job.capabilities') {
                 # The installed worker has no scheduled launcher yet. This
                 # read-only response cannot initialize a queue or enable submit.
+                my $ready = _fleet_job_submit_ready();
                 $response = eval { $fleet_backup_job_store->can('supports_idempotent_submit')
                     && $fleet_backup_job_store->supports_idempotent_submit() }
-                    ? { reason => 'worker_unavailable', submit_ready => JSON::PP::false,
+                    ? { reason => $ready ? 'ready' : 'worker_unavailable',
+                        submit_ready => $ready ? JSON::PP::true : JSON::PP::false,
                         success => JSON::PP::true, version => 1 }
                     : _fleet_job_failure();
             } elsif ($request->{operation} eq 'fleet.backup.job.history') {
@@ -245,6 +252,9 @@ sub handle_frame {
                 && !eval { $fleet_backup_job_store->can('supports_idempotent_submit')
                     && $fleet_backup_job_store->supports_idempotent_submit() }) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit'
+                && !_fleet_job_submit_ready()) {
+                $response = _fleet_job_failure('worker_unavailable');
             } elsif ($request->{operation} eq 'fleet.backup.job.submit') {
                 my ($record, $state) = eval { $fleet_backup_job_store->create_job(
                     $request->{request_id}, $request->{issued_at}) };

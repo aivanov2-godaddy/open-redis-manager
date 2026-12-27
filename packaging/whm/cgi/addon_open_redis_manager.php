@@ -136,6 +136,8 @@ if ($fleetJobPost) {
                     $fleetJobMessage = ['type' => 'success', 'text' => 'The job was accepted. This receipt does not mean every account was backed up. Check status and coverage.'];
                 } elseif (($fleetJobSubmit['error'] ?? null) === 'job_active') {
                     $fleetJobMessage = ['type' => 'error', 'text' => 'A fleet backup job is already active. Check recent jobs before another submission.'];
+                } elseif (($fleetJobSubmit['error'] ?? null) === 'worker_unavailable') {
+                    $fleetJobMessage = ['type' => 'error', 'text' => 'The scheduled backup worker is unavailable. No job was queued.'];
                 } elseif (($fleetJobSubmit['error'] ?? null) === 'rate_limited') {
                     $fleetJobMessage = ['type' => 'error', 'text' => 'Wait before retrying the same request ID; the rate limit does not prove a job was queued.'];
                 } else {
