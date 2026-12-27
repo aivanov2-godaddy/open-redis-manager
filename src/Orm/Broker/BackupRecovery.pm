@@ -60,15 +60,16 @@ sub _with_context {
         close($admission);
         return _failure('account_identity_changed');
     }
-    my $manifest = $self->{manager}->_read_manifest($account);
-    if (ref($manifest) ne 'HASH' || ($manifest->{backend} // '') !~ /\A(?:redis|valkey)\z/) {
-        close($admission);
-        return _failure('account_state_unavailable');
-    }
     my $instance_lock = $self->{manager}->_acquire_instance_lock($account, $read_only);
     if (!defined($instance_lock)) {
         close($admission);
         return _failure('operation_in_progress');
+    }
+    my $manifest = $self->{manager}->_read_manifest($account);
+    if (ref($manifest) ne 'HASH' || ($manifest->{backend} // '') !~ /\A(?:redis|valkey)\z/) {
+        close($instance_lock);
+        close($admission);
+        return _failure('account_state_unavailable');
     }
     my ($directory, $state) = $self->{manager}->_backup_directory($account, 0);
     if (!defined($directory) || $state ne 'ready') {
@@ -247,11 +248,59 @@ sub _scan {
             if !S_ISDIR($quarantine_stat[2]) || $quarantine_stat[4] != 0
             || $quarantine_stat[5] != 0 || ($quarantine_stat[2] & 07777) != 0700
             || "$quarantine_stat[0]" ne "$dir[0]";
-        return (undef, 'recovery_quarantine_pending')
-            if -e File::Spec->catdir($quarantine_root, $account->{name} . '.active')
-            || -l File::Spec->catdir($quarantine_root, $account->{name} . '.active')
-            || -e File::Spec->catdir($quarantine_root, $account->{name} . '-' . $digest)
-            || -l File::Spec->catdir($quarantine_root, $account->{name} . '-' . $digest);
+        my $active = File::Spec->catdir($quarantine_root, $account->{name} . '.active');
+        return (undef, 'recovery_quarantine_pending') if -e $active || -l $active;
+        opendir(my $qh, $quarantine_root)
+            or return (undef, 'recovery_quarantine_unavailable');
+        my @archives = sort grep {
+            /\A\Q$account->{name}\E-[a-f0-9]{64}\z/
+        } readdir($qh);
+        closedir($qh) or return (undef, 'recovery_quarantine_unavailable');
+        return (undef, 'recovery_quarantine_unavailable') if @archives > 128;
+        for my $archive (@archives) {
+            my $path = File::Spec->catdir($quarantine_root, $archive);
+            my @archive_stat = lstat($path);
+            return (undef, 'recovery_quarantine_unavailable')
+                if !@archive_stat || !S_ISDIR($archive_stat[2])
+                || $archive_stat[4] != 0 || $archive_stat[5] != 0
+                || ($archive_stat[2] & 07777) != 0700
+                || "$archive_stat[0]" ne "$dir[0]";
+            my $receipt_path = File::Spec->catfile($path, 'receipt.json');
+            my $receipt_evidence = _evidence(
+                $receipt_path, 0, 0, 0600, 8192, 0, $dir[0],
+            );
+            return (undef, 'recovery_quarantine_unavailable')
+                if !defined($receipt_evidence);
+            sysopen(my $receipt_file, $receipt_path, O_RDONLY | O_NOFOLLOW)
+                or return (undef, 'recovery_quarantine_unavailable');
+            my @receipt_stat = stat($receipt_file);
+            if (!@receipt_stat || "$receipt_stat[0]" ne "$receipt_evidence->{dev}"
+                || "$receipt_stat[1]" ne "$receipt_evidence->{ino}") {
+                close($receipt_file);
+                return (undef, 'recovery_quarantine_unavailable');
+            }
+            my $bytes = '';
+            while (length($bytes) <= 8192) {
+                my $n = sysread($receipt_file, my $chunk, 512);
+                if (!defined($n)) {
+                    close($receipt_file);
+                    return (undef, 'recovery_quarantine_unavailable');
+                }
+                last if !$n;
+                $bytes .= $chunk;
+            }
+            close($receipt_file) or return (undef, 'recovery_quarantine_unavailable');
+            return (undef, 'recovery_quarantine_unavailable')
+                if length($bytes) > 8192 || sha256_hex($bytes) ne $receipt_evidence->{sha256};
+            my $receipt = eval { JSON::PP->new->decode($bytes) };
+            return (undef, 'recovery_quarantine_unavailable')
+                if $@ || ref($receipt) ne 'HASH'
+                || ($receipt->{schema} // '') ne 'orm-backup-recovery-receipt-v1'
+                || ($receipt->{account} // '') ne $account->{name}
+                || ($receipt->{preview_digest} // '') ne (substr($archive, -64));
+            return (undef, 'recovery_quarantine_pending')
+                if ($receipt->{planned_id} // '') eq $record->{backup_id};
+        }
     } elsif ($! != ENOENT) {
         return (undef, 'recovery_quarantine_unavailable');
     }
@@ -472,7 +521,7 @@ sub apply {
     return _failure('invalid_request') if !defined($action) || ref($action)
         || $action !~ /\A(?:abort|finalize)\z/
         || !defined($digest) || ref($digest) || $digest !~ /\A[a-f0-9]{64}\z/;
-    return $self->_with_context($username, 0, sub {
+    return $self->_with_context($username, 1, sub {
         my ($account, $manifest, $directory) = @_;
         my ($scan, $error) = $self->_scan($account, $manifest, $directory);
         return _failure($error) if !defined($scan);
