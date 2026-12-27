@@ -46,7 +46,7 @@ else
 fi
 if [[ -n "$test_target_root" ]]; then
     if [[ "$operation" == --confirm-maintenance ]]; then
-        [[ "$test_target_root" =~ ^/run/orm-retained-fixture\.[A-Za-z0-9]{8}$ ]] \
+        [[ "$test_target_root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ ]] \
             || orm_die 'maintenance fixture root must be a private /run test directory.'
     fi
     [[ "$test_target_root" == /* && -d "$test_target_root" && ! -L "$test_target_root" \

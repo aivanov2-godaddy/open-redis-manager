@@ -4,11 +4,11 @@ set -Eeuo pipefail
 [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || { echo 'isolated Linux root required' >&2; exit 1; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo/packaging/lib.sh"
-root="$(mktemp -d /run/orm-retained-fixture.XXXXXXXX)"
-[[ "$root" =~ ^/run/orm-retained-fixture\.[A-Za-z0-9]{8}$ && ! -L "$root" \
+root="$(mktemp -d /run/orm-retained-fixture_XXXXXXXX)"
+[[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && ! -L "$root" \
     && "$(stat -c '%u:%a' -- "$root")" == 0:700 ]] || exit 1
 cleanup() {
-    [[ "$root" =~ ^/run/orm-retained-fixture\.[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
+    [[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
         && "$(stat -c '%u:%a' -- "$root" 2>/dev/null)" == 0:700 ]] || return 1
     rm -rf -- "$root"
 }
@@ -140,28 +140,31 @@ timer_digest="$(ORM_TEST_TARGET_ROOT="$root" ORM_SYSTEMCTL="$mock" orm_fleet_tim
 ' "$journal" "$marker" "$job" "$old" "$candidate" "$artifact" "$plan" "$timer_digest"
 chmod 0600 "$journal" "$marker"
 install -o root -g root -m 0600 /dev/null "$state/maintenance.lock"
-recover() { bash "$repo/packaging/recover-release.sh" --confirm-maintenance transaction.fixture "$1" "$root" >"$root/result" 2>&1; }
+recover() {
+    printf 'fixture checkpoint: %s\n' "$2" >&2
+    bash "$repo/packaging/recover-release.sh" --confirm-maintenance transaction.fixture "$1" "$root" >"$root/result" 2>&1
+}
 before="$(sha256sum "$replaced_target" | cut -d' ' -f1)"
-if recover "$(printf '%032d' 0)"; then echo 'wrong job accepted' >&2; exit 1; fi
+if recover "$(printf '%032d' 0)" wrong-job; then echo 'wrong job accepted' >&2; exit 1; fi
 [[ "$(sha256sum "$replaced_target" | cut -d' ' -f1)" == "$before" ]]
 cp -p "$workspace/preview.json" "$root/preview.saved"
 /usr/bin/perl -MJSON::PP -e 'local $/; my $p=decode_json(<>); $p->{summary}->{changed}=1; print JSON::PP->new->canonical->encode($p)' \
     <"$root/preview.saved" >"$workspace/preview.json"
 chmod 0600 "$workspace/preview.json"
-if recover "$job"; then echo 'changed plan accepted' >&2; exit 1; fi
+if recover "$job" changed-plan; then echo 'changed plan accepted' >&2; exit 1; fi
 cp -p "$root/preview.saved" "$workspace/preview.json"
 mv "$marker" "$root/marker.saved"
-if recover "$job"; then echo 'missing marker accepted' >&2; exit 1; fi
+if recover "$job" missing-marker; then echo 'missing marker accepted' >&2; exit 1; fi
 mv "$root/marker.saved" "$marker"
 printf 'active\n' >"$root/.orm-test/timer-active"
-if recover "$job"; then echo 'active timer accepted' >&2; exit 1; fi
+if recover "$job" active-timer; then echo 'active timer accepted' >&2; exit 1; fi
 printf 'inactive\n' >"$root/.orm-test/timer-active"
 mkdir -m 0700 "$root/var/cpanel/orm/fleet-backup-jobs"
 printf 'unsafe\n' >"$root/var/cpanel/orm/fleet-backup-jobs/unexpected"
-if recover "$job"; then echo 'unsafe Store accepted' >&2; exit 1; fi
+if recover "$job" unsafe-store; then echo 'unsafe Store accepted' >&2; exit 1; fi
 rm -- "$root/var/cpanel/orm/fleet-backup-jobs/unexpected"
 rmdir "$root/var/cpanel/orm/fleet-backup-jobs"
-recover "$job" || { cat "$root/result" >&2; exit 1; }
+recover "$job" valid-recovery || { cat "$root/result" >&2; exit 1; }
 [[ ! -e "$workspace" && -f "$marker" && "$(cat "$root/.orm-test/timer-active")" == inactive ]]
 [[ "$(sha256sum "$replaced_target" | cut -d' ' -f1)" != "$before" ]]
 printf 'Retained maintenance transaction refusal and rollback fixture passed.\n'
