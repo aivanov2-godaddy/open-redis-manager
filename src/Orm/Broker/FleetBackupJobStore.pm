@@ -40,6 +40,10 @@ sub new {
         worker_tokens => {} }, $class;
 }
 
+# A newer broker must check this before submit: an older Store silently ignores
+# extra create_job arguments and would otherwise enqueue without a replay key.
+sub supports_idempotent_submit { return 1 }
+
 sub _exact_keys {
     my ($value, @keys) = @_;
     return 0 if ref($value) ne 'HASH' || keys(%$value) != @keys;

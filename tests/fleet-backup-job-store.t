@@ -23,6 +23,8 @@ my $skipped = {
 my $valid_names = \&Orm::Broker::FleetBackupJobStore::_valid_names;
 my $valid_inventory = \&Orm::Broker::FleetBackupJobStore::_valid_inventory;
 my $valid_record = \&Orm::Broker::FleetBackupJobStore::_valid_record;
+ok(Orm::Broker::FleetBackupJobStore->supports_idempotent_submit,
+    'broker can detect replay-safe store before a mutating submit');
 
 ok($valid_names->(\@names), 'ordered safe account names accepted');
 ok(!$valid_names->([qw(bravo alpha)]), 'unsorted names rejected');
