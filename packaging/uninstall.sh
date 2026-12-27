@@ -9,6 +9,7 @@ fi
 [[ $# -eq 0 ]] || orm_die 'unexpected arguments.'
 orm_require_root_and_platform
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_no_unresolved_uninstall_timer_journal || orm_die 'an unresolved uninstall timer journal requires explicit recovery or administrator review.'
 orm_no_retained_update_transaction || orm_die 'a retained or unverifiable signed update transaction requires recovery review before packaging operations.'
 if orm_installation_is_absent; then
     if ! (
@@ -42,6 +43,9 @@ backup_root=''
 keep_backup=0
 transaction_started=0
 uninstall_succeeded=0
+uninstall_journal_started=0
+uninstall_manifest_digest=''
+uninstall_timer_digest=''
 cpanel_changed=0
 files_touched=0
 whm_registered=0
@@ -219,6 +223,18 @@ cleanup_on_exit() {
         if ! rollback_uninstall; then
             status=1
             keep_backup=1
+        elif [[ "$uninstall_journal_started" -eq 1 ]]; then
+            if orm_uninstall_timer_journal_read \
+                && [[ "$ORM_UNINSTALL_JOURNAL_PHASE" != package-mutation-intent ]] \
+                && orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
+                && [[ "$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)" == "$uninstall_manifest_digest" ]] \
+                && [[ "$(sha256sum "$ORM_FLEET_BACKUP_STEP_TIMER" | cut -d' ' -f1)" == "$uninstall_timer_digest" ]] \
+                && [[ "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)" == "$fleet_backup_timer_enabled_before" ]] \
+                && [[ "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == "$fleet_backup_timer_active_before" ]]; then
+                orm_uninstall_timer_journal_clear || keep_backup=1
+            else
+                keep_backup=1
+            fi
         fi
     fi
     rm -f -- "$archive"
@@ -282,6 +298,17 @@ if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$bac
 transaction_started=1
 
 if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
+    [[ -f "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" ]] \
+        || orm_die 'fleet timer journal requires the intact installed manifest.'
+    uninstall_manifest_digest="$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)"
+    uninstall_timer_digest="$(sha256sum "$ORM_FLEET_BACKUP_STEP_TIMER" | cut -d' ' -f1)"
+    orm_uninstall_timer_journal_write prepared "$fleet_backup_timer_enabled_before" \
+        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
+        || orm_die 'could not durably record the fleet timer state; no timer was stopped.'
+    uninstall_journal_started=1
+    orm_uninstall_timer_journal_write timer-stopping "$fleet_backup_timer_enabled_before" \
+        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
+        || orm_die 'could not durably record fleet timer stop intent; no timer was stopped.'
     fleet_backup_timer_stopped=1
     "$ORM_SYSTEMCTL" stop orm-fleet-backup-step.timer \
         || orm_die 'could not stop the fleet backup timer; no package files were removed.'
@@ -294,6 +321,9 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
     fi
     [[ "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == inactive ]] \
         || orm_die 'the fleet backup timer did not stop; no package files were removed.'
+    orm_uninstall_timer_journal_write timer-stopped "$fleet_backup_timer_enabled_before" \
+        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
+        || orm_die 'could not durably record the stopped fleet timer; no package files were removed.'
 fi
 if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
     orm_wait_for_fleet_backup_step_idle \
@@ -315,6 +345,11 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
         || orm_die 'fleet backup job state changed before exclusive admission; no package files were removed.'
 fi
 
+if [[ "$uninstall_journal_started" -eq 1 ]]; then
+    orm_uninstall_timer_journal_write package-mutation-intent "$fleet_backup_timer_enabled_before" \
+        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
+        || orm_die 'could not durably record package mutation intent; no hooks or package files were removed.'
+fi
 orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
 orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
 
@@ -418,6 +453,10 @@ else
 fi
 uninstall_succeeded=1
 transaction_started=0
+if [[ "$uninstall_journal_started" -eq 1 ]]; then
+    orm_uninstall_timer_journal_clear \
+        || orm_die 'uninstall finished but the unresolved timer journal could not be cleared; administrator review is required.'
+fi
 podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \
     && "$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.service 2>/dev/null || true)" != active \

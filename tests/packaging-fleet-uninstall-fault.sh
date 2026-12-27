@@ -20,7 +20,7 @@ configure_case() {
     export TEST_CALLS="$TEST_ROOT/calls"
     export TEST_SYSTEMCTL_STATE="$TEST_ROOT/systemctl"
     export TEST_PLUGIN_STATE="$TEST_ROOT/plugin"
-    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0
+    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0
     export TEST_FLEET_JOBS="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs"
     export TMPDIR="$TEST_ROOT/tmp"
     export ORM_CPANEL_ROOT="$TEST_ROOT/cpanel" ORM_CPanel_THEME=jupiter
@@ -104,7 +104,12 @@ case "$1" in
         fi
         cat -- "$TEST_SYSTEMCTL_STATE.$key-active"
         ;;
-    stop) printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.$key-active" ;;
+    stop)
+        printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.$key-active"
+        if [[ "$key" == fleet && "${TEST_KILL_AFTER_TIMER_STOP:-0}" == 1 ]]; then
+            kill -KILL "$PPID"
+        fi
+        ;;
     start) printf 'active\n' >"$TEST_SYSTEMCTL_STATE.$key-active" ;;
     enable)
         if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.$key-enabled"
@@ -129,6 +134,7 @@ set -Eeuo pipefail
 [[ "$2" == --theme=jupiter ]]
 rm -- "$TEST_PLUGIN_STATE"
 printf 'uninstall-plugin\n' >>"$TEST_CALLS"
+if [[ "${TEST_KILL_AFTER_PLUGIN:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 SH
     cat >"$ORM_INSTALL_PLUGIN" <<'SH'
 #!/usr/bin/env bash
@@ -170,11 +176,12 @@ SH
         fi
     done < <(orm_package_file_map)
     orm_write_install_manifest "$ORM_INSTALL_MANIFEST"
-    write_runner
+    write_runner "$TEST_ROOT/run-uninstaller.sh" uninstall.sh
+    write_runner "$TEST_ROOT/run-recovery.sh" recover-uninstall-timer.sh
 }
 
 write_runner() {
-    local variable runner="$TEST_ROOT/run-uninstaller.sh"
+    local runner="$1" source_script="$2" variable
     {
         printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
         printf 'source %q\n' "$repo/packaging/lib.sh"
@@ -215,7 +222,7 @@ orm_fleet_backup_uninstall_ready() {
     ' "$TEST_FLEET_JOBS"
 }
 SH
-        tail -n +4 "$repo/packaging/uninstall.sh"
+        tail -n +4 "$repo/packaging/$source_script"
     } >"$runner"
     chmod 0700 -- "$runner"
 }
@@ -304,6 +311,41 @@ for timer in enabled enabled-runtime disabled; do
     [[ "$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)" == "$before_manifest" ]]
     assert_preserved
 done
+
+# SIGKILL after systemd changed the timer skips the EXIT rollback. The durable
+# pre-mutation marker must stop package operations and permit explicit recovery.
+for timer in enabled enabled-runtime disabled; do
+    configure_case "killed-stop-$timer"
+    job_state complete
+    printf '%s\n' "$timer" >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+    TEST_KILL_AFTER_TIMER_STOP=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
+        printf 'Injected timer-stop death was ignored.\n' >&2; exit 1;
+    }
+    [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+    [[ "$(stat -c '%u:%g:%a:%h' "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal")" == 0:0:600:1 ]]
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
+    [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
+    if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/blocked-out" 2>&1; then
+        printf 'Retained timer journal did not block uninstall.\n' >&2; exit 1
+    fi
+    grep -q 'unresolved uninstall timer journal' "$TEST_ROOT/blocked-out"
+    bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == "$timer" ]]
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
+    [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+done
+
+configure_case killed-package-mutation
+job_state complete
+TEST_KILL_AFTER_PLUGIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
+    printf 'Injected package-mutation death was ignored.\n' >&2; exit 1;
+}
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+grep -q '^phase|package-mutation-intent$' "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal"
+if bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1; then
+    printf 'Timer-only recovery accepted interrupted package mutation.\n' >&2; exit 1
+fi
+grep -q 'timer-only recovery is unsafe' "$TEST_ROOT/recovery-out"
 
 configure_case success
 job_state complete

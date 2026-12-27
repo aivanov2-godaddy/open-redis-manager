@@ -8,6 +8,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 # Recovery is deliberately separate from normal admission setup: a retained
 # marker is the safety barrier that prevents new broker and WHM work.
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_no_unresolved_uninstall_timer_journal || orm_die 'an unresolved uninstall timer journal requires explicit recovery or administrator review.'
 
 recovery="$ORM_3RDPARTY/bin/orm-maintenance-recovery.pl"
 [[ -f "$recovery" && ! -L "$recovery" \

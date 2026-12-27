@@ -434,6 +434,84 @@ orm_no_retained_update_transaction() {
     ' "$test_root"
 }
 
+# A retained uninstall journal blocks every package lifecycle path until its
+# timer-only recovery or administrator review has resolved it.
+orm_no_unresolved_uninstall_timer_journal() {
+    local root="$ORM_UPDATE_STATE_ROOT" entry
+    orm_safe_target_parent_chain "$root/uninstall-timer-journal" || return 1
+    [[ ! -L "$root" ]] || return 1
+    [[ ! -e "$root" ]] && return 0
+    [[ -d "$root" && "$(stat -c '%u:%g:%a' -- "$root" 2>/dev/null)" == 0:0:700 ]] || return 1
+    orm_safe_root_owned_parent_chain "$root" || return 1
+    for entry in "$root"/uninstall-timer-journal*; do
+        [[ ! -e "$entry" && ! -L "$entry" ]] || return 1
+    done
+}
+
+orm_uninstall_timer_journal_file() {
+    printf '%s/uninstall-timer-journal\n' "$ORM_UPDATE_STATE_ROOT"
+}
+
+orm_uninstall_timer_journal_safe() {
+    local path="$(orm_uninstall_timer_journal_file)"
+    [[ -f "$path" && ! -L "$path" && "$(stat -c '%u:%g:%a:%h' -- "$path" 2>/dev/null)" == 0:0:600:1 ]] \
+        && [[ -d "$ORM_UPDATE_STATE_ROOT" && ! -L "$ORM_UPDATE_STATE_ROOT" \
+        && "$(stat -c '%u:%g:%a' -- "$ORM_UPDATE_STATE_ROOT" 2>/dev/null)" == 0:0:700 ]] \
+        && orm_safe_root_owned_parent_chain "$path"
+}
+
+orm_uninstall_timer_journal_read() {
+    local path="$(orm_uninstall_timer_journal_file)" line
+    local -a lines=()
+    orm_uninstall_timer_journal_safe || return 1
+    mapfile -t lines <"$path" || return 1
+    [[ "${#lines[@]}" == 6 && "${lines[0]}" == orm-uninstall-timer-v1 ]] || return 1
+    [[ "${lines[1]}" == phase\|* && "${lines[2]}" == enabled\|* \
+        && "${lines[3]}" == active\|* && "${lines[4]}" == manifest_sha256\|* \
+        && "${lines[5]}" == timer_sha256\|* ]] || return 1
+    ORM_UNINSTALL_JOURNAL_PHASE="${lines[1]#phase|}"
+    ORM_UNINSTALL_JOURNAL_ENABLED="${lines[2]#enabled|}"
+    ORM_UNINSTALL_JOURNAL_ACTIVE="${lines[3]#active|}"
+    ORM_UNINSTALL_JOURNAL_MANIFEST_SHA256="${lines[4]#manifest_sha256|}"
+    ORM_UNINSTALL_JOURNAL_TIMER_SHA256="${lines[5]#timer_sha256|}"
+    case "$ORM_UNINSTALL_JOURNAL_PHASE" in prepared|timer-stopping|timer-stopped|package-mutation-intent) ;; *) return 1 ;; esac
+    case "$ORM_UNINSTALL_JOURNAL_ENABLED" in enabled|enabled-runtime|disabled) ;; *) return 1 ;; esac
+    case "$ORM_UNINSTALL_JOURNAL_ACTIVE" in active|inactive) ;; *) return 1 ;; esac
+    [[ "$ORM_UNINSTALL_JOURNAL_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ \
+        && "$ORM_UNINSTALL_JOURNAL_TIMER_SHA256" =~ ^[a-f0-9]{64}$ ]] || return 1
+    cmp -s -- "$path" <(printf 'orm-uninstall-timer-v1\nphase|%s\nenabled|%s\nactive|%s\nmanifest_sha256|%s\ntimer_sha256|%s\n' \
+        "$ORM_UNINSTALL_JOURNAL_PHASE" "$ORM_UNINSTALL_JOURNAL_ENABLED" \
+        "$ORM_UNINSTALL_JOURNAL_ACTIVE" "$ORM_UNINSTALL_JOURNAL_MANIFEST_SHA256" \
+        "$ORM_UNINSTALL_JOURNAL_TIMER_SHA256")
+}
+
+orm_uninstall_timer_journal_write() {
+    local phase="$1" enabled="$2" active="$3" manifest_digest="$4" timer_digest="$5"
+    local root="$ORM_UPDATE_STATE_ROOT" path temp
+    path="$(orm_uninstall_timer_journal_file)"
+    case "$phase" in prepared|timer-stopping|timer-stopped|package-mutation-intent) ;; *) return 1 ;; esac
+    case "$enabled" in enabled|enabled-runtime|disabled) ;; *) return 1 ;; esac
+    case "$active" in active|inactive) ;; *) return 1 ;; esac
+    [[ "$manifest_digest" =~ ^[a-f0-9]{64}$ && "$timer_digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+    orm_prepare_maintenance_admission "$root" || return 1
+    [[ ! -e "$path" && ! -L "$path" ]] || orm_uninstall_timer_journal_safe || return 1
+    temp="$(mktemp "$root/uninstall-timer-journal.XXXXXXXX")" || return 1
+    chmod 0600 -- "$temp" || return 1
+    printf 'orm-uninstall-timer-v1\nphase|%s\nenabled|%s\nactive|%s\nmanifest_sha256|%s\ntimer_sha256|%s\n' \
+        "$phase" "$enabled" "$active" "$manifest_digest" "$timer_digest" >"$temp" || return 1
+    sync -f "$temp" || return 1
+    mv -T -- "$temp" "$path" || return 1
+    sync -f "$root" || return 1
+    orm_uninstall_timer_journal_read
+}
+
+orm_uninstall_timer_journal_clear() {
+    local path="$(orm_uninstall_timer_journal_file)"
+    orm_uninstall_timer_journal_read || return 1
+    rm -f -- "$path" || return 1
+    sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
+}
+
 orm_safe_target_parent_chain() {
     local target="${1:-}" parent rest component
     local -a components=()
@@ -532,6 +610,7 @@ orm_package_file_map() {
         release_preview "$ORM_PACKAGE_ROOT/preview-release.sh" "$ORM_3RDPARTY/packaging/preview-release.sh" 755 \
         release_apply "$ORM_PACKAGE_ROOT/apply-release.sh" "$ORM_3RDPARTY/packaging/apply-release.sh" 755 \
         release_recover "$ORM_PACKAGE_ROOT/recover-release.sh" "$ORM_3RDPARTY/packaging/recover-release.sh" 755 \
+        release_recover_uninstall_timer "$ORM_PACKAGE_ROOT/recover-uninstall-timer.sh" "$ORM_3RDPARTY/packaging/recover-uninstall-timer.sh" 755 \
         release_worker "$ORM_REPO_ROOT/bin/orm-update-worker.pl" "$ORM_3RDPARTY/bin/orm-update-worker.pl" 755 \
         release_maintenance_shell "$ORM_PACKAGE_ROOT/maintain-release.sh" "$ORM_3RDPARTY/packaging/maintain-release.sh" 755 \
         release_maintenance_coordinator "$ORM_REPO_ROOT/bin/orm-maintenance-coordinator.pl" "$ORM_3RDPARTY/bin/orm-maintenance-coordinator.pl" 755 \
@@ -834,6 +913,7 @@ orm_release_install_map_is_compatible() {
         'release_maintenance_journal|bin/orm-maintenance-journal.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl|755'
         'release_maintenance_recovery|bin/orm-maintenance-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl|755'
         'release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755'
+        'release_recover_uninstall_timer|packaging/recover-uninstall-timer.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh|755'
     )
     [[ -f "$candidate" && ! -L "$candidate" && -f "$installed" && ! -L "$installed" ]] || return 1
     cmp -s -- "$candidate" "$installed" && return 0
