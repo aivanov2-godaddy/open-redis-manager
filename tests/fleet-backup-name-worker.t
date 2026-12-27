@@ -5,6 +5,7 @@ use FindBin;
 use lib "$FindBin::Bin/../src";
 use File::Spec;
 use File::Temp qw(tempdir);
+use Errno qw(EIO);
 use Orm::Broker::FleetBackupJobStore;
 use Orm::Broker::FleetBackupNameWorker;
 
@@ -85,6 +86,24 @@ sub fixture {
     ok(!defined($terminal->{names_sha256}), 'unsafe root did not seal names');
     my (undef, $new_state) = $store->create_job();
     is($new_state, 'unresolved', 'unsafe inventory still blocks a new job');
+}
+
+{
+    my (undef, $instances, $store, $id) = fixture();
+    my $calls = 0;
+    my $worker = Orm::Broker::FleetBackupNameWorker->new(
+        store => $store, instance_root => $instances,
+        read_entry => sub {
+            return 'alpha' if !$calls++;
+            $! = EIO;
+            return undef;
+        },
+    );
+    my $result = $worker->run();
+    is($result->{outcome}, 'inventory_unknown', 'read error cannot seal partial names');
+    my ($terminal, $state) = $store->read_job($id);
+    is($state, 'valid', 'read-error terminal record validates');
+    ok(!defined($terminal->{names_sha256}), 'partial name list was not sealed');
 }
 
 done_testing();

@@ -12,6 +12,7 @@ sub new {
         store => $args{store},
         instance_root => $args{instance_root} // '/etc/orm-instances',
         entry_cap => $args{entry_cap} // $MAX_ENTRIES,
+        read_entry => $args{read_entry},
     }, $class;
 }
 
@@ -33,7 +34,10 @@ sub _inventory_names {
     my @before = lstat($root);
     opendir(my $dir, $root) or return (undef, undef, 'unsafe');
     my @entries;
-    while (defined(my $name = readdir($dir))) {
+    my $reader = ref($self->{read_entry}) eq 'CODE'
+        ? $self->{read_entry} : sub { readdir($_[0]) };
+    $! = 0;
+    while (defined(my $name = $reader->($dir))) {
         next if $name eq '.' || $name eq '..';
         push @entries, $name;
         if (@entries > $self->{entry_cap}) {
@@ -41,9 +45,10 @@ sub _inventory_names {
             return (undef, undef, 'capacity');
         }
     }
+    my $read_error = 0 + $!;
     my $closed = closedir($dir);
     my @after = lstat($root);
-    return (undef, undef, 'unsafe') if !$closed || !@after
+    return (undef, undef, 'unsafe') if $read_error || !$closed || !@after
         || $before[0] != $after[0] || $before[1] != $after[1]
         || $before[4] != $after[4] || $before[2] != $after[2];
     my (@names, $malformed);
