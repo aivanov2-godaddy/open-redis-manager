@@ -580,6 +580,67 @@ fi
 [[ "$(cat "$ORM_BROKER_UNIT")" == 'foreign replacement' ]]
 assert_preserved
 checkpoint 'passed target-recreated-before-rollback'
+
+for swap_kind in directory symlink kill-after-link; do
+    checkpoint "start rollback-link-$swap_kind"
+    configure_case "rollback-link-$swap_kind"
+    job_state complete
+    before_digest="$(digest_tree)"
+    real_ln="$(command -v ln)"
+    cat >"$TEST_ROOT/bin/ln" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+target="${@: -1}"
+if [[ "$target" == "$TEST_SWAP_TARGET" && ! -e "$TEST_SWAP_MARKER" ]]; then
+    [[ "${1:-}" == -T ]] || { printf 'Rollback link omitted -T.\n' >&2; exit 72; }
+    case "$TEST_SWAP_KIND" in
+        directory)
+            mkdir -- "$target"
+            ;;
+        symlink)
+            "$TEST_REAL_LN" -s -- "$TEST_SWAP_ROOT" "$target"
+            ;;
+        kill-after-link)
+            "$TEST_REAL_LN" "$@"
+            : >"$TEST_SWAP_MARKER"
+            kill -KILL "$PPID"
+            exit 0
+            ;;
+        *) exit 72 ;;
+    esac
+    : >"$TEST_SWAP_MARKER"
+fi
+exec "$TEST_REAL_LN" "$@"
+SH
+    chmod 0755 -- "$TEST_ROOT/bin/ln"
+    mkdir -- "$TEST_ROOT/foreign-directory"
+    printf 'untouched\n' >"$TEST_ROOT/foreign-directory/sentinel"
+    if TEST_SWAP_KIND="$swap_kind" TEST_SWAP_TARGET="$ORM_BROKER_UNIT" \
+        TEST_SWAP_ROOT="$TEST_ROOT/foreign-directory" TEST_SWAP_MARKER="$TEST_ROOT/swap-injected" \
+        TEST_REAL_LN="$real_ln" PATH="$TEST_ROOT/bin:$PATH" TEST_FAIL_RELOAD=1 \
+        bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+        printf 'Rollback survived injected %s target race.\n' "$swap_kind" >&2; exit 1
+    fi
+    [[ -f "$TEST_ROOT/swap-injected" \
+        && -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+    [[ "$(cat "$TEST_ROOT/foreign-directory/sentinel")" == untouched ]]
+    [[ "$(find "$TEST_ROOT/foreign-directory" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')" == sentinel ]]
+    if [[ "$swap_kind" == directory ]]; then
+        [[ -d "$ORM_BROKER_UNIT" && ! -L "$ORM_BROKER_UNIT" \
+            && -z "$(find "$ORM_BROKER_UNIT" -mindepth 1 -print -quit)" ]]
+    elif [[ "$swap_kind" == symlink ]]; then
+        [[ -L "$ORM_BROKER_UNIT" && "$(readlink -- "$ORM_BROKER_UNIT")" == "$TEST_ROOT/foreign-directory" ]]
+    else
+        [[ -f "$ORM_BROKER_UNIT" && ! -L "$ORM_BROKER_UNIT" \
+            && "$(stat -c '%h' -- "$ORM_BROKER_UNIT")" == 2 ]]
+        if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+            printf 'Recovery accepted an interrupted rollback hardlink.\n' >&2; exit 1
+        fi
+        [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+    fi
+    assert_preserved
+    checkpoint "passed rollback-link-$swap_kind"
+done
 fi
 
 if run_group absent-units; then
@@ -640,6 +701,21 @@ checkpoint 'passed no-fleet-timer'
 fi
 
 if run_group external; then
+checkpoint 'start present-file-foreign-unit'
+configure_case present-file-foreign-unit
+job_state complete
+before_digest="$(digest_tree)"
+: >"$TEST_ROOT/foreign-broker-unit"
+if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall stopped a foreign broker despite its ORM target file.\n' >&2; exit 1
+fi
+grep -q 'loaded from an unknown systemd source' "$TEST_ROOT/out"
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
+! grep -q '^stop orm-fleet-backup-step.timer$' "$TEST_CALLS"
+! grep -q '^disable --now orm-broker.service$' "$TEST_CALLS"
+assert_preserved
+checkpoint 'passed present-file-foreign-unit'
+
 checkpoint 'start unknown-external'
 configure_case unknown-external
 job_state complete

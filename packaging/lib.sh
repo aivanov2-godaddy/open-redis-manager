@@ -901,6 +901,21 @@ orm_uninstall_transaction_unit_origin_safe() {
     esac
 }
 
+orm_uninstall_transaction_all_unit_origins_safe() {
+    local specification path unit
+    for specification in \
+        "$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer" \
+        "$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service" \
+        "$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
+        "$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
+        "$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
+        "$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service" \
+        "$ORM_BROKER_UNIT|orm-broker.service"; do
+        IFS='|' read -r path unit <<<"$specification"
+        orm_uninstall_transaction_unit_origin_safe "$unit" "$path" || return 1
+    done
+}
+
 orm_uninstall_transaction_removed_state() {
     local key source target mode state specification unit unit_file
     while IFS='|' read -r key source target mode; do

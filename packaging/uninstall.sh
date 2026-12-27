@@ -147,7 +147,7 @@ restore_uninstalled_files() {
             || ! chmod "$restore_mode" -- "$restore_temp" \
             || ! cmp -s -- "$workspace/files/$restore_key" "$restore_temp" \
             || ! sync -f "$restore_temp" \
-            || ! ln -- "$restore_temp" "$restore_target"; then
+            || ! ln -T -- "$restore_temp" "$restore_target"; then
             rm -f -- "$restore_temp"
             return 1
         fi
@@ -357,6 +357,8 @@ for absent_spec in \
             || orm_die "an ORM unit without its package file is loaded or unsafe: $absent_unit"
     fi
 done
+orm_uninstall_transaction_all_unit_origins_safe \
+    || orm_die 'a fixed ORM unit is loaded from an unknown systemd source; refusing uninstall.'
 orm_uninstall_transaction_begin "$archive" "$baseline" \
     || orm_die 'could not durably snapshot the installed package and service state; no service or registration was changed.'
 uninstall_tx_started=1
@@ -375,13 +377,19 @@ if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$bac
 transaction_started=1
 
 if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.timer "$ORM_FLEET_BACKUP_STEP_TIMER" \
+        || orm_die 'fleet backup timer origin changed before stop.'
     fleet_backup_timer_stopped=1
     "$ORM_SYSTEMCTL" stop orm-fleet-backup-step.timer \
         || orm_die 'could not stop the fleet backup timer; no package files were removed.'
     if [[ "$fleet_backup_timer_enabled_before" == enabled ]]; then
+        orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.timer "$ORM_FLEET_BACKUP_STEP_TIMER" \
+            || orm_die 'fleet backup timer origin changed before disable.'
         "$ORM_SYSTEMCTL" disable orm-fleet-backup-step.timer \
             || orm_die 'could not disable the fleet backup timer; no package files were removed.'
     elif [[ "$fleet_backup_timer_enabled_before" == enabled-runtime ]]; then
+        orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.timer "$ORM_FLEET_BACKUP_STEP_TIMER" \
+            || orm_die 'fleet backup timer origin changed before runtime disable.'
         "$ORM_SYSTEMCTL" disable --runtime orm-fleet-backup-step.timer \
             || orm_die 'could not disable the runtime fleet backup timer; no package files were removed.'
     fi
@@ -389,6 +397,8 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
         || orm_die 'the fleet backup timer did not stop; no package files were removed.'
 fi
 if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.service "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+        || orm_die 'fleet backup step origin changed before drain.'
     orm_wait_for_fleet_backup_step_idle \
         || orm_die 'the fleet backup step did not drain safely; no package files were removed.'
 fi
@@ -401,6 +411,8 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
     orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
         || orm_die 'could not hold exclusive broker-maintenance admission; no package files were removed.'
     if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
+        orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.service "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+            || orm_die 'fleet backup step origin changed before exclusive drain.'
         orm_wait_for_fleet_backup_step_idle \
             || orm_die 'the fleet backup step changed state before exclusive admission; no package files were removed.'
     fi
@@ -414,6 +426,8 @@ orm_remove_account_remove_hook || orm_die 'could not safely remove the account-r
 orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
 
 if [[ -f "$ORM_BROKER_UNIT" ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT" \
+        || orm_die 'broker unit origin changed before stop.'
     stop_status=0
     "$ORM_SYSTEMCTL" disable --now orm-broker.service || stop_status=$?
     stopped_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-broker.service 2>/dev/null || true)"
@@ -430,11 +444,15 @@ if [[ -f "$ORM_PROVIDER_EVENTS_TIMER" ]]; then
     if [[ "$provider_events_timer_enabled_before" == enabled \
         || "$provider_events_timer_enabled_before" == enabled-runtime \
         || "$provider_events_timer_active_before" == active ]]; then
+        orm_uninstall_transaction_unit_origin_safe orm-provider-events.timer "$ORM_PROVIDER_EVENTS_TIMER" \
+            || orm_die 'provider event timer origin changed before stop.'
         provider_events_timer_stopped=1
         "$ORM_SYSTEMCTL" disable --now orm-provider-events.timer || orm_die 'could not stop the provider event timer; no files were removed.'
     fi
 fi
 if [[ "$provider_events_service_active_before" == active ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-provider-events.service "$ORM_PROVIDER_EVENTS_SERVICE" \
+        || orm_die 'provider event service origin changed before stop.'
     provider_events_service_stopped=1
     "$ORM_SYSTEMCTL" stop orm-provider-events.service >/dev/null \
         || orm_die 'could not stop the provider event service; no package files were removed.'
@@ -449,11 +467,15 @@ if [[ -f "$ORM_PODMAN_METRICS_TIMER" ]]; then
     if [[ "$podman_metrics_timer_enabled_before" == enabled \
         || "$podman_metrics_timer_enabled_before" == enabled-runtime \
         || "$podman_metrics_timer_active_before" == active ]]; then
+        orm_uninstall_transaction_unit_origin_safe orm-podman-metrics.timer "$ORM_PODMAN_METRICS_TIMER" \
+            || orm_die 'Podman metrics timer origin changed before stop.'
         podman_metrics_timer_stopped=1
         "$ORM_SYSTEMCTL" disable --now orm-podman-metrics.timer || orm_die 'could not stop the EA Podman metrics timer; no files were removed.'
     fi
 fi
 if [[ "$podman_metrics_service_active_before" == active ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-podman-metrics.service "$ORM_PODMAN_METRICS_SERVICE" \
+        || orm_die 'Podman metrics service origin changed before stop.'
     podman_metrics_service_stopped=1
     "$ORM_SYSTEMCTL" stop orm-podman-metrics.service >/dev/null \
         || orm_die 'could not stop the EA Podman metrics collector; no files were removed.'

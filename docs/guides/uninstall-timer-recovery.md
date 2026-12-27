@@ -31,3 +31,5 @@ sudo bash packaging/recover-uninstall.sh --cleanup-retired
 The cleanup command requires the lifecycle lock, a root-owned private update directory, no active uninstall transaction, and no signed update transaction. It rejects unknown entries, symlinks, and nested mounts before removing fixed transaction artifacts. It does not touch instance or account data.
 
 This transaction requires util-linux `mountpoint` with its standard exit statuses (0 for a mount, 32 for a non-mount). The uninstall checks those semantics before creating the durable journal, and retirement fails closed if they later become unavailable. The disposable Alpine fixture needs `util-linux-misc`.
+
+If the process dies between an in-process rollback hard link and removal of its private temporary link, the restored target can have link count 2. Recovery rejects that ambiguous state and retains the durable transaction for administrator review. Do not remove the marker or either link without verifying their identity and contents.
