@@ -15,11 +15,16 @@ my $submit = '{"confirmation":"partial_results_possible","issued_at":' . $issued
     . ',"operation":"fleet.backup.job.submit","request_id":"' . $request_id
     . '","version":1}' . "\n";
 my $active_status = '{"offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n";
+my $capabilities = '{"operation":"fleet.backup.job.capabilities","version":1}' . "\n";
 is(parse_request($submit)->{operation}, 'fleet.backup.job.submit',
     'canonical fixed-confirmation submit is parsed');
 is(parse_request($submit)->{request_id}, $request_id, 'opaque request ID is parsed');
 is(parse_request($submit)->{issued_at}, $issued_at, 'issued timestamp is parsed');
 is(parse_request($active_status)->{offset}, 0, 'active-job status uses a bounded offset');
+is(parse_request($capabilities)->{operation}, 'fleet.backup.job.capabilities',
+    'exact read-only capability probe is parsed');
+ok(!parse_request('{"account":"alpha","operation":"fleet.backup.job.capabilities","version":1}' . "\n"),
+    'capability probe accepts no account or path');
 for my $invalid (
     '{"operation":"fleet.backup.job.submit","version":1}',
     '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","targets":["alpha"],"version":1}',
@@ -50,8 +55,11 @@ is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.submit
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.status' }, 1),
     'fleet.backup.job.status', 'status has a separate broker rate bucket');
 ok(Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.submit')
-    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.status'),
-    'broker admits root peer to the two exact job operations');
+    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.status')
+    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.capabilities'),
+    'broker admits root peer to exact job operations');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.capabilities' }, 1),
+    'fleet.backup.job.capabilities', 'capability probe has a separate read rate bucket');
 ok(!Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.remove')
     && !Orm::Broker::Server::_root_operation_allowed('instance.start'),
     'broker does not broaden root access to arbitrary operations');
@@ -74,10 +82,24 @@ is(response($submit, 1001, $bomb)->{error}, 'not_authorized',
     'non-root submit is denied before store access');
 is(response($active_status, 1001, $bomb)->{error}, 'not_authorized',
     'non-root status is denied before store access');
+is(response($capabilities, 1001, $bomb)->{error}, 'not_authorized',
+    'non-root capability probe is denied before store access');
 is(response($submit, 0, undef)->{error}, 'operation_failed',
     'root submit fails closed without a store');
 is(response($active_status, 0, undef)->{error}, 'operation_failed',
     'root status fails closed without a store');
+is(response($capabilities, 0, $bomb)->{error}, 'operation_failed',
+    'capability probe fails closed with an older store');
+{
+    package LocalCapableStore;
+    sub supports_idempotent_submit { return 1 }
+    sub create_job { die 'capability probe must not create a job' }
+}
+my $ready_store = bless {}, 'LocalCapableStore';
+is_deeply(response($capabilities, 0, $ready_store), {
+    reason => 'worker_unavailable', submit_ready => JSON::PP::false,
+    success => JSON::PP::true, version => 1,
+}, 'new broker reports worker unavailable without opening the job queue');
 is(response('{"operation":"fleet.backup.job.submit","version":1}' . "\n", 0, $bomb)->{error},
     'invalid_request', 'missing confirmation is rejected before store access');
 

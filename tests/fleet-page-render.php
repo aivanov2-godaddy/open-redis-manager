@@ -25,6 +25,46 @@ namespace Orm\Cpanel {
         public static array $supportCalls = [];
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
+        public static array $jobCalls = [];
+        public static bool $jobCapabilitiesAvailable = true;
+        public static bool $jobHistoryAvailable = false;
+        public static bool $jobReady = false;
+        public static bool $jobStatusAvailable = true;
+        public static bool $jobSubmitAvailable = true;
+        public static string $jobId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        private static function jobCounts(): array {
+            return ['discovered' => 3, 'eligible' => 2, 'skipped' => 1, 'unknown' => 1,
+                'pending' => 0, 'completed' => 1, 'failed' => 0, 'in_progress' => 0,
+                'malformed' => 0, 'cap_exceeded' => 1];
+        }
+        public function fleetBackupJobCapabilities(): ?array {
+            self::$jobCalls[] = ['capabilities'];
+            return self::$jobCapabilitiesAvailable
+                ? ['success' => true, 'version' => 1, 'submit_ready' => self::$jobReady,
+                    'reason' => self::$jobReady ? 'ready' : 'worker_unavailable'] : null;
+        }
+        public function fleetBackupJobHistory(): ?array {
+            self::$jobCalls[] = ['history'];
+            if (!self::$jobHistoryAvailable) { return null; }
+            return ['success' => true, 'version' => 1, 'total_jobs' => 1, 'truncated' => false,
+                'jobs' => [['job_id' => self::$jobId, 'state' => 'partial', 'created' => 1764000000,
+                    'updated' => 1764000120, 'counts' => self::jobCounts()]]];
+        }
+        public function fleetBackupJobStatus(?string $jobId = null, int $offset = 0): ?array {
+            self::$jobCalls[] = ['status', $jobId, $offset];
+            if (!self::$jobStatusAvailable) { return null; }
+            return ['success' => true, 'version' => 1, 'active' => false, 'job_id' => self::$jobId,
+                'state' => 'partial', 'created' => 1764000000, 'updated' => 1764000120,
+                'counts' => self::jobCounts(), 'entries' => [
+                    ['name' => 'ormfixture1', 'state' => 'completed', 'reason' => 'none'],
+                    ['name' => 'ormfixture2', 'state' => 'unknown', 'reason' => 'private_internal'],
+                ], 'offset' => $offset, 'next_offset' => null, 'total_rows' => 2];
+        }
+        public function submitFleetBackupJob(string $requestId, int $issuedAt): ?array {
+            self::$jobCalls[] = ['submit', $requestId, $issuedAt];
+            return self::$jobSubmitAvailable
+                ? ['success' => true, 'version' => 1, 'job_id' => self::$jobId, 'state' => 'queued'] : null;
+        }
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
             if (self::$healthPreview) {
@@ -150,6 +190,23 @@ namespace {
         exit(0);
     }
 
+    if (($argv[1] ?? null) === '--fleet-backup-preview') {
+        \Orm\Cpanel\BrokerClient::$jobHistoryAvailable = true;
+        $page = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+        $approvedLogo = file_get_contents(dirname(__DIR__) . '/packaging/whm/icons/orm-whm.png');
+        if (!is_string($approvedLogo)) { throw new RuntimeException('Cannot read approved WHM icon'); }
+        $page = str_replace('src="/addon_plugins/orm-whm.png"',
+            'src="data:image/png;base64,' . base64_encode($approvedLogo) . '"', $page);
+        if (preg_match('/<style>.*?<\/style>/s', $page, $styles) !== 1
+            || preg_match('/<section class="orm-fleet-backup-jobs".*?<\/section>/s', $page, $card) !== 1) {
+            throw new RuntimeException('Cannot extract whole-fleet backup preview');
+        }
+        echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM whole-fleet backup synthetic preview</title>', $styles[0];
+        echo '<style>body{margin:0;padding:40px;background:#eef2f6;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}.orm-fleet-backup-jobs{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM preview · no account data</p>', $card[0], '</body></html>', "\n";
+        exit(0);
+    }
+
     if (($argv[1] ?? null) === '--support-preview') {
         \Orm\Cpanel\BrokerClient::$supportPreviewEntry = true;
         $page = $render([], 'root', [
@@ -187,6 +244,94 @@ namespace {
     }
 
     $first = $render(['fleet_query' => 'ormfixture', 'fleet_state' => 'running'], 'root');
+    $assert(str_contains($first, 'Whole-fleet backup jobs')
+        && str_contains($first, '<img class="orm-job-logo" src="/addon_plugins/orm-whm.png" alt="">')
+        && str_contains($first, 'Queue whole-fleet backup</button>')
+        && !str_contains($first, 'name="request_id"')
+        && \Orm\Cpanel\BrokerClient::$jobCalls === [],
+        'GET shows inert whole-fleet card and does not probe job broker');
+    $notRoot = $render([], 'reseller', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(!str_contains($notRoot, 'Whole-fleet backup jobs')
+        && \Orm\Cpanel\BrokerClient::$jobCalls === [], 'non-root cannot access job card or broker');
+    $badHistory = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history', 'username' => 'ormfixture1']);
+    $assert(str_contains($badHistory, 'backup job request was not valid')
+        && \Orm\Cpanel\BrokerClient::$jobCalls === [], 'extra POST fields fail before broker');
+    $uninitialized = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === [['capabilities'], ['history']]
+        && str_contains($uninitialized, 'this is not proof that no job exists')
+        && !str_contains($uninitialized, 'No retained jobs were found'),
+        'fresh uninitialized queue is not rendered as an empty job history');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$jobCapabilitiesAvailable = false;
+    $oldBroker = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(str_contains($oldBroker, 'readiness could not be verified')
+        && !str_contains($oldBroker, 'name="request_id"')
+        && \Orm\Cpanel\BrokerClient::$jobCalls === [['capabilities'], ['history']],
+        'old broker fails closed without a submit form');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$jobCapabilitiesAvailable = true;
+    \Orm\Cpanel\BrokerClient::$jobHistoryAvailable = true;
+    $historyCard = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(str_contains($historyCard, 'Worker unavailable')
+        && str_contains($historyCard, 'Only the newest 16 retained job summaries') === false
+        && str_contains($historyCard, 'aaaaaaa')
+        && !str_contains($historyCard, 'name="request_id"'),
+        'history shows a fixed limited receipt without enabling a job');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    $statusCard = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.status',
+        'job_id' => \Orm\Cpanel\BrokerClient::$jobId, 'job_offset' => '0']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === [['status', \Orm\Cpanel\BrokerClient::$jobId, 0]]
+        && str_contains($statusCard, 'Cap exceeded')
+        && str_contains($statusCard, 'Coverage is not complete')
+        && str_contains($statusCard, 'Reason unavailable')
+        && !str_contains($statusCard, 'private_internal'),
+        'status renders counts and fixed reason labels without private broker reasons');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    $badStatus = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.status',
+        'job_id' => '../../etc/passwd', 'job_offset' => '0']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === []
+        && str_contains($badStatus, 'Choose a valid job and page'),
+        'invalid status identifiers stop before broker');
+    $badSubmit = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.submit',
+        'request_id' => str_repeat('b', 32), 'issued_at' => '1764000000']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === []
+        && str_contains($badSubmit, 'Confirm the partial-results warning'),
+        'unchecked partial-results confirmation stops before broker');
+    $notReady = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.submit',
+        'request_id' => str_repeat('b', 32), 'issued_at' => '1764000000',
+        'partial_results_possible' => '1']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === [['capabilities']]
+        && str_contains($notReady, 'scheduled backup worker is not verified')
+        && !str_contains($notReady, 'name="request_id"'),
+        'worker unavailable keeps even a crafted submit POST inert');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$jobReady = true;
+    $ready = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(preg_match('/name="request_id" value="[a-f0-9]{32}"/', $ready) === 1
+        && str_contains($ready, 'name="partial_results_possible" value="1" required'),
+        'verified worker can expose a CSPRNG token and explicit checkbox');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$jobSubmitAvailable = false;
+    $retry = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.submit',
+        'request_id' => str_repeat('b', 32), 'issued_at' => '1764000000',
+        'partial_results_possible' => '1']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === [['capabilities'], ['submit', str_repeat('b', 32), 1764000000]]
+        && str_contains($retry, 'name="request_id" value="' . str_repeat('b', 32) . '"')
+        && str_contains($retry, 'name="issued_at" value="1764000000"')
+        && str_contains($retry, 'outcome could not be verified'),
+        'ambiguous submit preserves exact request ID and timestamp for replay');
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$jobSubmitAvailable = true;
+    $accepted = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.submit',
+        'request_id' => str_repeat('b', 32), 'issued_at' => '1764000000',
+        'partial_results_possible' => '1']);
+    $assert(\Orm\Cpanel\BrokerClient::$jobCalls === [['capabilities'], ['submit', str_repeat('b', 32), 1764000000]]
+        && str_contains($accepted, 'The job was accepted')
+        && str_contains($accepted, 'Check this job')
+        && !str_contains($accepted, 'name="request_id"'),
+        'accepted submit shows receipt and no second submit form');
+    \Orm\Cpanel\BrokerClient::$jobReady = false;
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
     $assert(str_contains($first, 'Recent-sample advisory:')
         && str_contains($first, 'Application connectivity: not checked.')
         && str_contains($first, 'Evidence: 0/4 checks'),

@@ -225,11 +225,20 @@ sub handle_frame {
         }
         if ($request->{operation} eq 'fleet.backup.job.submit'
             || $request->{operation} eq 'fleet.backup.job.status'
-            || $request->{operation} eq 'fleet.backup.job.history') {
+            || $request->{operation} eq 'fleet.backup.job.history'
+            || $request->{operation} eq 'fleet.backup.job.capabilities') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
             } elsif (!ref($fleet_backup_job_store)) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.capabilities') {
+                # The installed worker has no scheduled launcher yet. This
+                # read-only response cannot initialize a queue or enable submit.
+                $response = eval { $fleet_backup_job_store->can('supports_idempotent_submit')
+                    && $fleet_backup_job_store->supports_idempotent_submit() }
+                    ? { reason => 'worker_unavailable', submit_ready => JSON::PP::false,
+                        success => JSON::PP::true, version => 1 }
+                    : _fleet_job_failure();
             } elsif ($request->{operation} eq 'fleet.backup.job.history') {
                 $response = _fleet_job_history($fleet_backup_job_store);
             } elsif ($request->{operation} eq 'fleet.backup.job.submit'

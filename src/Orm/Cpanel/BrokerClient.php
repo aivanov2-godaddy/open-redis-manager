@@ -2619,6 +2619,197 @@ final class BrokerClient
         return $decoded;
     }
 
+    /** @param list<string> $expected */
+    private static function fleetJobKeys(array $value, array $expected): bool
+    {
+        $keys = array_keys($value);
+        sort($keys);
+        sort($expected);
+        return $keys === $expected;
+    }
+
+    private static function fleetJobId(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/\A[a-f0-9]{32}\z/', $value) === 1;
+    }
+
+    private static function fleetJobTime(mixed $value): bool
+    {
+        return is_int($value) && $value >= 0 && $value <= 9_999_999_999;
+    }
+
+    private static function fleetJobState(mixed $value): bool
+    {
+        return is_string($value) && in_array($value,
+            ['queued', 'inventory', 'ready', 'running', 'complete', 'partial', 'unknown'], true);
+    }
+
+    private static function fleetJobCounts(mixed $counts): bool
+    {
+        $keys = ['discovered', 'eligible', 'skipped', 'unknown', 'pending', 'completed',
+            'failed', 'in_progress', 'malformed', 'cap_exceeded'];
+        if (!is_array($counts) || !self::fleetJobKeys($counts, $keys)) {
+            return false;
+        }
+        foreach ($keys as $key) {
+            if (!is_int($counts[$key]) || $counts[$key] < 0 || $counts[$key] > 10000) {
+                return false;
+            }
+        }
+        return $counts['cap_exceeded'] <= 1 && $counts['in_progress'] <= 1;
+    }
+
+    /** @param list<string> $errors */
+    private static function fleetJobFailure(mixed $reply, array $errors): bool
+    {
+        return is_array($reply) && self::fleetJobKeys($reply, ['error', 'success', 'version'])
+            && ($reply['success'] ?? null) === false && ($reply['version'] ?? null) === 1
+            && is_string($reply['error'] ?? null) && in_array($reply['error'], $errors, true);
+    }
+
+    private function fleetJobExchange(array $payload): ?array
+    {
+        $request = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $response = $this->exchange === null
+            ? $this->exchangeWithLocalBroker($request)
+            : ($this->exchange)($request);
+        if (!is_string($response) || $response === '' || strlen($response) > self::MAX_RESPONSE_BYTES
+            || !str_ends_with($response, "\n") || substr_count($response, "\n") !== 1) {
+            return null;
+        }
+        try {
+            $decoded = json_decode(substr($response, 0, -1), true, 8, JSON_THROW_ON_ERROR);
+        } catch (Throwable) {
+            return null;
+        }
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /** @return array{success:true,version:1,submit_ready:bool,reason:string}|array{success:false,version:1,error:string}|null */
+    public function fleetBackupJobCapabilities(): ?array
+    {
+        $reply = $this->fleetJobExchange(['operation' => 'fleet.backup.job.capabilities', 'version' => 1]);
+        if (self::fleetJobFailure($reply, ['invalid_request', 'not_authorized', 'operation_failed', 'rate_limited'])) {
+            return $reply;
+        }
+        return is_array($reply) && self::fleetJobKeys($reply, ['reason', 'submit_ready', 'success', 'version'])
+            && ($reply['success'] ?? null) === true && ($reply['version'] ?? null) === 1
+            && is_bool($reply['submit_ready'] ?? null)
+            && ($reply['reason'] ?? null) === ($reply['submit_ready'] ? 'ready' : 'worker_unavailable')
+            ? $reply : null;
+    }
+
+    /** @return array{success:true,version:1,job_id:string,state:string}|array{success:false,version:1,error:string}|null */
+    public function submitFleetBackupJob(string $requestId, int $issuedAt): ?array
+    {
+        if (!self::fleetJobId($requestId) || $issuedAt < 1_000_000_000 || $issuedAt > 9_999_999_999) {
+            return null;
+        }
+        $reply = $this->fleetJobExchange([
+            'confirmation' => 'partial_results_possible', 'issued_at' => $issuedAt,
+            'operation' => 'fleet.backup.job.submit', 'request_id' => $requestId, 'version' => 1,
+        ]);
+        if (self::fleetJobFailure($reply,
+            ['invalid_request', 'not_authorized', 'operation_failed', 'job_active', 'rate_limited'])) {
+            return $reply;
+        }
+        return is_array($reply) && self::fleetJobKeys($reply, ['job_id', 'state', 'success', 'version'])
+            && ($reply['success'] ?? null) === true && ($reply['version'] ?? null) === 1
+            && self::fleetJobId($reply['job_id'] ?? null)
+            && self::fleetJobState($reply['state'] ?? null) ? $reply : null;
+    }
+
+    /** @return array<string,mixed>|null */
+    public function fleetBackupJobStatus(?string $jobId = null, int $offset = 0): ?array
+    {
+        if (($jobId !== null && !self::fleetJobId($jobId)) || $offset < 0 || $offset > 10000) {
+            return null;
+        }
+        $payload = $jobId === null
+            ? ['offset' => $offset, 'operation' => 'fleet.backup.job.status', 'version' => 1]
+            : ['job_id' => $jobId, 'offset' => $offset, 'operation' => 'fleet.backup.job.status', 'version' => 1];
+        $reply = $this->fleetJobExchange($payload);
+        if (self::fleetJobFailure($reply,
+            ['invalid_request', 'not_authorized', 'operation_failed', 'job_not_found', 'rate_limited'])) {
+            return $reply;
+        }
+        if (!is_array($reply) || ($reply['success'] ?? null) !== true || ($reply['version'] ?? null) !== 1
+            || !is_bool($reply['active'] ?? null)) {
+            return null;
+        }
+        if (self::fleetJobKeys($reply, ['active', 'success', 'version'])) {
+            return $jobId === null && $reply['active'] === false ? $reply : null;
+        }
+        if (!self::fleetJobKeys($reply, ['active', 'job_id', 'state', 'created', 'updated',
+            'counts', 'entries', 'offset', 'next_offset', 'total_rows', 'success', 'version'])
+            || !self::fleetJobId($reply['job_id'] ?? null)
+            || ($jobId !== null && $reply['job_id'] !== $jobId)
+            || !self::fleetJobState($reply['state'] ?? null)
+            || $reply['active'] === in_array($reply['state'], ['complete', 'partial', 'unknown'], true)
+            || !self::fleetJobTime($reply['created'] ?? null)
+            || !self::fleetJobTime($reply['updated'] ?? null)
+            || $reply['updated'] < $reply['created']
+            || !self::fleetJobCounts($reply['counts'] ?? null)
+            || ($reply['offset'] ?? null) !== $offset
+            || !is_int($reply['total_rows'] ?? null) || $reply['total_rows'] < 0
+            || $reply['total_rows'] > 10000
+            || !is_array($reply['entries'] ?? null) || !array_is_list($reply['entries'])
+            || count($reply['entries']) > 16
+            || ($offset <= $reply['total_rows'] && $offset + count($reply['entries']) > $reply['total_rows'])
+            || ($offset > $reply['total_rows'] && $reply['entries'] !== [])) {
+            return null;
+        }
+        $next = $offset + count($reply['entries']) < $reply['total_rows']
+            ? $offset + count($reply['entries']) : null;
+        if (($reply['next_offset'] ?? null) !== $next) {
+            return null;
+        }
+        foreach ($reply['entries'] as $entry) {
+            if (!is_array($entry) || !self::fleetJobKeys($entry, ['name', 'state', 'reason'])
+                || !is_string($entry['name']) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['name']) !== 1
+                || !is_string($entry['state']) || !in_array($entry['state'],
+                    ['pending', 'in_progress', 'completed', 'failed', 'skipped', 'unknown'], true)
+                || !is_string($entry['reason']) || preg_match('/\A[a-z_]{1,32}\z/', $entry['reason']) !== 1) {
+                return null;
+            }
+        }
+        return $reply;
+    }
+
+    /** @return array<string,mixed>|null */
+    public function fleetBackupJobHistory(): ?array
+    {
+        $reply = $this->fleetJobExchange(['operation' => 'fleet.backup.job.history', 'version' => 1]);
+        if (self::fleetJobFailure($reply, ['invalid_request', 'not_authorized', 'operation_failed', 'rate_limited'])) {
+            return $reply;
+        }
+        if (!is_array($reply) || !self::fleetJobKeys($reply,
+            ['jobs', 'total_jobs', 'truncated', 'success', 'version'])
+            || ($reply['success'] ?? null) !== true || ($reply['version'] ?? null) !== 1
+            || !is_int($reply['total_jobs']) || $reply['total_jobs'] < 0 || $reply['total_jobs'] > 17
+            || !is_bool($reply['truncated']) || !is_array($reply['jobs'])
+            || !array_is_list($reply['jobs']) || count($reply['jobs']) > 16
+            || ($reply['truncated'] ? $reply['total_jobs'] !== 17 || count($reply['jobs']) !== 16
+                : $reply['total_jobs'] !== count($reply['jobs']))) {
+            return null;
+        }
+        $seen = [];
+        foreach ($reply['jobs'] as $job) {
+            if (!is_array($job) || !self::fleetJobKeys($job,
+                ['job_id', 'state', 'created', 'updated', 'counts'])
+                || !self::fleetJobId($job['job_id'] ?? null) || isset($seen[$job['job_id']])
+                || !self::fleetJobState($job['state'] ?? null)
+                || !self::fleetJobTime($job['created'] ?? null)
+                || !self::fleetJobTime($job['updated'] ?? null)
+                || $job['updated'] < $job['created']
+                || !self::fleetJobCounts($job['counts'] ?? null)) {
+                return null;
+            }
+            $seen[$job['job_id']] = true;
+        }
+        return $reply;
+    }
+
     private function exchangeWithLocalBroker(string $request, int $timeoutSeconds = 35): ?string
     {
         $errno = 0;
