@@ -2788,6 +2788,158 @@ sub create_fleet_backup_target {
     return $response;
 }
 
+# A worker may mark its durable claim complete only after this internal,
+# read-only receipt succeeds. The planned ID can be older than the submission
+# window: a delayed worker must never create a second backup to find out.
+sub prove_fleet_backup_retained {
+    my ($self, $row, $planned_id, $admission) = @_;
+    return _failure('invalid_request') if !_valid_fleet_backup_row($row)
+        || !defined($planned_id) || ref($planned_id)
+        || $planned_id !~ /\Asnapshot-[0-9]{10}-[a-f0-9]{8}[.]rdb\z/;
+    return _failure('backup_storage_unavailable') if $self->{expected_owner_uid} != 0
+        || !$self->_fleet_admission_held($admission);
+    return _failure('target_changed') if !$self->_fleet_instance_matches($row);
+    my $expected = { name => $row->{name}, uid => $row->{uid}, gid => $row->{gid} };
+    my $instance_lock = $self->_acquire_instance_lock($expected, 1);
+    return _failure('operation_in_progress') if !defined($instance_lock);
+    my $receipt = eval { $self->_prove_fleet_backup_retained_locked($row, $planned_id) };
+    my $raised = $@;
+    my $closed = close($instance_lock);
+    return _failure('fleet_backup_outcome_unknown') if $raised || !$closed
+        || ref($receipt) ne 'HASH';
+    return $receipt;
+}
+
+sub _prove_fleet_backup_retained_locked {
+    my ($self, $row, $planned_id) = @_;
+    my ($account, $manifest, $changed) = $self->_fleet_backup_target_recheck_locked($row);
+    return _failure('target_changed') if $changed;
+    my ($directory, $state) = $self->_backup_directory($account, 0);
+    return _failure('fleet_backup_outcome_unknown') if !$directory || $state ne 'ready';
+    my @directory_before = lstat($directory);
+    my ($backup_lock) = $self->_acquire_backup_lock($directory, 1);
+    return _failure('fleet_backup_outcome_unknown') if !defined($backup_lock);
+    my $proved = eval {
+        $self->_fleet_retained_snapshot_locked($row, $planned_id, $account,
+            $manifest, $directory, \@directory_before)
+    };
+    my $raised = $@;
+    my $closed = close($backup_lock);
+    return _failure('fleet_backup_outcome_unknown') if $raised || !$closed || !$proved;
+    return { success => JSON::PP::true, retained => JSON::PP::true,
+        backup => { id => $planned_id }, version => 1 };
+}
+
+# Scalar readdir with an errno check is intentional. The older shared backup
+# readers use list-context readdir and cannot be trusted as sole proof until
+# their separate fail-closed fix lands. No lock or directory is created here.
+sub _fleet_retained_names_locked {
+    my ($self, $directory, $account, $planned_id) = @_;
+    opendir(my $handle, $directory) or return 0;
+    my @names;
+    $! = 0;
+    while (defined(my $name = readdir($handle))) {
+        push @names, $name if $name ne '.' && $name ne '..';
+        if (@names > 5) { closedir($handle); return 0 }
+        $! = 0;
+    }
+    my $read_ok = $! == 0;
+    my $closed = closedir($handle);
+    return 0 if !$read_ok || !$closed;
+    my $snapshots = 0;
+    my $found = 0;
+    for my $name (@names) {
+        next if $name eq 'backup.lock' || $name eq '.backup-transaction.json';
+        return 0 if $name !~ /\Asnapshot-([0-9]{10})-[a-f0-9]{8}[.]rdb\z/
+            || $1 > time + 300;
+        ++$snapshots;
+        $found = 1 if $name eq $planned_id;
+        my @st = lstat(File::Spec->catfile($directory, $name));
+        return 0 if !@st || !S_ISREG($st[2])
+            || $st[4] != $self->{expected_owner_uid} || $st[5] != $account->{gid}
+            || $st[3] != 1 || ($st[2] & 07777) != 0640
+            || $st[7] < 1 || $st[7] > $MAX_BACKUP_BYTES;
+    }
+    return $found && $snapshots <= $MAX_BACKUPS_PER_ACCOUNT ? 1 : 0;
+}
+
+sub _fleet_retained_snapshot_locked {
+    my ($self, $row, $planned_id, $account, $manifest, $directory, $directory_before) = @_;
+    my $directory_unchanged = sub {
+        my ($current, $state) = $self->_backup_directory($account, 0);
+        return 0 if !$current || $state ne 'ready' || $current ne $directory;
+        my @st = lstat($directory);
+        return @st && $st[0] == $directory_before->[0]
+            && $st[1] == $directory_before->[1] ? 1 : 0;
+    };
+    return 0 if !$directory_unchanged->();
+    my $transaction = $self->_backup_transaction($directory, $account);
+    my (undef, $journal_state) = $transaction->read();
+    return 0 if $journal_state ne 'valid'
+        || $transaction->status() ne 'ready'
+        || !$self->_fleet_retained_names_locked($directory, $account, $planned_id);
+    my $path = File::Spec->catfile($directory, $planned_id);
+    my @named = lstat($path);
+    return 0 if !@named || !S_ISREG($named[2])
+        || $named[4] != $self->{expected_owner_uid} || $named[5] != $account->{gid}
+        || $named[3] != 1 || ($named[2] & 07777) != 0640
+        || $named[7] < 1 || $named[7] > $MAX_BACKUP_BYTES;
+    sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or return 0;
+    my @opened = stat($file);
+    my $valid = @opened && _fleet_same_snapshot(\@named, \@opened);
+    my $first_digest;
+    if ($valid) {
+        $first_digest = _fleet_snapshot_digest($file, $named[7]);
+        $valid = 0 if !defined($first_digest);
+    }
+    $valid = 0 if !$valid || !$self->_run_rdb_check($manifest->{backend}, $path, $account);
+    my $last_digest;
+    if ($valid) {
+        $valid = seek($file, 0, 0) ? 1 : 0;
+        $last_digest = _fleet_snapshot_digest($file, $named[7]) if $valid;
+        $valid = 0 if !defined($last_digest) || $first_digest ne $last_digest;
+    }
+    my @after_open = stat($file);
+    my @after_named = lstat($path);
+    $valid = 0 if !@after_open || !@after_named
+        || !_fleet_same_snapshot(\@named, \@after_open)
+        || !_fleet_same_snapshot(\@named, \@after_named);
+    close($file) or $valid = 0;
+    return 0 if !$valid || !$directory_unchanged->()
+        || !$self->_fleet_retained_names_locked($directory, $account, $planned_id)
+        || $transaction->status() ne 'ready';
+    my (undef, $journal_after) = $transaction->read();
+    return 0 if $journal_after ne 'valid';
+    my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
+    return $changed ? 0 : 1;
+}
+
+sub _fleet_same_snapshot {
+    my ($left, $right) = @_;
+    return 0 if ref($left) ne 'ARRAY' || ref($right) ne 'ARRAY'
+        || @{$left} < 11 || @{$right} < 11;
+    for my $field (0, 1, 2, 3, 4, 5, 7, 9, 10) {
+        return 0 if $left->[$field] != $right->[$field];
+    }
+    return 1;
+}
+
+sub _fleet_snapshot_digest {
+    my ($file, $expected_bytes) = @_;
+    return undef if !$file || !$expected_bytes || $expected_bytes > $MAX_BACKUP_BYTES;
+    my $digest = Digest::SHA->new(256);
+    my $total = 0;
+    while (1) {
+        my $read = sysread($file, my $buffer, 65536);
+        return undef if !defined($read);
+        last if $read == 0;
+        $total += $read;
+        return undef if $total > $expected_bytes;
+        $digest->add($buffer);
+    }
+    return $total == $expected_bytes ? $digest->hexdigest : undef;
+}
+
 sub _create_backup_public_locked {
     my ($self, $account) = @_;
     my $manifest = $self->_read_manifest($account);
@@ -2807,13 +2959,16 @@ sub _create_backup_public_locked {
 }
 
 sub _acquire_backup_lock {
-    my ($self, $directory, $read_only) = @_;
+    my ($self, $directory, $existing_only) = @_;
     my $lock_path = File::Spec->catfile($directory, 'backup.lock');
     my $lock;
-    my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
+    my $flags = $existing_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
     return (undef, 'backup_storage_unavailable') if !sysopen($lock, $lock_path, $flags, 0600);
     my @lock_stat = stat($lock);
-    if (!@lock_stat || !S_ISREG($lock_stat[2]) || $lock_stat[4] != $self->{expected_owner_uid}
+    my @path_stat = lstat($lock_path);
+    if (!@lock_stat || !@path_stat || !S_ISREG($lock_stat[2])
+        || $lock_stat[0] != $path_stat[0] || $lock_stat[1] != $path_stat[1]
+        || $lock_stat[4] != $self->{expected_owner_uid}
         || $lock_stat[5] != $self->{expected_owner_uid} || $lock_stat[3] != 1 || ($lock_stat[2] & 0777) != 0600) {
         close($lock);
         return (undef, 'backup_storage_unavailable');
