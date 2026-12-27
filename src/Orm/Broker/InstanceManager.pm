@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Errno qw(ENOENT);
 use Cwd qw(realpath);
+use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY :mode :flock);
 use IO::Handle ();
@@ -11,6 +12,7 @@ use IO::Socket::UNIX;
 use JSON::PP ();
 use MIME::Base64 qw(encode_base64);
 use POSIX qw(WNOHANG _exit setgid setuid);
+use Scalar::Util qw(refaddr);
 use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Orm::Broker::BackendPolicy;
@@ -117,6 +119,7 @@ sub new {
             );
         },
         backup_fault => $args{backup_fault},
+        fleet_backup_admissions => {},
         atomic_write_call => $args{atomic_write_call},
         atomic_commit => $args{atomic_commit},
     }, $class;
@@ -2612,6 +2615,157 @@ sub release_backup_reservation {
     return $self->{backup_rate_ledger}->release($reservation);
 }
 
+# The worker keeps one validated shared maintenance admission across rate
+# reservation, its durable job claim, and the account operation. This scope
+# deliberately does not reacquire admission behind a waiting updater.
+sub with_fleet_backup_admission {
+    my ($self, $callback) = @_;
+    return _failure('invalid_request') if $> != 0 || ref($callback) ne 'CODE';
+    my $handle = eval { $self->{backup_admission_call}->() };
+    return _failure('backup_storage_unavailable') if !$handle || !defined(fileno($handle));
+    my $token = bless {}, 'Orm::Broker::InstanceManager::FleetAdmission';
+    my $address = refaddr($token);
+    $self->{fleet_backup_admissions}->{$address} = $token;
+    my $response = eval { $callback->($token) };
+    my $raised = $@;
+    delete $self->{fleet_backup_admissions}->{$address};
+    my $closed = close($handle);
+    return _failure('backup_storage_unavailable') if $raised || !$closed
+        || ref($response) ne 'HASH';
+    return $response;
+}
+
+sub _fleet_admission_held {
+    my ($self, $token) = @_;
+    return 0 if ref($token) ne 'Orm::Broker::InstanceManager::FleetAdmission';
+    my $address = refaddr($token);
+    return exists($self->{fleet_backup_admissions}->{$address})
+        && refaddr($self->{fleet_backup_admissions}->{$address}) == $address ? 1 : 0;
+}
+
+sub reserve_fleet_backup_target {
+    my ($self, $account, $admission) = @_;
+    return { status => 'unavailable' } if !$self->_fleet_admission_held($admission)
+        || !_valid_account($account) || $account->{gid} == 0;
+    return $self->{backup_rate_ledger}->reserve([$account]);
+}
+
+sub _valid_fleet_backup_row {
+    my ($row) = @_;
+    return 0 if ref($row) ne 'HASH'
+        || join(',', sort keys %{$row}) ne join(',', sort qw(
+            backend classification dev effective_retention gid ino manifest_sha256
+            name reason retention uid
+        ));
+    return 0 if ($row->{classification} // '') ne 'eligible'
+        || ($row->{reason} // '') ne 'none'
+        || ($row->{name} // '') !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+        || !_is_integer($row->{uid}) || $row->{uid} < 1 || $row->{uid} > 4_294_967_295
+        || !_is_integer($row->{gid}) || $row->{gid} < 1 || $row->{gid} > 4_294_967_295
+        || ($row->{backend} // '') !~ /\A(?:redis|valkey)\z/
+        || ($row->{manifest_sha256} // '') !~ /\A[a-f0-9]{64}\z/
+        || !_is_integer($row->{retention}) || $row->{retention} < 2 || $row->{retention} > 3
+        || !_is_integer($row->{effective_retention})
+        || $row->{effective_retention} < 1 || $row->{effective_retention} > 3;
+    for my $field (qw(dev ino)) {
+        my $value = $row->{$field};
+        return 0 if !defined($value) || ref($value)
+            || $value !~ /\A[1-9][0-9]{0,19}\z/
+            || (length($value) == 20 && $value gt '18446744073709551615');
+    }
+    return 1;
+}
+
+sub _fleet_manifest_sha256 {
+    my ($manifest) = @_;
+    return undef if ref($manifest) ne 'HASH';
+    my %identity = map { $_ => $manifest->{$_} }
+        grep { exists($manifest->{$_}) }
+        qw(version backend uid gid config data socket preset provisioned_defaults settings);
+    return sha256_hex(JSON::PP->new->canonical(1)->encode(\%identity));
+}
+
+sub _valid_fleet_planned_id {
+    my ($planned_id) = @_;
+    return 0 if !defined($planned_id) || ref($planned_id)
+        || $planned_id !~ /\Asnapshot-([0-9]{10})-[a-f0-9]{8}[.]rdb\z/;
+    my $seconds = 0 + $1;
+    my $now = time;
+    return $seconds >= $now - 300 && $seconds <= $now + 300 ? 1 : 0;
+}
+
+# Called only while the matching instance operation lock is held. The cPanel
+# resolver and every preflight property are read again; external account
+# changes are not assumed to honor ORM's lock.
+sub _fleet_backup_target_recheck_locked {
+    my ($self, $row) = @_;
+    return (undef, undef, 'target_changed') if !$self->{resolver}
+        || !eval { $self->{resolver}->can('resolve_name') };
+    my $account = eval { $self->{resolver}->resolve_name($row->{name}) };
+    return (undef, undef, 'target_changed') if !_valid_account($account)
+        || $account->{name} ne $row->{name}
+        || $account->{uid} != $row->{uid} || $account->{gid} != $row->{gid};
+    my @instance = lstat($self->_account_config_dir($row->{name}));
+    return (undef, undef, 'target_changed') if !@instance || !S_ISDIR($instance[2])
+        || $instance[4] != $self->{expected_owner_uid} || $instance[5] != $row->{gid}
+        || ($instance[2] & 0027) != 0
+        || "$instance[0]" ne "$row->{dev}" || "$instance[1]" ne "$row->{ino}";
+    my $manifest = eval { $self->_read_manifest($account) };
+    return (undef, undef, 'target_changed') if ref($manifest) ne 'HASH'
+        || ($manifest->{backend} // '') ne $row->{backend}
+        || (_fleet_manifest_sha256($manifest) // '') ne $row->{manifest_sha256};
+    my $policy = eval { $self->{provider_policy}->effective_for($account) };
+    return (undef, undef, 'target_changed') if ref($policy) ne 'HASH'
+        || !$policy->{enabled}
+        || ($policy->{backup_retention} // '') ne $row->{retention}
+        || ($policy->{mode} // '') !~ /\A(?:report-only|warn|enforce)\z/;
+    my $retention = $manifest->{version} >= 3
+        ? $manifest->{provisioned_defaults}->{backup_retention} : $policy->{backup_retention};
+    my $effective = $policy->{mode} eq 'enforce' ? $retention : $MAX_BACKUPS_PER_ACCOUNT;
+    return (undef, undef, 'target_changed') if !_is_integer($effective)
+        || $effective != $row->{effective_retention};
+    my ($active, $state) = eval { $self->_systemctl('is-active', $self->_unit_name($row->{name})) };
+    return (undef, undef, 'target_changed') if !$active || $state ne 'active';
+    return ($account, $manifest, undef);
+}
+
+# This entry point is not in the broker protocol. The future worker must first
+# persist a per-target in_progress claim with the planned ID while holding the
+# admission scope. A consumed rate token is deliberately not refunded.
+sub create_fleet_backup_target {
+    my ($self, $row, $planned_id, $reservation, $admission) = @_;
+    return _failure('invalid_request') if !_valid_fleet_backup_row($row)
+        || !_valid_fleet_planned_id($planned_id);
+    return _failure('backup_storage_unavailable') if !$self->_fleet_admission_held($admission)
+        || !defined($reservation);
+    my $expected = { name => $row->{name}, uid => $row->{uid}, gid => $row->{gid} };
+    return _failure('backup_storage_unavailable')
+        if !$self->{backup_rate_ledger}->consume($reservation, $expected);
+    my $instance_lock = $self->_acquire_instance_lock($expected);
+    return _failure('operation_in_progress') if !defined($instance_lock);
+    my ($account, $manifest, $error) = $self->_fleet_backup_target_recheck_locked($row);
+    if ($error) { close($instance_lock); return _failure($error) }
+    my ($directory, $directory_state) = $self->_backup_directory($account, 1);
+    if (!$directory || $directory_state ne 'ready') {
+        close($instance_lock);
+        return _failure('backup_storage_unavailable');
+    }
+    my ($backup_lock, $lock_error) = $self->_acquire_backup_lock($directory);
+    if (!defined($backup_lock)) { close($instance_lock); return _failure($lock_error) }
+    my $response = eval {
+        $self->_create_backup_locked($account, $manifest, $directory, undef, undef, $planned_id)
+    };
+    my $raised = $@;
+    my (undef, undef, $changed) = $self->_fleet_backup_target_recheck_locked($row);
+    my $closed_backup = close($backup_lock);
+    my $closed_instance = close($instance_lock);
+    return _failure('fleet_backup_outcome_unknown') if $raised || $changed
+        || !$closed_backup || !$closed_instance || ref($response) ne 'HASH'
+        || ($response->{success} && (ref($response->{backup}) ne 'HASH'
+            || ($response->{backup}->{id} // '') ne $planned_id));
+    return $response;
+}
+
 sub _create_backup_public_locked {
     my ($self, $account) = @_;
     my $manifest = $self->_read_manifest($account);
@@ -2657,13 +2811,15 @@ sub _backup_transaction {
 }
 
 sub _create_backup_locked {
-    my ($self, $account, $manifest, $directory, $preserve_id, $allowed_restore_stage) = @_;
+    my ($self, $account, $manifest, $directory, $preserve_id, $allowed_restore_stage, $planned_id) = @_;
     my $transaction = $self->_backup_transaction($directory, $account);
     return _failure('backup_recovery_required')
         if $transaction->status($allowed_restore_stage) ne 'ready';
     my $existing = $self->_read_backup_entries($directory, $account);
     return _failure('backup_storage_unavailable') if ref($existing) ne 'ARRAY'
         || @{$existing} > $MAX_BACKUPS_PER_ACCOUNT;
+    return _failure('backup_storage_unavailable') if defined($planned_id)
+        && grep { $_->{id} ge $planned_id } @{$existing};
     my $effective_policy = $self->{provider_policy}->effective_for($account);
     return _failure('provider_policy_unavailable') if ref($effective_policy) ne 'HASH';
     my $retention = $manifest->{version} >= 3
@@ -2676,10 +2832,13 @@ sub _create_backup_locked {
     return _failure('backup_retention_failed')
         if defined($preserve_id) && $retention_limit < 2;
     my $created_at = time;
+    return _failure('invalid_request') if defined($planned_id)
+        && !_valid_fleet_planned_id($planned_id);
     my $backup_id;
     my $temporary;
     for (1 .. 3) {
-        $backup_id = sprintf('snapshot-%010d-%08x.rdb', $created_at, int(rand(4294967296)));
+        $backup_id = defined($planned_id) ? $planned_id
+            : sprintf('snapshot-%010d-%08x.rdb', $created_at, int(rand(4294967296)));
         $temporary = File::Spec->catfile($directory, '.snapshot-' . $$ . '-' . sprintf('%08x', int(rand(4294967296))) . '.tmp');
         last if !-e $temporary && !-l $temporary && !-e File::Spec->catfile($directory, $backup_id)
             && !-l File::Spec->catfile($directory, $backup_id);
