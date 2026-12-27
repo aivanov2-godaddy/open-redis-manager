@@ -238,6 +238,9 @@ sub _scan {
     my $identity = {
         account => $account->{name}, uid => 0 + $account->{uid}, gid => 0 + $account->{gid},
         backend => $manifest->{backend}, directory_dev => "$dir[0]", directory_ino => "$dir[1]",
+        manifest => { map { $_ => $manifest->{$_} }
+            grep { exists($manifest->{$_}) }
+            qw(version backend uid gid config data socket preset provisioned_defaults settings) },
         record => $record, files => \%evidence,
     };
     my $digest = sha256_hex(JSON::PP->new->canonical->encode($identity));

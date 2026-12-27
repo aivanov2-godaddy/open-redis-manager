@@ -29,8 +29,11 @@ my $stage = '.snapshot-1234-dddddddd.tmp';
 {
     package LocalManager;
     use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_NOFOLLOW :flock);
-    sub new { my ($class, $directory) = @_; bless { directory => $directory, expected_owner_uid => 0, events => [] }, $class }
-    sub _read_manifest { push @{$_[0]->{events}}, 'manifest'; return { backend => 'redis' } }
+    sub new { my ($class, $directory) = @_; bless {
+        directory => $directory, expected_owner_uid => 0, events => [],
+        manifest => { backend => 'redis', settings => { memory_mib => 8 } },
+    }, $class }
+    sub _read_manifest { push @{$_[0]->{events}}, 'manifest'; return $_[0]->{manifest} }
     sub _backup_directory { push @{$_[0]->{events}}, 'directory'; return ($_[0]->{directory}, 'ready') }
     sub _lock {
         my ($path, $read_only) = @_;
@@ -184,6 +187,15 @@ sub archived {
     $resolver->{uid} = 1001;
     ok(!$recovery->apply('ormfixture', 'abort', $digest)->{success}, 'account UID reuse fails closed');
     ok(-f File::Spec->catfile($directory, '.backup-transaction.json'), 'reuse retains journal');
+}
+{
+    my ($recovery, undef, $directory, undef, undef, $manager) = fixture(phase => 'prepared', stage => 1);
+    my $digest = $recovery->preview('ormfixture')->{digest};
+    $manager->{manifest}->{settings}->{memory_mib} = 16;
+    is($recovery->apply('ormfixture', 'abort', $digest)->{error}, 'recovery_state_changed',
+        'same-backend settings change invalidates preview');
+    ok(-f File::Spec->catfile($directory, '.backup-transaction.json'),
+        'settings drift rejection retains journal');
 }
 {
     my ($recovery, undef, $directory, $parent) = fixture(phase => 'prepared', stage => 1);
