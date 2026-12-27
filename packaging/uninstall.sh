@@ -82,7 +82,14 @@ capture_service_activity() {
 }
 
 restore_timer_state() {
-    local unit="$1" enabled_before="$2" active_before="$3" enabled active
+    local unit="$1" enabled_before="$2" active_before="$3" enabled active expected
+    case "$unit" in
+        orm-fleet-backup-step.timer) expected="$ORM_FLEET_BACKUP_STEP_TIMER" ;;
+        orm-provider-events.timer) expected="$ORM_PROVIDER_EVENTS_TIMER" ;;
+        orm-podman-metrics.timer) expected="$ORM_PODMAN_METRICS_TIMER" ;;
+        *) return 1 ;;
+    esac
+    orm_uninstall_transaction_unit_origin_safe "$unit" "$expected" || return 1
     "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1
     case "$enabled_before" in
         enabled) "$ORM_SYSTEMCTL" enable "$unit" >/dev/null 2>&1 || return 1 ;;
@@ -99,7 +106,13 @@ restore_timer_state() {
 }
 
 restore_service_activity() {
-    local unit="$1" active_before="$2" active
+    local unit="$1" active_before="$2" active expected
+    case "$unit" in
+        orm-provider-events.service) expected="$ORM_PROVIDER_EVENTS_SERVICE" ;;
+        orm-podman-metrics.service) expected="$ORM_PODMAN_METRICS_SERVICE" ;;
+        *) return 1 ;;
+    esac
+    orm_uninstall_transaction_unit_origin_safe "$unit" "$expected" || return 1
     "$ORM_SYSTEMCTL" stop "$unit" >/dev/null 2>&1 || return 1
     if [[ "$active_before" == active ]]; then
         "$ORM_SYSTEMCTL" start "$unit" >/dev/null 2>&1 || return 1
@@ -109,39 +122,60 @@ restore_service_activity() {
 }
 
 restore_uninstalled_files() {
-    local key source target mode saved rollback_failed=0
+    local key source target mode saved workspace="$(orm_uninstall_transaction_path)"
+    # Admit the entire target set before writing any file. A later actor may
+    # recreate an unlinked path; never replace it with an old rollback copy.
+    orm_uninstall_transaction_validate_snapshot || return 1
+    while IFS='|' read -r key source target mode; do
+        orm_uninstall_transaction_target_matches_snapshot "$key" "$target" "$mode" yes || return 1
+    done < <(orm_package_file_map)
+    orm_uninstall_transaction_target_matches_snapshot install_manifest "$ORM_INSTALL_MANIFEST" 600 yes || return 1
+    local dynamicui="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui" external_key
+    for external_key in dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
+        orm_uninstall_transaction_target_matches_snapshot "$external_key" \
+            "$dynamicui/$external_key.conf" 644 yes || return 1
+    done
+    restore_snapshot_if_absent() {
+        local restore_key="$1" restore_target="$2" restore_mode="$3" restore_temp
+        orm_uninstall_transaction_target_matches_snapshot \
+            "$restore_key" "$restore_target" "$restore_mode" yes || return 1
+        [[ "$ORM_UNINSTALL_TX_TARGET_PRESENT" == 1 ]] || return 0
+        [[ ! -e "$restore_target" && ! -L "$restore_target" ]] || return 0
+        restore_temp="$(mktemp "$(dirname -- "$restore_target")/.orm-rollback.XXXXXXXX")" || return 1
+        if ! cp -- "$workspace/files/$restore_key" "$restore_temp" \
+            || ! chown root:root -- "$restore_temp" \
+            || ! chmod "$restore_mode" -- "$restore_temp" \
+            || ! cmp -s -- "$workspace/files/$restore_key" "$restore_temp" \
+            || ! sync -f "$restore_temp" \
+            || ! ln -- "$restore_temp" "$restore_target"; then
+            rm -f -- "$restore_temp"
+            return 1
+        fi
+        rm -f -- "$restore_temp" || return 1
+        sync -f "$(dirname -- "$restore_target")" || return 1
+        orm_uninstall_transaction_target_matches_snapshot "$restore_key" "$restore_target" "$restore_mode"
+    }
     while IFS='|' read -r key source target mode; do
         [[ "$key" == whm_appconfig ]] && continue
-        if [[ -f "$backup_root/$key" && ! -L "$backup_root/$key" ]]; then
-            mkdir -p -- "$(dirname -- "$target")" || { rollback_failed=1; continue; }
-            saved="$(mktemp "$(dirname -- "$target")/.orm-rollback.XXXXXXXX")" || { rollback_failed=1; continue; }
-            cp -a -- "$backup_root/$key" "$saved" && mv -f -- "$saved" "$target" || rollback_failed=1
-        elif [[ -e "$target" || -L "$target" ]]; then
-            if [[ -f "$target" && ! -L "$target" ]] && cmp -s -- "$source" "$target"; then
-                rm -f -- "$target" || rollback_failed=1
-            else
-                rollback_failed=1
-            fi
-        fi
+        restore_snapshot_if_absent "$key" "$target" "$mode" || return 1
     done < <(orm_package_file_map)
-
-    if [[ -f "$backup_root/install_manifest" && ! -L "$backup_root/install_manifest" ]]; then
-        saved="$(mktemp "$(dirname -- "$ORM_INSTALL_MANIFEST")/.orm-rollback.XXXXXXXX")" || rollback_failed=1
-        if [[ -n "$saved" ]]; then
-            cp -a -- "$backup_root/install_manifest" "$saved" && mv -f -- "$saved" "$ORM_INSTALL_MANIFEST" || rollback_failed=1
-        fi
-    elif [[ -e "$ORM_INSTALL_MANIFEST" || -L "$ORM_INSTALL_MANIFEST" ]]; then
-        rm -f -- "$ORM_INSTALL_MANIFEST" || rollback_failed=1
-    fi
-    return "$rollback_failed"
+    restore_snapshot_if_absent install_manifest "$ORM_INSTALL_MANIFEST" 600
 }
 
 rollback_uninstall() {
     local rollback_failed=0 registration_status
     if [[ "$files_touched" -eq 1 ]]; then
-        restore_uninstalled_files || rollback_failed=1
+        restore_uninstalled_files || {
+            printf 'ORM uninstaller: rollback found unknown package or registration bytes; durable recovery is required.\n' >&2
+            return 1
+        }
     fi
     if [[ "$cpanel_changed" -eq 1 ]]; then
+        local dynamicui="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui" external_key
+        for external_key in dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
+            orm_uninstall_transaction_target_matches_snapshot "$external_key" \
+                "$dynamicui/$external_key.conf" 644 yes || return 1
+        done
         if orm_install_cpanel_plugin_registration "$archive" --theme "$ORM_CPanel_THEME" >/dev/null 2>&1; then
             orm_refresh_cpanel_icon_sprite_cache_key
         else
@@ -149,6 +183,8 @@ rollback_uninstall() {
         fi
     fi
     if [[ "$whm_registered" -eq 1 ]]; then
+        orm_uninstall_transaction_target_matches_snapshot whm_appconfig "$ORM_APPCONFIG" 600 yes \
+            || return 1
         if orm_registration_state; then
             if [[ ! -f "$ORM_APPCONFIG" || -L "$ORM_APPCONFIG" ]]; then
                 "$ORM_UNREGISTER_APPCONFIG" open_redis_manager >/dev/null 2>&1 || rollback_failed=1
@@ -201,13 +237,19 @@ rollback_uninstall() {
     fi
     if [[ "$rollback_failed" -eq 0 ]]; then
         if [[ "$broker_stopped" -eq 1 ]] || ! orm_broker_state_matches_initial; then
-            orm_restore_broker_state >/dev/null 2>&1 || rollback_failed=1
+            if orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT"; then
+                orm_restore_broker_state >/dev/null 2>&1 || rollback_failed=1
+            else
+                rollback_failed=1
+            fi
         fi
         if [[ "$rollback_failed" -eq 0 && "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
             orm_wait_for_broker_socket || rollback_failed=1
         fi
     elif [[ -f "$ORM_BROKER_UNIT" ]]; then
-        "$ORM_SYSTEMCTL" disable --now orm-broker.service >/dev/null 2>&1 || true
+        if orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT"; then
+            "$ORM_SYSTEMCTL" disable --now orm-broker.service >/dev/null 2>&1 || true
+        fi
     fi
     if [[ "$rollback_failed" -ne 0 ]]; then
         printf 'ORM uninstaller: rollback was incomplete; the broker was left in its current state. Recovery files retained at %s.\n' "$backup_root" >&2

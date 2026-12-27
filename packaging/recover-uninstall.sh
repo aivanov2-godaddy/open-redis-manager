@@ -127,12 +127,34 @@ assert_absent_units_safe() {
         fi
     done
 }
+fixed_unit_path() {
+    case "$1" in
+        orm-fleet-backup-step.timer) printf '%s\n' "$ORM_FLEET_BACKUP_STEP_TIMER" ;;
+        orm-fleet-backup-step.service) printf '%s\n' "$ORM_FLEET_BACKUP_STEP_SERVICE" ;;
+        orm-provider-events.timer) printf '%s\n' "$ORM_PROVIDER_EVENTS_TIMER" ;;
+        orm-provider-events.service) printf '%s\n' "$ORM_PROVIDER_EVENTS_SERVICE" ;;
+        orm-podman-metrics.timer) printf '%s\n' "$ORM_PODMAN_METRICS_TIMER" ;;
+        orm-podman-metrics.service) printf '%s\n' "$ORM_PODMAN_METRICS_SERVICE" ;;
+        orm-broker.service) printf '%s\n' "$ORM_BROKER_UNIT" ;;
+        *) return 1 ;;
+    esac
+}
+assert_fixed_unit_origins_safe() {
+    local unit path
+    for unit in orm-fleet-backup-step.timer orm-fleet-backup-step.service \
+        orm-provider-events.timer orm-provider-events.service \
+        orm-podman-metrics.timer orm-podman-metrics.service orm-broker.service; do
+        path="$(fixed_unit_path "$unit")" || return 1
+        orm_uninstall_transaction_unit_origin_safe "$unit" "$path" || return 1
+    done
+}
 
 assert_targets_known || orm_die 'a package target or source release is unknown; no recovery mutation was made.'
 assert_external_known || orm_die 'cPanel Jupiter registration state is unknown; no recovery mutation was made.'
 assert_whm_known || orm_die 'WHM AppConfig state is unknown; no recovery mutation was made.'
 assert_hooks_known || orm_die 'account-hook registration state is unknown; no recovery mutation was made.'
 assert_absent_units_safe || orm_die 'a baseline-absent ORM unit is loaded or unsafe; no recovery mutation was made.'
+assert_fixed_unit_origins_safe || orm_die 'an ORM unit is loaded from an unknown systemd source; no recovery mutation was made.'
 if orm_active_instance_units_exist; then
     orm_die 'an ORM-managed instance unit is active; recovery is unsafe.'
 else
@@ -149,6 +171,9 @@ orm_uninstall_transaction_write_phase restore-intent \
 # Quiesce only fixed ORM units. The admission descriptor remains held until exit.
 for unit in orm-fleet-backup-step.timer orm-provider-events.timer orm-podman-metrics.timer \
     orm-provider-events.service orm-podman-metrics.service orm-broker.service; do
+    unit_path="$(fixed_unit_path "$unit")" || orm_die 'unknown ORM unit before recovery stop.'
+    orm_uninstall_transaction_unit_origin_safe "$unit" "$unit_path" \
+        || orm_die "unit origin changed before recovery stop: $unit"
     active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
     case "$active" in
         active) "$ORM_SYSTEMCTL" stop "$unit" || orm_die "could not stop $unit for recovery." ;;
@@ -193,6 +218,7 @@ exec {inventory_fd}<&-
 restore_saved_file install_manifest "$ORM_INSTALL_MANIFEST" 600 "$present" "$digest" \
     || orm_die 'could not safely restore the install manifest.'
 "$ORM_SYSTEMCTL" daemon-reload || orm_die 'could not reload ORM systemd units.'
+assert_fixed_unit_origins_safe || orm_die 'ORM unit origin changed after systemd reload.'
 
 # cPanel registration is regenerated only from the previously snapshotted archive.
 IFS='|' read -r cpanel_present cpanel_digest < <(record dynamicui_open_redis_manager)
@@ -265,7 +291,9 @@ if [[ "${ORM_UNINSTALL_TX_BASELINE[remove_hook]}" == 0 ]]; then
 fi
 
 restore_timer() {
-    local unit="$1" wanted_enabled="$2" wanted_active="$3" observed_enabled observed_active
+    local unit="$1" wanted_enabled="$2" wanted_active="$3" observed_enabled observed_active path
+    path="$(fixed_unit_path "$unit")" || return 1
+    orm_uninstall_transaction_unit_origin_safe "$unit" "$path" || return 1
     case "$wanted_enabled" in
         enabled) "$ORM_SYSTEMCTL" enable "$unit" || return 1 ;;
         enabled-runtime) "$ORM_SYSTEMCTL" enable --runtime "$unit" || return 1 ;;
@@ -278,7 +306,9 @@ restore_timer() {
     [[ "$observed_enabled" == "$wanted_enabled" && "$observed_active" == "$wanted_active" ]]
 }
 restore_service() {
-    local unit="$1" wanted_active="$2" observed_active
+    local unit="$1" wanted_active="$2" observed_active path
+    path="$(fixed_unit_path "$unit")" || return 1
+    orm_uninstall_transaction_unit_origin_safe "$unit" "$path" || return 1
     if [[ "$wanted_active" == active ]]; then "$ORM_SYSTEMCTL" start "$unit" || return 1; fi
     observed_active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
     [[ "$observed_active" == "$wanted_active" ]]
@@ -306,6 +336,8 @@ if [[ "${ORM_UNINSTALL_TX_BASELINE[fleet_timer_present]}" == 1 ]]; then
 fi
 IFS='|' read -r broker_present broker_digest < <(record broker_unit)
 if [[ "$broker_present" == 1 ]]; then
+    orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT" \
+        || orm_die 'broker unit origin changed before restoration.'
     case "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" in
         enabled) "$ORM_SYSTEMCTL" enable orm-broker.service ;;
         enabled-runtime) "$ORM_SYSTEMCTL" enable --runtime orm-broker.service ;;

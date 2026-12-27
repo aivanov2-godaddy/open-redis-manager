@@ -9,6 +9,20 @@ set -Eeuo pipefail
     printf 'Run this fixture as root on isolated Linux.\n' >&2
     exit 1
 }
+group=all
+if [[ $# -ne 0 ]]; then
+    [[ $# -eq 2 && "$1" == --group ]] || {
+        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission]\n' "$0" >&2
+        exit 2
+    }
+    group="$2"
+fi
+case "$group" in
+    all|gates|interruptions|drift|absent-units|external|admission) ;;
+    *) printf 'Unknown fixture group: %s\n' "$group" >&2; exit 2 ;;
+esac
+run_group() { [[ "$group" == all || "$group" == "$1" ]]; }
+checkpoint() { printf 'durable fixture checkpoint: %s\n' "$1"; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d /run/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
@@ -29,7 +43,7 @@ configure_case() {
     export TEST_CALLS="$TEST_ROOT/calls"
     export TEST_SYSTEMCTL_STATE="$TEST_ROOT/systemctl"
     export TEST_PLUGIN_STATE="$TEST_ROOT/plugin"
-    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0 TEST_KILL_AFTER_UNREGISTER_STATE=0 TEST_KILL_AFTER_REINSTALL=0 TEST_DRIFT_PACKAGE_TARGET=0
+    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0 TEST_KILL_AFTER_UNREGISTER_STATE=0 TEST_KILL_AFTER_REINSTALL=0 TEST_DRIFT_PACKAGE_TARGET=0 TEST_DRIFT_AFTER_UNLINK=0
     export TEST_FLEET_JOBS="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs"
     export TMPDIR="$TEST_ROOT/tmp"
     export ORM_CPANEL_ROOT="$TEST_ROOT/cpanel" ORM_CPanel_THEME=jupiter
@@ -115,6 +129,31 @@ case "$unit" in
     *) key=none; unit_file= ;;
 esac
 case "$1" in
+    show)
+        case "${3:-}" in
+            LoadState)
+                if [[ -f "$unit_file" || ( "$key" == broker && -f "$TEST_ROOT/foreign-broker-unit" ) \
+                    || ( "$key" == fleet && -f "$TEST_ROOT/foreign-fleet-unit" ) ]]; then
+                    printf 'loaded\n'
+                else
+                    printf 'not-found\n'
+                fi
+                ;;
+            FragmentPath)
+                if [[ "$key" == broker && -f "$TEST_ROOT/foreign-broker-unit" ]]; then
+                    printf '/usr/lib/systemd/system/orm-broker.service\n'
+                elif [[ "$key" == fleet && -f "$TEST_ROOT/foreign-fleet-unit" ]]; then
+                    printf '/usr/lib/systemd/system/orm-fleet-backup-step.timer\n'
+                elif [[ -f "$unit_file" ]]; then
+                    printf '%s\n' "$unit_file"
+                else
+                    printf '\n'
+                fi
+                ;;
+            SourcePath|DropInPaths) printf '\n' ;;
+            *) exit 2 ;;
+        esac
+        ;;
     list-units) exit 0 ;;
     list-unit-files)
         if [[ "$key" == broker && -f "$TEST_ROOT/foreign-broker-unit" ]]; then
@@ -161,6 +200,10 @@ case "$1" in
         ;;
     daemon-reload)
         if [[ "${TEST_KILL_AFTER_RELOAD:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
+        if [[ "${TEST_DRIFT_AFTER_UNLINK:-0}" == 1 && ! -e "$TEST_SYSTEMCTL_STATE.post-unlink-drift" ]]; then
+            printf 'foreign replacement\n' >"$ORM_BROKER_UNIT"
+            : >"$TEST_SYSTEMCTL_STATE.post-unlink-drift"
+        fi
         if [[ "$TEST_FAIL_RELOAD" == 1 && ! -e "$TEST_SYSTEMCTL_STATE.failed-once" ]]; then
             : >"$TEST_SYSTEMCTL_STATE.failed-once"
             exit 73
@@ -336,6 +379,8 @@ assert_preserved() {
 # A crash while copying snapshots can leave the workspace before `journal`
 # exists. The directory alone must block the full lifecycle, without changing
 # any package file or registration.
+if run_group gates; then
+checkpoint 'start incomplete-snapshot'
 configure_case incomplete-snapshot
 job_state complete
 before_digest="$(digest_tree)"
@@ -364,10 +409,12 @@ grep -q 'unresolved uninstall timer journal' "$TEST_ROOT/out"
 [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
 ! grep -q '^uninstall-plugin$' "$TEST_CALLS" 2>/dev/null
 assert_preserved
+checkpoint 'passed incomplete-snapshot'
 
 # A successful uninstall must retire its durable marker so a new install can
 # cross the ordinary lifecycle gate. A crash after terminal verification must
 # be recoverable without restoring the removed package.
+checkpoint 'start completed-retirement'
 configure_case completed-retirement
 job_state complete
 before_digest="$(digest_tree)"
@@ -377,7 +424,9 @@ bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 || {
 [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
 orm_no_unresolved_uninstall_timer_journal
 assert_preserved
+checkpoint 'passed completed-retirement'
 
+checkpoint 'start killed-after-removal-verified'
 configure_case killed-after-removal-verified
 job_state complete
 before_digest="$(digest_tree)"
@@ -404,9 +453,11 @@ bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
 [[ ! -e "$ORM_INSTALL_MANIFEST" ]]
 orm_no_unresolved_uninstall_timer_journal
 assert_preserved
+checkpoint 'passed killed-after-removal-verified'
 
 # The rename preceding tombstone deletion is terminal. A partial hidden
 # tombstone must not block reinstall, and explicit cleanup removes only it.
+checkpoint 'start tombstone-cleanup'
 install -d -o root -g root -m 0700 -- \
     "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345"
 printf 'residue\n' >"$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/partial"
@@ -438,6 +489,8 @@ bash "$TEST_ROOT/run-recovery.sh" --cleanup-retired >"$TEST_ROOT/cleanup-out" 2>
 }
 [[ ! -e "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345" ]]
 assert_preserved
+checkpoint 'passed tombstone-cleanup'
+fi
 
 assert_restored() {
     [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
@@ -452,7 +505,9 @@ assert_restored() {
     assert_preserved
 }
 
+if run_group interruptions; then
 for fault in plugin reload unregister unregister-residue reinstall; do
+    checkpoint "start killed-$fault"
     configure_case "killed-$fault"
     job_state complete
     before_digest="$(digest_tree)"
@@ -485,8 +540,12 @@ for fault in plugin reload unregister unregister-residue reinstall; do
         cat "$TEST_ROOT/recovery-out" >&2; exit 1;
     }
     assert_restored
+    checkpoint "passed killed-$fault"
 done
+fi
 
+if run_group drift; then
+checkpoint 'start target-drift-during-drain'
 configure_case target-drift-during-drain
 job_state complete
 before_digest="$(digest_tree)"
@@ -501,7 +560,30 @@ if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; 
 fi
 [[ "$(cat "$ORM_BROKER_UNIT")" == 'externally changed' ]]
 assert_preserved
+checkpoint 'passed target-drift-during-drain'
 
+checkpoint 'start target-recreated-before-rollback'
+configure_case target-recreated-before-rollback
+job_state complete
+before_digest="$(digest_tree)"
+if TEST_DRIFT_AFTER_UNLINK=1 TEST_FAIL_RELOAD=1 \
+    bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall ignored a failed reload after foreign target creation.\n' >&2; exit 1
+fi
+grep -q 'rollback found unknown package or registration bytes' "$TEST_ROOT/out"
+[[ "$(cat "$ORM_BROKER_UNIT")" == 'foreign replacement' ]]
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+! grep -q '^install-plugin$' "$TEST_CALLS"
+if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+    printf 'Recovery overwrote a foreign replacement.\n' >&2; exit 1
+fi
+[[ "$(cat "$ORM_BROKER_UNIT")" == 'foreign replacement' ]]
+assert_preserved
+checkpoint 'passed target-recreated-before-rollback'
+fi
+
+if run_group absent-units; then
+checkpoint 'start no-fleet-unit-loaded'
 configure_case no-fleet-unit-loaded
 job_state complete
 before_digest="$(digest_tree)"
@@ -512,7 +594,9 @@ fi
 grep -q 'without its package file is loaded or unsafe' "$TEST_ROOT/out"
 [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
 assert_preserved
+checkpoint 'passed no-fleet-unit-loaded'
 
+checkpoint 'start broker-unit-foreign'
 configure_case broker-unit-foreign
 job_state complete
 before_digest="$(digest_tree)"
@@ -528,7 +612,9 @@ grep -q 'without its package file is loaded or unsafe: orm-broker.service' "$TES
 [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
 ! grep -q '^disable --now orm-broker.service$' "$TEST_CALLS"
 assert_preserved
+checkpoint 'passed broker-unit-foreign'
 
+checkpoint 'start no-fleet-timer'
 configure_case no-fleet-timer
 job_state complete
 before_digest="$(digest_tree)"
@@ -550,7 +636,11 @@ bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
 ! grep -q '^stop orm-fleet-backup-step.timer$' "$TEST_CALLS"
 [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_APPCONFIG" ]]
 assert_preserved
+checkpoint 'passed no-fleet-timer'
+fi
 
+if run_group external; then
+checkpoint 'start unknown-external'
 configure_case unknown-external
 job_state complete
 before_digest="$(digest_tree)"
@@ -563,7 +653,28 @@ grep -q 'cPanel Jupiter registration state is unknown' "$TEST_ROOT/recovery-out"
 [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
 [[ ! -e "$TEST_PLUGIN_STATE" ]]
 assert_preserved
+checkpoint 'passed unknown-external'
 
+checkpoint 'start foreign-unit-after-unlink'
+configure_case foreign-unit-after-unlink
+job_state complete
+before_digest="$(digest_tree)"
+TEST_KILL_AFTER_RELOAD=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 || true
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" && ! -e "$ORM_BROKER_UNIT" ]]
+: >"$TEST_ROOT/foreign-broker-unit"
+printf 'active\n' >"$TEST_SYSTEMCTL_STATE.broker-active"
+if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+    printf 'Recovery stopped a foreign same-name broker unit.\n' >&2; exit 1
+fi
+grep -q 'loaded from an unknown systemd source' "$TEST_ROOT/recovery-out"
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" && ! -e "$ORM_BROKER_UNIT" ]]
+! grep -q '^stop orm-broker.service$' "$TEST_CALLS"
+assert_preserved
+checkpoint 'passed foreign-unit-after-unlink'
+fi
+
+if run_group admission; then
+checkpoint 'start occupied-admission'
 configure_case occupied-admission
 job_state complete
 before_digest="$(digest_tree)"
@@ -577,5 +688,7 @@ exec {held_admission_fd}>&-
 grep -q 'exclusive broker admission' "$TEST_ROOT/recovery-out"
 [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
 assert_preserved
+checkpoint 'passed occupied-admission'
+fi
 
-printf 'Durable uninstall SIGKILL, no-fleet, external-drift, and admission fixtures passed.\n'
+printf 'Durable uninstall fixture group %s passed.\n' "$group"

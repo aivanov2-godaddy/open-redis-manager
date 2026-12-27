@@ -796,7 +796,7 @@ orm_uninstall_transaction_validate_snapshot() {
 # Recheck the exact snapshotted target immediately before an unlink. This
 # catches changes during timer drain rather than trusting the initial preflight.
 orm_uninstall_transaction_target_matches_snapshot() {
-    local key="$1" target="$2" mode="$3" record present digest
+    local key="$1" target="$2" mode="$3" allow_absent="${4:-no}" record present digest
     record="$(awk -F'|' -v wanted="$key" '
         $1 == wanted { if (seen++) exit 2; print $2 "|" $3 }
         END { if (seen != 1) exit 1 }
@@ -804,13 +804,17 @@ orm_uninstall_transaction_target_matches_snapshot() {
     IFS='|' read -r present digest <<<"$record"
     ORM_UNINSTALL_TX_TARGET_PRESENT="$present"
     [[ ! -L "$target" ]] || return 1
+    orm_safe_root_owned_parent_chain "$target" || return 1
     if [[ "$present" == 0 ]]; then
         [[ "$digest" == absent && ! -e "$target" ]]
         return $?
     fi
+    if [[ "$allow_absent" == yes && ! -e "$target" ]]; then
+        [[ "$present" == 1 && "$digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+        return 0
+    fi
     [[ "$present" == 1 && "$digest" =~ ^[a-f0-9]{64}$ \
         && -f "$target" ]] || return 1
-    orm_safe_root_owned_parent_chain "$target" || return 1
     [[ "$(stat -c '%u:%g:%a:%h' -- "$target" 2>/dev/null)" == "0:0:$mode:1" \
         && "$(sha256sum -- "$target" | awk '{print $1}')" == "$digest" ]]
 }
@@ -874,6 +878,27 @@ orm_uninstall_transaction_absent_unit_safe() {
     enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
     [[ "$active" == inactive || "$active" == not-found ]] || return 1
     [[ "$enabled" == not-found ]]
+}
+
+# systemd may resolve a same-name vendor, generated, or runtime unit after the
+# package target disappears. Never stop or restart it unless the loaded native
+# fragment is the fixed ORM-owned path with no drop-ins or generator source.
+orm_uninstall_transaction_unit_origin_safe() {
+    local unit="$1" expected="$2" load fragment source dropins active
+    load="$("$ORM_SYSTEMCTL" show -p LoadState --value "$unit" 2>/dev/null)" || return 1
+    fragment="$("$ORM_SYSTEMCTL" show -p FragmentPath --value "$unit" 2>/dev/null)" || return 1
+    source="$("$ORM_SYSTEMCTL" show -p SourcePath --value "$unit" 2>/dev/null)" || return 1
+    dropins="$("$ORM_SYSTEMCTL" show -p DropInPaths --value "$unit" 2>/dev/null)" || return 1
+    [[ -z "$source" && -z "$dropins" ]] || return 1
+    case "$load" in
+        loaded) [[ "$fragment" == "$expected" ]] ;;
+        not-found)
+            [[ -z "$fragment" ]] || return 1
+            active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+            [[ "$active" == inactive || "$active" == not-found ]]
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 orm_uninstall_transaction_removed_state() {

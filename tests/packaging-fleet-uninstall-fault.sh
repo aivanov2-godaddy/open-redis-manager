@@ -131,6 +131,20 @@ case "$unit" in
     *) key=none; unit_file= ;;
 esac
 case "$1" in
+    show)
+        case "${3:-}" in
+            LoadState)
+                if [[ -f "$unit_file" ]]; then printf 'loaded\n'
+                else printf 'not-found\n'; fi
+                ;;
+            FragmentPath)
+                if [[ -f "$unit_file" ]]; then printf '%s\n' "$unit_file"
+                else printf '\n'; fi
+                ;;
+            SourcePath|DropInPaths) printf '\n' ;;
+            *) exit 2 ;;
+        esac
+        ;;
     list-units|list-unit-files) exit 0 ;;
     is-enabled)
         if [[ -n "$unit_file" && ! -f "$unit_file" ]]; then
