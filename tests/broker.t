@@ -30,6 +30,15 @@ chmod 0600, $maintenance_lock_path or die "could not secure maintenance lock fix
 my @maintenance_directory_stat = stat($maintenance_dir);
 my $maintenance_uid = $<;
 my $maintenance_gid = $maintenance_directory_stat[5];
+{
+    package Local::PermitBackupRate;
+    sub new { return bless {}, $_[0]; }
+    sub reserve {
+        my ($self, $accounts) = @_;
+        return { status => 'ok', tokens => { map { $_->{name} => bless({}, 'Local::PermitBackupRateToken') } @{$accounts} }, limited => {} };
+    }
+    sub consume { return 1; }
+}
 my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
     $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
 );
@@ -738,6 +747,8 @@ my $manager = Orm::Broker::InstanceManager->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
     expected_owner_uid => $<,
+    backup_rate_ledger => Local::PermitBackupRate->new(),
+    backup_admission_call => sub { open(my $admission, '<', $maintenance_lock_path); return $admission },
     restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
     binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },

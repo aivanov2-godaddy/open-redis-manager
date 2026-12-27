@@ -15,6 +15,7 @@ use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Orm::Broker::BackendPolicy;
 use Orm::Broker::BackupTransaction;
+use Orm::Broker::BackupRateLedger;
 use Orm::Broker::ProviderPolicy;
 use Sys::Syslog qw(:standard :macros);
 
@@ -107,6 +108,14 @@ sub new {
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
+        backup_rate_ledger => $args{backup_rate_ledger} // Orm::Broker::BackupRateLedger->new(),
+        backup_admission_call => $args{backup_admission_call} // sub {
+            require Orm::Broker::Server;
+            return Orm::Broker::Server::_acquire_maintenance_admission(
+                '/var/cpanel/orm/updates/maintenance.lock',
+                '/var/cpanel/orm/updates/maintenance.json', 0, 0
+            );
+        },
         backup_fault => $args{backup_fault},
         atomic_write_call => $args{atomic_write_call},
         atomic_commit => $args{atomic_commit},
@@ -2558,12 +2567,49 @@ sub backups {
 }
 
 sub create_backup {
-    my ($self, $account) = @_;
+    my ($self, $account, $reservation) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $admission = eval { $self->{backup_admission_call}->() };
+    return _failure('backup_storage_unavailable') if !$admission;
+    my $rate_error = $self->_reserve_backup_operation($account, $reservation);
+    if ($rate_error) { close($admission); return _failure($rate_error) }
     my $lock = $self->_acquire_instance_lock($account);
-    return _failure('operation_in_progress') if !defined($lock);
+    if (!defined($lock)) { close($admission); return _failure('operation_in_progress') }
     my $response = $self->_create_backup_public_locked($account);
     close($lock);
+    close($admission);
     return $response;
+}
+
+# The manager is the admission boundary even for a future worker that calls it
+# directly. A batch token can only be consumed by this manager's ledger once.
+sub _reserve_backup_operation {
+    my ($self, $account, $reservation) = @_;
+    if (defined($reservation)) {
+        return $self->{backup_rate_ledger}->consume($reservation, $account)
+            ? undef : 'backup_storage_unavailable';
+    }
+    my $result = $self->{backup_rate_ledger}->reserve([$account], 0);
+    return 'backup_storage_unavailable' if ref($result) ne 'HASH' || $result->{status} eq 'unavailable';
+    return 'rate_limited' if $result->{status} ne 'ok' || !$result->{tokens}->{$account->{name}};
+    return $self->{backup_rate_ledger}->consume($result->{tokens}->{$account->{name}}, $account)
+        ? undef : 'backup_storage_unavailable';
+}
+
+sub reserve_backup_batch {
+    my ($self, $accounts) = @_;
+    return { status => 'unavailable' } if ref($accounts) ne 'ARRAY'
+        || !@{$accounts} || @{$accounts} > 2 || grep { !_valid_account($_) } @{$accounts};
+    my $admission = eval { $self->{backup_admission_call}->() };
+    return { status => 'unavailable' } if !$admission;
+    my $result = $self->{backup_rate_ledger}->reserve($accounts, 1);
+    close($admission) or return { status => 'unavailable' };
+    return $result;
+}
+
+sub release_backup_reservation {
+    my ($self, $reservation) = @_;
+    return $self->{backup_rate_ledger}->release($reservation);
 }
 
 sub _create_backup_public_locked {
@@ -2733,11 +2779,17 @@ sub _create_backup_locked {
 }
 
 sub restore_backup {
-    my ($self, $account, $backup_id) = @_;
+    my ($self, $account, $backup_id, $reservation) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $admission = eval { $self->{backup_admission_call}->() };
+    return _failure('backup_storage_unavailable') if !$admission;
+    my $rate_error = $self->_reserve_backup_operation($account, $reservation);
+    if ($rate_error) { close($admission); return _failure($rate_error) }
     my $lock = $self->_acquire_instance_lock($account);
-    return _failure('operation_in_progress') if !defined($lock);
+    if (!defined($lock)) { close($admission); return _failure('operation_in_progress') }
     my $response = $self->_restore_backup_locked($account, $backup_id);
     close($lock);
+    close($admission);
     return $response;
 }
 
@@ -4491,6 +4543,7 @@ sub _generate_auth_secret {
 
 sub _valid_account {
     my ($account) = @_;
+    return 0 if ref($account) ne 'HASH';
     return 0 if !defined($account->{name}) || $account->{name} !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     return 0 if !defined($account->{uid}) || $account->{uid} !~ /\A[0-9]+\z/ || $account->{uid} == 0;
     return 0 if !defined($account->{gid}) || $account->{gid} !~ /\A[0-9]+\z/;
