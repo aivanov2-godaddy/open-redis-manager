@@ -6,6 +6,7 @@ use lib "$FindBin::Bin/../src";
 use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::PP ();
+use POSIX qw(_exit);
 use Orm::Broker::InstanceManager;
 
 if ($^O ne 'linux' || $> != 0) {
@@ -184,6 +185,17 @@ $manager->with_fleet_backup_admission(sub {
 });
 is($manager->create_fleet_backup_target($row, $planned_id, undef, $expired_admission)->{error},
     'backup_storage_unavailable', 'expired admission token cannot execute a target');
+my $fork_status = $manager->with_fleet_backup_admission(sub {
+    my ($admission) = @_;
+    my $pid = fork();
+    die 'fork failed' if !defined($pid);
+    if ($pid == 0) {
+        _exit($manager->_fleet_admission_held($admission) ? 1 : 0);
+    }
+    waitpid($pid, 0);
+    return { exit_status => $? >> 8 };
+});
+is($fork_status->{exit_status}, 0, 'admission token cannot be reused in a forked process');
 
 my $second_id = sprintf('snapshot-%010d-bbccddee.rdb', time);
 $manager->{mutate_identity_after_backup} = 1;
