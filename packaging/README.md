@@ -68,3 +68,5 @@ The cPanel `install.json` follows cPanel's documented groups/features model and 
 - [WHM PHP interface](https://api.docs.cpanel.net/guides/quickstart-development-guide/tutorial-create-a-new-whm-interface-in-php)
 - [WHM plugin installation scripts](https://api.docs.cpanel.net/guides/guide-to-whm-plugins/guide-to-whm-plugins-installation-scripts)
 - [WHM plugin uninstall](https://api.docs.cpanel.net/guides/guide-to-whm-plugins/guide-to-whm-plugins-uninstall-plugins)
+
+Interrupted uninstall recovery: a current-source uninstall uses a root-private durable transaction even without a fleet timer. Run `sudo bash packaging/recover-uninstall.sh --confirm` from the exact trusted source release when a retained `uninstall-transaction` workspace exists. A verified retirement residue can be cleaned with `sudo bash packaging/recover-uninstall.sh --cleanup-retired`. Do not use a partly removed installed script as recovery source; see [the recovery guide](../docs/guides/uninstall-timer-recovery.md).

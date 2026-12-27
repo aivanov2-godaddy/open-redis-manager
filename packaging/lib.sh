@@ -443,7 +443,7 @@ orm_no_unresolved_uninstall_timer_journal() {
     [[ ! -e "$root" ]] && return 0
     [[ -d "$root" && "$(stat -c '%u:%g:%a' -- "$root" 2>/dev/null)" == 0:0:700 ]] || return 1
     orm_safe_root_owned_parent_chain "$root" || return 1
-    for entry in "$root"/uninstall-timer-journal*; do
+    for entry in "$root"/uninstall-timer-journal* "$root"/uninstall-transaction*; do
         [[ ! -e "$entry" && ! -L "$entry" ]] || return 1
     done
 }
@@ -510,6 +510,391 @@ orm_uninstall_timer_journal_clear() {
     orm_uninstall_timer_journal_read || return 1
     rm -f -- "$path" || return 1
     sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
+}
+
+# The v2 uninstall workspace is durable and independent of /tmp. A directory
+# left during snapshotting is intentionally an unresolved lifecycle barrier.
+orm_uninstall_transaction_path() {
+    printf '%s/uninstall-transaction\n' "$ORM_UPDATE_STATE_ROOT"
+}
+
+orm_uninstall_transaction_entry_safe() {
+    local entry="$1" kind="$2" expected_mode="$3" metadata
+    [[ ! -L "$entry" ]] || return 1
+    if [[ "$kind" == directory ]]; then [[ -d "$entry" ]]; else [[ -f "$entry" ]]; fi || return 1
+    metadata="$(stat -c '%u:%g:%a:%h' -- "$entry" 2>/dev/null)" || return 1
+    if [[ "$kind" == directory ]]; then
+        [[ "$metadata" == "0:0:$expected_mode:2" || "$metadata" == "0:0:$expected_mode:3" ]] || return 1
+    else
+        [[ "$metadata" == "0:0:$expected_mode:1" ]] || return 1
+    fi
+}
+
+orm_uninstall_transaction_read() {
+    local workspace="$(orm_uninstall_transaction_path)" line
+    local -a lines=()
+    [[ -d "$workspace" && ! -L "$workspace" \
+        && "$(stat -c '%u:%g:%a' -- "$workspace" 2>/dev/null)" == 0:0:700 ]] || return 1
+    orm_safe_root_owned_parent_chain "$workspace/journal" || return 1
+    orm_uninstall_transaction_entry_safe "$workspace/journal" file 600 || return 1
+    mapfile -t lines <"$workspace/journal" || return 1
+    [[ "${#lines[@]}" == 6 && "${lines[0]}" == orm-uninstall-transaction-v1 \
+        && "${lines[1]}" == phase\|* && "${lines[2]}" == map_sha256\|* \
+        && "${lines[3]}" == inventory_sha256\|* \
+        && "${lines[4]}" == baseline_sha256\|* \
+        && "${lines[5]}" == archive_sha256\|* ]] || return 1
+    ORM_UNINSTALL_TX_PHASE="${lines[1]#phase|}"
+    ORM_UNINSTALL_TX_MAP_SHA256="${lines[2]#map_sha256|}"
+    ORM_UNINSTALL_TX_INVENTORY_SHA256="${lines[3]#inventory_sha256|}"
+    ORM_UNINSTALL_TX_BASELINE_SHA256="${lines[4]#baseline_sha256|}"
+    ORM_UNINSTALL_TX_ARCHIVE_SHA256="${lines[5]#archive_sha256|}"
+    case "$ORM_UNINSTALL_TX_PHASE" in
+        prepared|quiescing|mutation-intent|removal-verified|restore-intent|restored-verified) ;;
+        *) return 1 ;;
+    esac
+    local digest
+    for digest in "$ORM_UNINSTALL_TX_MAP_SHA256" "$ORM_UNINSTALL_TX_INVENTORY_SHA256" \
+        "$ORM_UNINSTALL_TX_BASELINE_SHA256" "$ORM_UNINSTALL_TX_ARCHIVE_SHA256"; do
+        [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+    done
+    cmp -s -- "$workspace/journal" <(printf 'orm-uninstall-transaction-v1\nphase|%s\nmap_sha256|%s\ninventory_sha256|%s\nbaseline_sha256|%s\narchive_sha256|%s\n' \
+        "$ORM_UNINSTALL_TX_PHASE" "$ORM_UNINSTALL_TX_MAP_SHA256" "$ORM_UNINSTALL_TX_INVENTORY_SHA256" \
+        "$ORM_UNINSTALL_TX_BASELINE_SHA256" "$ORM_UNINSTALL_TX_ARCHIVE_SHA256") || return 1
+    local item expected
+    for item in map inventory baseline cpanel-archive.tar.gz; do
+        orm_uninstall_transaction_entry_safe "$workspace/$item" file 600 || return 1
+    done
+    [[ "$(sha256sum "$workspace/map" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_MAP_SHA256" \
+        && "$(sha256sum "$workspace/inventory" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_INVENTORY_SHA256" \
+        && "$(sha256sum "$workspace/baseline" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_BASELINE_SHA256" \
+        && "$(sha256sum "$workspace/cpanel-archive.tar.gz" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_ARCHIVE_SHA256" ]] || return 1
+    cmp -s -- "$workspace/map" <(orm_package_file_map)
+}
+
+orm_uninstall_transaction_write_phase() {
+    local phase="$1" workspace="$(orm_uninstall_transaction_path)" temporary
+    case "$phase" in prepared|quiescing|mutation-intent|removal-verified|restore-intent|restored-verified) ;; *) return 1 ;; esac
+    if [[ "$phase" != prepared ]]; then orm_uninstall_transaction_read || return 1; fi
+    temporary="$(mktemp "$workspace/.journal-next.XXXXXXXX")" || return 1
+    chmod 0600 -- "$temporary" || return 1
+    printf 'orm-uninstall-transaction-v1\nphase|%s\nmap_sha256|%s\ninventory_sha256|%s\nbaseline_sha256|%s\narchive_sha256|%s\n' \
+        "$phase" "$ORM_UNINSTALL_TX_MAP_SHA256" "$ORM_UNINSTALL_TX_INVENTORY_SHA256" \
+        "$ORM_UNINSTALL_TX_BASELINE_SHA256" "$ORM_UNINSTALL_TX_ARCHIVE_SHA256" >"$temporary" || return 1
+    sync -f "$temporary" || return 1
+    mv -T -- "$temporary" "$workspace/journal" || return 1
+    sync -f "$workspace" || return 1
+    orm_uninstall_transaction_read
+}
+
+orm_uninstall_transaction_jupiter_record_known() {
+    local path="$1" kind="$2"
+    "$ORM_PERL" - "$path" "$kind" <<'PERL'
+use strict; use warnings;
+my ($path, $kind) = @ARGV;
+my $label = q($LANG{'Open Redis Manager'});
+my %expected = $kind eq 'open_redis_manager' ? (
+    description => $label, feature => 'open_redis_manager',
+    file => 'open_redis_manager', group => 'orm_cache_control',
+    height => '48', imgtype => 'icon', itemdesc => $label,
+    itemorder => '1', subtype => 'img', type => 'image',
+    url => 'orm/index.live.php', width => '48',
+) : $kind eq 'group_orm_cache_control' ? (
+    description => $label, file => 'group_orm_cache_control',
+    group => 'orm_cache_control', groupdesc => $label,
+    grouporder => '75', height => '32', imgtype => 'icon',
+    subtype => 'img', type => 'image', width => '32',
+) : exit 1;
+open my $in, '<:raw', $path or exit 1;
+local $/;
+my $content = <$in>;
+close $in or exit 1;
+defined($content) && length($content) <= 16384 or exit 1;
+$content =~ s/^\s+|\s+$//g;
+my %actual;
+for my $field (split /,/, $content, -1) {
+    my @parts = split /=>/, $field, -1;
+    @parts == 2 or exit 1;
+    for (@parts) { s/^\s+|\s+$//g }
+    my ($key, $value) = @parts;
+    length($key) && length($value) && !exists($actual{$key}) or exit 1;
+    $actual{$key} = $value;
+}
+keys(%actual) == keys(%expected) or exit 1;
+for my $key (keys %expected) {
+    exists($actual{$key}) && $actual{$key} eq $expected{$key} or exit 1;
+}
+PERL
+}
+
+# Called only after all package and registration preflight checks, under the
+# lifecycle lock, before the first timer or hook mutation.
+orm_uninstall_transaction_begin() {
+    local archive="$1" baseline="$2" workspace="$(orm_uninstall_transaction_path)"
+    local key source target mode digest present saved
+    [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
+    orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT" || return 1
+    [[ ! -e "$workspace" && ! -L "$workspace" ]] || return 1
+    install -d -o root -g root -m 0700 -- "$workspace" || return 1
+    sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
+    install -d -o root -g root -m 0700 -- "$workspace/files" || return 1
+    orm_package_file_map >"$workspace/map" || return 1
+    printf '%s\n' "$baseline" >"$workspace/baseline" || return 1
+    cp -- "$archive" "$workspace/cpanel-archive.tar.gz" || return 1
+    : >"$workspace/inventory"
+    for saved in map baseline cpanel-archive.tar.gz inventory; do
+        chown root:root -- "$workspace/$saved" && chmod 0600 -- "$workspace/$saved" || return 1
+    done
+    while IFS='|' read -r key source target mode; do
+        [[ "$key" =~ ^[a-z_]+$ && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+        present=0 digest=absent
+        if [[ -e "$target" || -L "$target" ]]; then
+            [[ -f "$target" && ! -L "$target" \
+                && "$(stat -c '%u:%g:%a:%h' -- "$target" 2>/dev/null)" == "0:0:$mode:1" ]] || return 1
+            orm_safe_root_owned_parent_chain "$target" || return 1
+            digest="$(sha256sum -- "$target" | awk '{print $1}')" || return 1
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || return 1
+            cp -- "$target" "$workspace/files/$key" || return 1
+            chown root:root -- "$workspace/files/$key" && chmod 0600 -- "$workspace/files/$key" || return 1
+            [[ "$(sha256sum -- "$workspace/files/$key" | awk '{print $1}')" == "$digest" ]] || return 1
+            sync -f "$workspace/files/$key" || return 1
+            present=1
+        fi
+        printf '%s|%s|%s\n' "$key" "$present" "$digest" >>"$workspace/inventory" || return 1
+    done <"$workspace/map"
+    if [[ -e "$ORM_INSTALL_MANIFEST" || -L "$ORM_INSTALL_MANIFEST" ]]; then
+        [[ -f "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" \
+            && "$(stat -c '%u:%g:%a:%h' -- "$ORM_INSTALL_MANIFEST" 2>/dev/null)" == 0:0:600:1 ]] || return 1
+        cp -- "$ORM_INSTALL_MANIFEST" "$workspace/files/install_manifest" || return 1
+        chown root:root -- "$workspace/files/install_manifest" && chmod 0600 -- "$workspace/files/install_manifest" || return 1
+        digest="$(sha256sum "$ORM_INSTALL_MANIFEST" | awk '{print $1}')" || return 1
+        printf 'install_manifest|1|%s\n' "$digest" >>"$workspace/inventory" || return 1
+        sync -f "$workspace/files/install_manifest" || return 1
+    else
+        printf 'install_manifest|0|absent\n' >>"$workspace/inventory" || return 1
+    fi
+    local dynamicui_root="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui" external_key external_target
+    local dynamicui_present=0
+    for external_key in dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
+        external_target="$dynamicui_root/$external_key.conf"
+        present=0 digest=absent
+        if [[ -e "$external_target" || -L "$external_target" ]]; then
+            [[ -f "$external_target" && ! -L "$external_target" \
+                && "$(stat -c '%u:%g:%a:%h' -- "$external_target" 2>/dev/null)" == 0:0:644:1 \
+                && "$(stat -c '%s' -- "$external_target" 2>/dev/null)" -le 16384 ]] || return 1
+            orm_safe_root_owned_parent_chain "$external_target" || return 1
+            orm_uninstall_transaction_jupiter_record_known "$external_target" \
+                "${external_key#dynamicui_}" || return 1
+            cp -- "$external_target" "$workspace/files/$external_key" || return 1
+            chown root:root -- "$workspace/files/$external_key" \
+                && chmod 0600 -- "$workspace/files/$external_key" || return 1
+            digest="$(sha256sum "$external_target" | awk '{print $1}')" || return 1
+            [[ "$digest" =~ ^[a-f0-9]{64}$ \
+                && "$(sha256sum "$workspace/files/$external_key" | awk '{print $1}')" == "$digest" ]] || return 1
+            sync -f "$workspace/files/$external_key" || return 1
+            present=1
+            dynamicui_present=$((dynamicui_present + 1))
+        fi
+        printf '%s|%s|%s\n' "$external_key" "$present" "$digest" >>"$workspace/inventory" || return 1
+    done
+    [[ "$dynamicui_present" -eq 0 || "$dynamicui_present" -eq 2 ]] || return 1
+    for saved in map baseline cpanel-archive.tar.gz inventory; do sync -f "$workspace/$saved" || return 1; done
+    sync -f "$workspace/files" && sync -f "$workspace" || return 1
+    ORM_UNINSTALL_TX_MAP_SHA256="$(sha256sum "$workspace/map" | awk '{print $1}')"
+    ORM_UNINSTALL_TX_INVENTORY_SHA256="$(sha256sum "$workspace/inventory" | awk '{print $1}')"
+    ORM_UNINSTALL_TX_BASELINE_SHA256="$(sha256sum "$workspace/baseline" | awk '{print $1}')"
+    ORM_UNINSTALL_TX_ARCHIVE_SHA256="$(sha256sum "$workspace/cpanel-archive.tar.gz" | awk '{print $1}')"
+    orm_uninstall_transaction_write_phase prepared
+}
+
+orm_uninstall_transaction_validate_snapshot() {
+    local workspace="$(orm_uninstall_transaction_path)" key source target mode
+    local recorded_key present digest extra actual files_expected='' files_actual
+    orm_uninstall_transaction_read || return 1
+    [[ -d "$workspace/files" && ! -L "$workspace/files" \
+        && "$(stat -c '%u:%g:%a' -- "$workspace/files" 2>/dev/null)" == 0:0:700 ]] || return 1
+    exec {inventory_fd}<"$workspace/inventory" || return 1
+    while IFS='|' read -r key source target mode; do
+        IFS='|' read -r recorded_key present digest extra <&"$inventory_fd" || { exec {inventory_fd}<&-; return 1; }
+        [[ "$recorded_key" == "$key" && -z "${extra:-}" ]] || { exec {inventory_fd}<&-; return 1; }
+        if [[ "$present" == 1 ]]; then
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { exec {inventory_fd}<&-; return 1; }
+            orm_uninstall_transaction_entry_safe "$workspace/files/$key" file 600 \
+                || { exec {inventory_fd}<&-; return 1; }
+            [[ "$(sha256sum "$workspace/files/$key" | awk '{print $1}')" == "$digest" ]] \
+                || { exec {inventory_fd}<&-; return 1; }
+            files_expected+="$key"$'\n'
+        else
+            [[ "$present" == 0 && "$digest" == absent \
+                && ! -e "$workspace/files/$key" && ! -L "$workspace/files/$key" ]] \
+                || { exec {inventory_fd}<&-; return 1; }
+        fi
+    done <"$workspace/map"
+    IFS='|' read -r recorded_key present digest extra <&"$inventory_fd" || { exec {inventory_fd}<&-; return 1; }
+    [[ "$recorded_key" == install_manifest && -z "${extra:-}" ]] || { exec {inventory_fd}<&-; return 1; }
+    if [[ "$present" == 1 ]]; then
+        [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { exec {inventory_fd}<&-; return 1; }
+        orm_uninstall_transaction_entry_safe "$workspace/files/install_manifest" file 600 \
+            || { exec {inventory_fd}<&-; return 1; }
+        [[ "$(sha256sum "$workspace/files/install_manifest" | awk '{print $1}')" == "$digest" ]] \
+            || { exec {inventory_fd}<&-; return 1; }
+        files_expected+="install_manifest"$'\n'
+    else
+        [[ "$present" == 0 && "$digest" == absent \
+            && ! -e "$workspace/files/install_manifest" && ! -L "$workspace/files/install_manifest" ]] \
+            || { exec {inventory_fd}<&-; return 1; }
+    fi
+    local external_key external_count=0
+    for external_key in dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
+        IFS='|' read -r recorded_key present digest extra <&"$inventory_fd" || { exec {inventory_fd}<&-; return 1; }
+        [[ "$recorded_key" == "$external_key" && -z "${extra:-}" ]] || { exec {inventory_fd}<&-; return 1; }
+        if [[ "$present" == 1 ]]; then
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]] || { exec {inventory_fd}<&-; return 1; }
+            orm_uninstall_transaction_entry_safe "$workspace/files/$external_key" file 600 \
+                || { exec {inventory_fd}<&-; return 1; }
+            [[ "$(sha256sum "$workspace/files/$external_key" | awk '{print $1}')" == "$digest" ]] \
+                || { exec {inventory_fd}<&-; return 1; }
+            orm_uninstall_transaction_jupiter_record_known "$workspace/files/$external_key" \
+                "${external_key#dynamicui_}" || { exec {inventory_fd}<&-; return 1; }
+            files_expected+="$external_key"$'\n'
+            external_count=$((external_count + 1))
+        else
+            [[ "$present" == 0 && "$digest" == absent \
+                && ! -e "$workspace/files/$external_key" && ! -L "$workspace/files/$external_key" ]] \
+                || { exec {inventory_fd}<&-; return 1; }
+        fi
+    done
+    [[ "$external_count" -eq 0 || "$external_count" -eq 2 ]] || { exec {inventory_fd}<&-; return 1; }
+    if IFS= read -r extra <&"$inventory_fd"; then exec {inventory_fd}<&-; return 1; fi
+    exec {inventory_fd}<&-
+    files_actual="$(find "$workspace/files" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" || return 1
+    [[ "$files_actual" == "$(printf '%s' "$files_expected" | LC_ALL=C sort)" ]]
+}
+
+orm_uninstall_transaction_read_baseline() {
+    local workspace="$(orm_uninstall_transaction_path)" index key value
+    local -a lines=() keys=(whm_registered create_hook remove_hook broker_enabled broker_active
+        fleet_timer_present fleet_timer_enabled fleet_timer_active provider_timer_present
+        provider_timer_enabled provider_timer_active provider_service_present provider_service_active
+        podman_timer_present podman_timer_enabled podman_timer_active podman_service_present podman_service_active)
+    orm_uninstall_transaction_validate_snapshot || return 1
+    mapfile -t lines <"$workspace/baseline" || return 1
+    [[ "${#lines[@]}" -eq "${#keys[@]}" ]] || return 1
+    declare -gA ORM_UNINSTALL_TX_BASELINE=()
+    for ((index=0; index<${#keys[@]}; index+=1)); do
+        key="${keys[$index]}"
+        [[ "${lines[$index]}" == "$key|"* ]] || return 1
+        value="${lines[$index]#*|}"
+        [[ -n "$value" && "$value" != *'|'* ]] || return 1
+        ORM_UNINSTALL_TX_BASELINE[$key]="$value"
+    done
+    for key in whm_registered create_hook remove_hook fleet_timer_present provider_timer_present \
+        provider_service_present podman_timer_present podman_service_present; do
+        [[ "${ORM_UNINSTALL_TX_BASELINE[$key]}" == 0 \
+            || "${ORM_UNINSTALL_TX_BASELINE[$key]}" == 1 ]] || return 1
+    done
+    case "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" in enabled|enabled-runtime|disabled) ;; *) return 1 ;; esac
+    case "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" in active|inactive) ;; *) return 1 ;; esac
+    for key in fleet provider podman; do
+        if [[ "${ORM_UNINSTALL_TX_BASELINE[${key}_timer_present]}" == 1 ]]; then
+            case "${ORM_UNINSTALL_TX_BASELINE[${key}_timer_enabled]}" in enabled|enabled-runtime|disabled) ;; *) return 1 ;; esac
+            case "${ORM_UNINSTALL_TX_BASELINE[${key}_timer_active]}" in active|inactive) ;; *) return 1 ;; esac
+        else
+            [[ "${ORM_UNINSTALL_TX_BASELINE[${key}_timer_enabled]}" == absent \
+                && "${ORM_UNINSTALL_TX_BASELINE[${key}_timer_active]}" == absent ]] || return 1
+        fi
+    done
+    for key in provider podman; do
+        case "${ORM_UNINSTALL_TX_BASELINE[${key}_service_active]}" in active|inactive) ;; *) return 1 ;; esac
+        if [[ "${ORM_UNINSTALL_TX_BASELINE[${key}_service_present]}" == 0 ]]; then
+            [[ "${ORM_UNINSTALL_TX_BASELINE[${key}_service_active]}" == inactive ]] || return 1
+        fi
+    done
+}
+
+orm_uninstall_transaction_store_ready() {
+    [[ -f "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" \
+        && ! -L "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" ]] || return 1
+    "$ORM_PERL" -I "$ORM_REPO_ROOT/src" -MOrm::Broker::FleetBackupJobStore -e '
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new()->uninstall_readiness();
+        exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
+    '
+}
+
+orm_uninstall_transaction_removed_state() {
+    local key source target mode state unit active enabled
+    while IFS='|' read -r key source target mode; do
+        [[ ! -e "$target" && ! -L "$target" ]] || return 1
+    done < <(orm_package_file_map)
+    [[ ! -e "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" ]] || return 1
+    local dynamicui="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui"
+    [[ ! -e "$dynamicui/dynamicui_open_redis_manager.conf" \
+        && ! -L "$dynamicui/dynamicui_open_redis_manager.conf" \
+        && ! -e "$dynamicui/dynamicui_group_orm_cache_control.conf" \
+        && ! -L "$dynamicui/dynamicui_group_orm_cache_control.conf" ]] || return 1
+    orm_registration_state && return 1
+    state=$?
+    [[ "$state" == 1 ]] || return 1
+    orm_account_create_hook_state && return 1
+    state=$?
+    [[ "$state" == 1 ]] || return 1
+    orm_account_remove_hook_state && return 1
+    state=$?
+    [[ "$state" == 1 ]] || return 1
+    orm_uninstall_transaction_store_ready || return 1
+    if orm_active_instance_units_exist; then return 1; else
+        state=$?
+        [[ "$state" == 1 ]] || return 1
+    fi
+    for unit in orm-fleet-backup-step.timer orm-fleet-backup-step.service \
+        orm-provider-events.timer orm-provider-events.service \
+        orm-podman-metrics.timer orm-podman-metrics.service orm-broker.service; do
+        active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+        case "$active" in inactive|failed|not-found) ;; *) return 1 ;; esac
+    done
+    for unit in orm-fleet-backup-step.timer orm-provider-events.timer \
+        orm-podman-metrics.timer orm-broker.service; do
+        enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+        case "$enabled" in disabled|not-found) ;; *) return 1 ;; esac
+    done
+}
+
+orm_uninstall_transaction_retire() {
+    local workspace="$(orm_uninstall_transaction_path)" tombstone entry
+    orm_uninstall_transaction_validate_snapshot || return 1
+    [[ "$ORM_UNINSTALL_TX_PHASE" == removal-verified \
+        || "$ORM_UNINSTALL_TX_PHASE" == restored-verified ]] || return 1
+    tombstone="$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-$$"
+    [[ ! -e "$tombstone" && ! -L "$tombstone" ]] || return 1
+    while IFS= read -r entry; do
+        [[ ! -L "$entry" && "$(stat -c '%u' -- "$entry" 2>/dev/null)" == 0 ]] || return 1
+    done < <(find "$workspace" -xdev -mindepth 1 -print)
+    mv -T -- "$workspace" "$tombstone" || return 1
+    sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
+    rm -rf -- "$tombstone" || return 1
+    sync -f "$ORM_UPDATE_STATE_ROOT"
+}
+
+# A successful terminal retirement first renames its verified workspace. A
+# power loss during deletion may leave a partial, hidden tombstone. It is not
+# an active transaction and is safe to remove only through this explicit,
+# narrowly scoped root-owned cleanup path.
+orm_uninstall_transaction_cleanup_retired() {
+    local entry child name
+    orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT" || return 1
+    [[ ! -e "$(orm_uninstall_transaction_path)" \
+        && ! -L "$(orm_uninstall_transaction_path)" ]] || return 1
+    for entry in "$ORM_UPDATE_STATE_ROOT"/.uninstall-transaction-retired-*; do
+        [[ ! -e "$entry" && ! -L "$entry" ]] && continue
+        name="${entry##*/}"
+        [[ "$name" =~ ^\.uninstall-transaction-retired-[0-9]+$ ]] || return 1
+        [[ -d "$entry" && ! -L "$entry" \
+            && "$(stat -c '%u:%g:%a' -- "$entry" 2>/dev/null)" == 0:0:700 ]] || return 1
+        while IFS= read -r child; do
+            [[ ! -L "$child" && "$(stat -c '%u:%g:%h' -- "$child" 2>/dev/null)" == 0:0:* ]] || return 1
+        done < <(find "$entry" -xdev -mindepth 1 -print)
+        rm -rf -- "$entry" || return 1
+        sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
+    done
 }
 
 orm_safe_target_parent_chain() {
@@ -611,6 +996,7 @@ orm_package_file_map() {
         release_apply "$ORM_PACKAGE_ROOT/apply-release.sh" "$ORM_3RDPARTY/packaging/apply-release.sh" 755 \
         release_recover "$ORM_PACKAGE_ROOT/recover-release.sh" "$ORM_3RDPARTY/packaging/recover-release.sh" 755 \
         release_recover_uninstall_timer "$ORM_PACKAGE_ROOT/recover-uninstall-timer.sh" "$ORM_3RDPARTY/packaging/recover-uninstall-timer.sh" 755 \
+        release_recover_uninstall "$ORM_PACKAGE_ROOT/recover-uninstall.sh" "$ORM_3RDPARTY/packaging/recover-uninstall.sh" 755 \
         release_worker "$ORM_REPO_ROOT/bin/orm-update-worker.pl" "$ORM_3RDPARTY/bin/orm-update-worker.pl" 755 \
         release_maintenance_shell "$ORM_PACKAGE_ROOT/maintain-release.sh" "$ORM_3RDPARTY/packaging/maintain-release.sh" 755 \
         release_maintenance_coordinator "$ORM_REPO_ROOT/bin/orm-maintenance-coordinator.pl" "$ORM_3RDPARTY/bin/orm-maintenance-coordinator.pl" 755 \
@@ -914,6 +1300,7 @@ orm_release_install_map_is_compatible() {
         'release_maintenance_recovery|bin/orm-maintenance-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl|755'
         'release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755'
         'release_recover_uninstall_timer|packaging/recover-uninstall-timer.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh|755'
+        'release_recover_uninstall|packaging/recover-uninstall.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh|755'
     )
     [[ -f "$candidate" && ! -L "$candidate" && -f "$installed" && ! -L "$installed" ]] || return 1
     cmp -s -- "$candidate" "$installed" && return 0

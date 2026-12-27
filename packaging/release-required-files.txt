@@ -10,6 +10,7 @@ packaging/preview-release.sh
 packaging/apply-release.sh
 packaging/recover-release.sh
 packaging/recover-uninstall-timer.sh
+packaging/recover-uninstall.sh
 bin/orm-update-worker.pl
 packaging/maintain-release.sh
 bin/orm-maintenance-coordinator.pl

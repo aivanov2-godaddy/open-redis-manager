@@ -43,9 +43,7 @@ backup_root=''
 keep_backup=0
 transaction_started=0
 uninstall_succeeded=0
-uninstall_journal_started=0
-uninstall_manifest_digest=''
-uninstall_timer_digest=''
+uninstall_tx_started=0
 cpanel_changed=0
 files_touched=0
 whm_registered=0
@@ -223,18 +221,11 @@ cleanup_on_exit() {
         if ! rollback_uninstall; then
             status=1
             keep_backup=1
-        elif [[ "$uninstall_journal_started" -eq 1 ]]; then
-            if orm_uninstall_timer_journal_read \
-                && [[ "$ORM_UNINSTALL_JOURNAL_PHASE" != package-mutation-intent ]] \
-                && orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
-                && [[ "$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)" == "$uninstall_manifest_digest" ]] \
-                && [[ "$(sha256sum "$ORM_FLEET_BACKUP_STEP_TIMER" | cut -d' ' -f1)" == "$uninstall_timer_digest" ]] \
-                && [[ "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)" == "$fleet_backup_timer_enabled_before" ]] \
-                && [[ "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == "$fleet_backup_timer_active_before" ]]; then
-                orm_uninstall_timer_journal_clear || keep_backup=1
-            else
-                keep_backup=1
-            fi
+        elif [[ "$uninstall_tx_started" -eq 1 ]]; then
+            # Explicit recovery must verify the durable transaction before
+            # clearing it, including when in-process rollback looked complete.
+            printf 'ORM uninstaller: durable recovery remains under %s.\n' \
+                "$(orm_uninstall_transaction_path)" >&2
         fi
     fi
     rm -f -- "$archive"
@@ -286,6 +277,34 @@ if [[ -f "$ORM_PODMAN_METRICS_SERVICE" ]]; then
     capture_service_activity orm-podman-metrics.service podman_metrics_service \
         || orm_die 'could not safely capture the EA Podman metrics collector state; refusing uninstall.'
 fi
+create_hook_state=0
+orm_account_create_hook_state || create_hook_state=$?
+[[ "$create_hook_state" -eq 0 || "$create_hook_state" -eq 1 ]] \
+    || orm_die 'could not safely capture account-create hook registration.'
+remove_hook_state=0
+orm_account_remove_hook_state || remove_hook_state=$?
+[[ "$remove_hook_state" -eq 0 || "$remove_hook_state" -eq 1 ]] \
+    || orm_die 'could not safely capture account-remove hook registration.'
+
+baseline="$(printf 'whm_registered|%s\ncreate_hook|%s\nremove_hook|%s\nbroker_enabled|%s\nbroker_active|%s\nfleet_timer_present|%s\nfleet_timer_enabled|%s\nfleet_timer_active|%s\nprovider_timer_present|%s\nprovider_timer_enabled|%s\nprovider_timer_active|%s\nprovider_service_present|%s\nprovider_service_active|%s\npodman_timer_present|%s\npodman_timer_enabled|%s\npodman_timer_active|%s\npodman_service_present|%s\npodman_service_active|%s\n' \
+    "$whm_registered" "$create_hook_state" "$remove_hook_state" \
+    "$ORM_BROKER_ENABLED_BEFORE" "$ORM_BROKER_ACTIVE_BEFORE" \
+    "$([[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]] && printf 1 || printf 0)" \
+    "${fleet_backup_timer_enabled_before:-absent}" "${fleet_backup_timer_active_before:-absent}" \
+    "$([[ -f "$ORM_PROVIDER_EVENTS_TIMER" ]] && printf 1 || printf 0)" \
+    "${provider_events_timer_enabled_before:-absent}" "${provider_events_timer_active_before:-absent}" \
+    "$([[ -f "$ORM_PROVIDER_EVENTS_SERVICE" ]] && printf 1 || printf 0)" \
+    "$provider_events_service_active_before" \
+    "$([[ -f "$ORM_PODMAN_METRICS_TIMER" ]] && printf 1 || printf 0)" \
+    "${podman_metrics_timer_enabled_before:-absent}" "${podman_metrics_timer_active_before:-absent}" \
+    "$([[ -f "$ORM_PODMAN_METRICS_SERVICE" ]] && printf 1 || printf 0)" \
+    "$podman_metrics_service_active_before")"
+orm_uninstall_transaction_begin "$archive" "$baseline" \
+    || orm_die 'could not durably snapshot the installed package and service state; no service or registration was changed.'
+uninstall_tx_started=1
+orm_uninstall_transaction_write_phase quiescing \
+    || orm_die 'could not durably record uninstall quiescence intent; no service or registration was changed.'
+
 backup_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-uninstall.XXXXXXXX")"
 chmod 0700 -- "$backup_root"
 while IFS='|' read -r key source target mode; do
@@ -298,17 +317,6 @@ if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$bac
 transaction_started=1
 
 if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
-    [[ -f "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" ]] \
-        || orm_die 'fleet timer journal requires the intact installed manifest.'
-    uninstall_manifest_digest="$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)"
-    uninstall_timer_digest="$(sha256sum "$ORM_FLEET_BACKUP_STEP_TIMER" | cut -d' ' -f1)"
-    orm_uninstall_timer_journal_write prepared "$fleet_backup_timer_enabled_before" \
-        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
-        || orm_die 'could not durably record the fleet timer state; no timer was stopped.'
-    uninstall_journal_started=1
-    orm_uninstall_timer_journal_write timer-stopping "$fleet_backup_timer_enabled_before" \
-        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
-        || orm_die 'could not durably record fleet timer stop intent; no timer was stopped.'
     fleet_backup_timer_stopped=1
     "$ORM_SYSTEMCTL" stop orm-fleet-backup-step.timer \
         || orm_die 'could not stop the fleet backup timer; no package files were removed.'
@@ -321,9 +329,6 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
     fi
     [[ "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == inactive ]] \
         || orm_die 'the fleet backup timer did not stop; no package files were removed.'
-    orm_uninstall_timer_journal_write timer-stopped "$fleet_backup_timer_enabled_before" \
-        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
-        || orm_die 'could not durably record the stopped fleet timer; no package files were removed.'
 fi
 if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
     orm_wait_for_fleet_backup_step_idle \
@@ -345,11 +350,8 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
         || orm_die 'fleet backup job state changed before exclusive admission; no package files were removed.'
 fi
 
-if [[ "$uninstall_journal_started" -eq 1 ]]; then
-    orm_uninstall_timer_journal_write package-mutation-intent "$fleet_backup_timer_enabled_before" \
-        "$fleet_backup_timer_active_before" "$uninstall_manifest_digest" "$uninstall_timer_digest" \
-        || orm_die 'could not durably record package mutation intent; no hooks or package files were removed.'
-fi
+orm_uninstall_transaction_write_phase mutation-intent \
+    || orm_die 'could not durably record package mutation intent; no hooks or package files were removed.'
 orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
 orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
 
@@ -443,21 +445,20 @@ if [[ "$whm_registered" -eq 1 ]]; then
     [[ ! -e "$ORM_APPCONFIG" && ! -L "$ORM_APPCONFIG" ]] || rm -f -- "$ORM_APPCONFIG"
 fi
 
-orm_remove_empty_owned_directories
-if [[ "$instance_roots_populated" -eq 0 ]]; then
-    instance_roots_removed=1
-    orm_remove_empty_instance_directories \
-        || orm_die 'could not remove the empty, root-owned ORM instance directories.'
-else
-    printf 'ORM uninstaller: preserved the existing instance metadata and data directories.\n'
-fi
 uninstall_succeeded=1
 transaction_started=0
-if [[ "$uninstall_journal_started" -eq 1 ]]; then
-    if ! orm_uninstall_timer_journal_clear; then
-        keep_backup=1
-        orm_die 'uninstall finished but the unresolved timer journal could not be cleared; administrator review is required.'
-    fi
+orm_uninstall_transaction_removed_state \
+    || orm_die 'uninstall removal state is incomplete or unverifiable; the durable transaction remains.'
+orm_uninstall_transaction_write_phase removal-verified \
+    || orm_die 'uninstall files were removed but durable completion could not be recorded; administrator review is required.'
+orm_uninstall_transaction_retire \
+    || orm_die 'could not retire the durable uninstall transaction; administrator review is required.'
+orm_remove_empty_owned_directories
+if [[ "$instance_roots_populated" -eq 0 ]]; then
+    orm_remove_empty_instance_directories \
+        || printf 'ORM uninstaller: empty instance roots remain for administrator review.\n' >&2
+else
+    printf 'ORM uninstaller: preserved the existing instance metadata and data directories.\n'
 fi
 podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \

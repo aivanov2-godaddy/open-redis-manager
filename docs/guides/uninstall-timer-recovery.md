@@ -11,3 +11,21 @@ sudo bash /usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh
 The command holds the package lifecycle lock and exclusive broker admission, verifies the complete installed manifest, checks that the fleet step is idle and the job Store is safe, then restores and verifies the recorded timer state. It removes the journal only after restoration succeeds. An ordinary failure before mutation may restore and clear the journal in the uninstall exit handler.
 
 A journal phase of `package-mutation-intent` means hook removal or package unregistration may have begun. The timer-only command refuses that phase even if files appear intact. Keep the marker and obtain administrator review of package files, cPanel registration, hooks, and service state. This release does not provide durable post-removal package/registration rollback. Never delete the marker or force-enable the timer as a shortcut.
+
+## Durable uninstall transaction (current source)
+
+The current uninstaller also creates an unconditional `uninstall-transaction` workspace under `/var/cpanel/orm/updates`, including when the fleet timer is absent. It snapshots exact ORM-owned package files, the install manifest, cPanel registration archive, Jupiter registration records, and original service/registration states before changing services or hooks. A retained workspace blocks ordinary package lifecycle commands. Recovery uses the exact trusted source release that began uninstall, because the installed recovery command itself can be deleted during uninstall:
+
+```sh
+sudo bash packaging/recover-uninstall.sh --confirm
+```
+
+The command holds the lifecycle and exclusive broker-admission locks and accepts only known original or absent package and registration state. It restores exact saved bytes, cPanel and WHM registration, hooks, and service states, then retires the workspace after verification. A workspace left incomplete before the first durable journal or an unknown cPanel/WHM state requires administrator review; do not remove its marker manually. This transaction does not copy or restore Redis/Valkey instance data or customer account data.
+
+A normal successful uninstall retires the transaction before allowing a fresh install. If power fails after the `removal-verified` phase, the same `--confirm` command checks that files and registrations are still absent and retires the workspace without reinstalling. The final retirement renames the verified workspace before deleting it. If that deletion is interrupted, the hidden residue does not block a fresh install; remove only that residue with the exact source release command:
+
+```sh
+sudo bash packaging/recover-uninstall.sh --cleanup-retired
+```
+
+The cleanup command requires the lifecycle lock, a root-owned private update directory, no active uninstall transaction, and no signed update transaction. It rejects unsafe entries and does not touch instance or account data.
