@@ -2633,10 +2633,11 @@ sub _create_backup_public_locked {
 }
 
 sub _acquire_backup_lock {
-    my ($self, $directory) = @_;
+    my ($self, $directory, $read_only) = @_;
     my $lock_path = File::Spec->catfile($directory, 'backup.lock');
     my $lock;
-    return (undef, 'backup_storage_unavailable') if !sysopen($lock, $lock_path, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
+    my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
+    return (undef, 'backup_storage_unavailable') if !sysopen($lock, $lock_path, $flags, 0600);
     my @lock_stat = stat($lock);
     if (!@lock_stat || !S_ISREG($lock_stat[2]) || $lock_stat[4] != $self->{expected_owner_uid}
         || $lock_stat[5] != $self->{expected_owner_uid} || $lock_stat[3] != 1 || ($lock_stat[2] & 0777) != 0600) {
@@ -4439,7 +4440,7 @@ sub _acquire_reseller_quota_lock {
 }
 
 sub _acquire_instance_lock {
-    my ($self, $account) = @_;
+    my ($self, $account, $read_only) = @_;
     return undef if !_valid_account($account);
     my $directory = $self->_account_config_dir($account->{name});
     my @directory_stat = lstat($directory);
@@ -4448,7 +4449,8 @@ sub _acquire_instance_lock {
         || $directory_stat[5] != $account->{gid} || ($directory_stat[2] & 0027) != 0;
     my $path = File::Spec->catfile($directory, '.operation.lock');
     my $handle;
-    return undef if !sysopen($handle, $path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_RDWR | O_CREAT | O_NOFOLLOW;
+    return undef if !sysopen($handle, $path, $flags, 0600);
     my @file_stat = stat($handle);
     my @path_stat = lstat($path);
     if (!@file_stat || !@path_stat || !S_ISREG($file_stat[2])

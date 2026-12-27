@@ -232,6 +232,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
@@ -268,6 +269,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl
     /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl
