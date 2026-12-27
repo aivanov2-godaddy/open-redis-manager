@@ -51,6 +51,17 @@ my $queued = { schema => 'orm-fleet-backup-job-v1', id => $id, state => 'queued'
     outcomes_sha256 => undef,
     counts => $counts };
 ok($valid_record->($queued), 'minimal queued record accepted');
+my $replay_queued = { %$queued, schema => 'orm-fleet-backup-job-v2',
+    request_id => 'c' x 32, issued_at => 1 };
+ok($valid_record->($replay_queued), 'replay-safe queued record accepted');
+ok(!$valid_record->({ %$replay_queued, request_id => 'not-opaque' }),
+    'malformed replay request ID rejected');
+ok(!$valid_record->({ %$replay_queued, issued_at => 2 }),
+    'request timestamp after creation rejected');
+ok(!$valid_record->({ %$replay_queued, created => 902, updated => 902 }),
+    'request timestamp outside creation window rejected');
+ok(!$valid_record->({ %$replay_queued, secret => 'no' }),
+    'replay-safe schema still rejects extra fields');
 ok(!$valid_record->({ %$queued, secret => 'no' }), 'unknown record field rejected');
 ok(!$valid_record->({ %$queued, state => 'running' }), 'unsupported state rejected');
 ok(!$valid_record->({ %$queued, counts => { %$counts, cap_exceeded => 2 } }), 'bad coverage flag rejected');
