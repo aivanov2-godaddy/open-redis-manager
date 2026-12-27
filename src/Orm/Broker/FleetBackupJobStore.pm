@@ -12,6 +12,7 @@ my $SCHEMA = 'orm-fleet-backup-job-v1';
 my $INDEX_SCHEMA = 'orm-fleet-backup-index-v1';
 my $NAMES_SCHEMA = 'orm-fleet-backup-names-v1';
 my $INVENTORY_SCHEMA = 'orm-fleet-backup-inventory-v1';
+my $PROGRESS_SCHEMA = 'orm-fleet-backup-progress-v1';
 my $ID = qr/[a-f0-9]{32}/;
 my $ACCOUNT = qr/[a-zA-Z0-9_-]{1,16}/;
 my $DIGEST = qr/[a-f0-9]{64}/;
@@ -98,12 +99,12 @@ sub _valid_names {
     return 1;
 }
 
-sub _valid_inventory {
+sub _valid_inventory_prefix {
     my ($rows, $names) = @_;
-    return 0 if ref($rows) ne 'ARRAY' || !_valid_names($names) || @$rows != @$names;
+    return 0 if ref($rows) ne 'ARRAY' || !_valid_names($names) || @$rows > @$names;
     for my $i (0 .. $#$rows) {
         my $row = $rows->[$i];
-        return 0 if !_exact_keys($row, qw(name classification reason uid gid dev ino backend manifest_sha256 retention))
+        return 0 if !_exact_keys($row, qw(name classification reason uid gid dev ino backend manifest_sha256 retention effective_retention))
             || ($row->{name} // '') ne $names->[$i]
             || ($row->{classification} // '') !~ /\A(?:eligible|skipped|unknown)\z/
             || !defined($row->{reason}) || ref($row->{reason});
@@ -114,16 +115,22 @@ sub _valid_inventory {
                 || !_uint($row->{ino}, '18446744073709551615') || $row->{ino} eq '0'
                 || ($row->{backend} // '') !~ /\A(?:redis|valkey)\z/
                 || ($row->{manifest_sha256} // '') !~ /\A$DIGEST\z/
-                || !_uint($row->{retention}, 3) || $row->{retention} < 2;
+                || !_uint($row->{retention}, 3) || $row->{retention} < 2
+                || !_uint($row->{effective_retention}, 3) || $row->{effective_retention} < 1;
         } else {
             return 0 if $row->{classification} eq 'skipped' && !$SKIPPED_REASON{$row->{reason}};
             return 0 if $row->{classification} eq 'unknown' && !$UNKNOWN_REASON{$row->{reason}};
-            for my $key (qw(uid gid dev ino backend manifest_sha256 retention)) {
+            for my $key (qw(uid gid dev ino backend manifest_sha256 retention effective_retention)) {
                 return 0 if defined($row->{$key});
             }
         }
     }
     return 1;
+}
+
+sub _valid_inventory {
+    my ($rows, $names) = @_;
+    return _valid_inventory_prefix($rows, $names) && @$rows == @$names;
 }
 
 sub _encode { JSON::PP->new->canonical(1)->encode($_[0]) . "\n" }
@@ -322,6 +329,17 @@ sub _audit_locked {
             $names = $seal->{names};
             $allowed{"names-$id.json"} = 1;
         }
+        my $progress;
+        my ($partial, $partial_state) = $self->_read_json("progress-$id.json", $MAX_SEAL);
+        return (undef, 'unsafe') if $partial_state eq 'unsafe';
+        if ($partial_state eq 'valid') {
+            return (undef, 'unsafe') if !_exact_keys($partial, qw(schema id rows))
+                || $partial->{schema} ne $PROGRESS_SCHEMA || $partial->{id} ne $id
+                || !defined($names) || !_valid_inventory_prefix($partial->{rows}, $names)
+                || $record->{state} eq 'queued';
+            $progress = $partial->{rows};
+            $allowed{"progress-$id.json"} = 1;
+        }
         my $rows;
         if (defined($record->{inventory_sha256})) {
             my ($seal, $seal_state) = $self->_read_json("inventory-$id.json", $MAX_SEAL);
@@ -335,9 +353,12 @@ sub _audit_locked {
             $rows = $seal->{rows};
             $allowed{"inventory-$id.json"} = 1;
         }
-        $jobs{$id} = { record => $record, names => $names, rows => $rows };
+        return (undef, 'unsafe') if defined($progress) && $record->{state} eq 'ready'
+            && (!defined($rows) || _encode($progress) ne _encode($rows));
+        $jobs{$id} = { record => $record, names => $names, rows => $rows,
+            progress => $progress };
     }
-    my $entries = $self->_directory_entries(2 + 3 * ($MAX_HISTORY + 1));
+    my $entries = $self->_directory_entries(2 + 4 * ($MAX_HISTORY + 1));
     return (undef, 'unsafe') if !defined($entries)
         || (grep { !$allowed{$_} } @$entries);
     return ({ index => $index, jobs => \%jobs }, 'valid');
@@ -415,6 +436,8 @@ sub seal_inventory {
             || $store->{jobs}{$id}{record}{state} ne 'inventory';
         my $names = $store->{jobs}{$id}{names};
         return (undef, 'invalid') if !_valid_inventory($rows, $names);
+        return (undef, 'stale') if defined($store->{jobs}{$id}{progress})
+            && _encode($store->{jobs}{$id}{progress}) ne _encode($rows);
         my $seal = { schema => $INVENTORY_SCHEMA, id => $id, rows => $rows };
         my $bytes = _encode($seal);
         return (undef, 'capacity') if length($bytes) > $MAX_SEAL;
@@ -430,6 +453,27 @@ sub seal_inventory {
         return (undef, 'unsafe') if !_valid_record($record)
             || !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
         return ($record, 'valid');
+    });
+}
+
+# Persist one bounded, validated prefix under the queue lock. A lost response
+# can be resolved by reading the seal; preflight never mutates an account.
+sub append_preflight_rows {
+    my ($self, $id, $batch) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/
+        || ref($batch) ne 'ARRAY' || !@$batch || @$batch > 16;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id
+            || $store->{jobs}{$id}{record}{state} ne 'inventory';
+        my $names = $store->{jobs}{$id}{names};
+        my @rows = (@{$store->{jobs}{$id}{progress} // []}, @$batch);
+        return (undef, 'invalid') if !_valid_inventory_prefix(\@rows, $names);
+        my $seal = { schema => $PROGRESS_SCHEMA, id => $id, rows => \@rows };
+        return (undef, 'capacity') if length(_encode($seal)) > $MAX_SEAL;
+        return (undef, 'unsafe') if !$self->_write_json("progress-$id.json", $seal, $MAX_SEAL);
+        return ({ cursor => scalar(@rows), total => scalar(@$names) }, 'valid');
     });
 }
 
@@ -471,6 +515,8 @@ sub mark_inventory_unknown {
         my $record = $store->{jobs}{$id}{record};
         $record->{state} = 'unknown';
         $record->{counts}{cap_exceeded} = 0 + $cap_exceeded;
+        $record->{counts}{unknown} = $record->{counts}{discovered}
+            if defined($record->{names_sha256});
         $record->{updated} = time();
         return (undef, 'unsafe') if !_valid_record($record)
             || !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
@@ -490,7 +536,7 @@ sub read_seals {
         return (undef, $state) if $state ne 'valid';
         return (undef, 'absent') if !exists($store->{jobs}{$id});
         return ({ record => $store->{jobs}{$id}{record}, names => $store->{jobs}{$id}{names},
-            rows => $store->{jobs}{$id}{rows} }, 'valid');
+            rows => $store->{jobs}{$id}{rows}, progress => $store->{jobs}{$id}{progress} }, 'valid');
     });
 }
 

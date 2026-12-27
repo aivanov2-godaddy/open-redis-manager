@@ -69,6 +69,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-preflight.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher
         /usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
@@ -79,6 +80,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupPreflightWorker.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
