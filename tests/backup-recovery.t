@@ -5,6 +5,7 @@ use FindBin;
 use lib "$FindBin::Bin/../src";
 use File::Spec;
 use File::Temp qw(tempdir);
+use Errno qw(EIO);
 use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW :flock);
 use Orm::Broker::BackupTransaction;
 use Orm::Broker::BackupRecovery;
@@ -139,6 +140,51 @@ sub archived {
     return File::Spec->catdir($root, $names[0]);
 }
 
+sub with_directory_eio {
+    my ($path, $on_entry, $callback) = @_;
+    my $next = \&Orm::Broker::BackupRecovery::_next_directory_entry;
+    local *Orm::Broker::BackupRecovery::_next_directory_entry = sub {
+        my ($self, $handle, $current_path) = @_;
+        my $entry = $next->($self, $handle, $current_path);
+        if ($current_path eq $path && $on_entry->($entry)) {
+            $! = EIO;
+            return undef;
+        }
+        return $entry;
+    };
+    $callback->();
+}
+
+{
+    my ($recovery, undef, $directory, $parent) = fixture(phase => 'prepared', stage => 1);
+    my $before = $recovery->preview('ormfixture');
+    ok($before->{success}, 'backup directory EIO fixture has a valid preview');
+    my $journal = File::Spec->catfile($directory, '.backup-transaction.json');
+    my $journal_bytes = read_bytes($journal);
+    my $seen = 0;
+    with_directory_eio($directory, sub {
+        my ($entry) = @_;
+        return 0 if !defined($entry) || $entry eq '.' || $entry eq '..';
+        return ++$seen % 2 == 0;
+    }, sub {
+        is($recovery->preview('ormfixture')->{error}, 'backup_storage_unavailable',
+            'partial backup directory read makes preview fail closed');
+        is($recovery->apply('ormfixture', 'abort', $before->{digest})->{error},
+            'backup_storage_unavailable', 'partial backup directory read blocks apply');
+    });
+    is(read_bytes($journal), $journal_bytes, 'backup directory EIO retains journal bytes');
+    is(read_bytes(File::Spec->catfile($directory, $stage)), 'RDB!stage',
+        'backup directory EIO retains stage bytes');
+    is(read_bytes(File::Spec->catfile($directory, $old)), 'RDB!old',
+        'backup directory EIO retains baseline bytes');
+    ok(!-e File::Spec->catdir($parent, '.backup-recovery'),
+        'backup directory EIO creates no quarantine');
+    is_deeply($recovery->preview('ormfixture')->{actions}, ['abort'],
+        'backup preview succeeds after EIO removed');
+    ok($recovery->apply('ormfixture', 'abort', $before->{digest})->{success},
+        'backup apply succeeds after EIO removed');
+}
+
 {
     my ($recovery, undef, $directory, $parent, undef, $manager) = fixture(phase => 'prepared', stage => 1);
     my $before = $recovery->preview('ormfixture');
@@ -254,6 +300,25 @@ sub archived {
     my $archive = archived($parent);
     is(read_bytes(File::Spec->catfile($archive, 'copy-00.rdb')), 'RDB!stage',
         'archived excluded bytes remain');
+    my $quarantine_root = File::Spec->catdir($parent, '.backup-recovery');
+    my $journal = File::Spec->catfile($directory, '.backup-transaction.json');
+    my $receipt = File::Spec->catfile($archive, 'receipt.json');
+    my $journal_bytes = read_bytes($journal);
+    my $receipt_bytes = read_bytes($receipt);
+    with_directory_eio($quarantine_root, sub { !defined($_[0]) }, sub {
+        is($recovery->preview('ormfixture')->{error}, 'recovery_quarantine_unavailable',
+            'quarantine directory EOF error makes preview fail closed');
+        is($recovery->apply('ormfixture', 'abort', $digest)->{error},
+            'recovery_quarantine_unavailable', 'quarantine directory EOF error blocks apply');
+    });
+    is(read_bytes($journal), $journal_bytes, 'quarantine EIO retains journal bytes');
+    is(read_bytes($receipt), $receipt_bytes, 'quarantine EIO retains receipt bytes');
+    is(read_bytes(File::Spec->catfile($directory, $old)), 'RDB!old',
+        'quarantine EIO retains baseline bytes');
+    ok(!-e File::Spec->catdir($quarantine_root, 'ormfixture.active'),
+        'quarantine EIO creates no new active transaction');
+    is($recovery->preview('ormfixture')->{error}, 'recovery_quarantine_pending',
+        'archived receipt is detected after EIO removed');
     is($recovery->apply('ormfixture', 'abort', $digest)->{error},
         'recovery_quarantine_pending', 'archived transaction blocks changed digest');
 }

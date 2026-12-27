@@ -12,6 +12,7 @@ use Orm::Broker::BackupTransaction;
 use Orm::Broker::Server ();
 
 my $MAX_RDB_BYTES = 128 * 1024 * 1024;
+my $MAX_QUARANTINE_ENTRIES = 10_000;
 my $ID = qr/snapshot-[0-9]{10}-[a-f0-9]{8}[.]rdb/;
 
 sub new {
@@ -130,6 +131,36 @@ sub _evidence {
     };
 }
 
+sub _next_directory_entry {
+    my ($self, $handle) = @_;
+    return scalar(readdir($handle));
+}
+
+sub _read_directory_entries {
+    my ($self, $path, $limit) = @_;
+    opendir(my $handle, $path) or return undef;
+    my @entries;
+    my $read_errno = 0;
+    my $over_limit = 0;
+    while (1) {
+        $! = 0;
+        my $entry = $self->_next_directory_entry($handle, $path);
+        if (!defined($entry)) {
+            $read_errno = 0 + $!;
+            last;
+        }
+        next if $entry eq '.' || $entry eq '..';
+        if (@entries >= $limit) {
+            $over_limit = 1;
+            last;
+        }
+        push @entries, $entry;
+    }
+    my $closed = closedir($handle);
+    return undef if $read_errno || $over_limit || !$closed;
+    return \@entries;
+}
+
 sub _scan {
     my ($self, $account, $manifest, $directory) = @_;
     my $transaction = $self->{manager}->_backup_transaction($directory, $account);
@@ -139,10 +170,9 @@ sub _scan {
     return (undef, 'backup_storage_unavailable') if !@dir
         || "$dir[0]" ne "$record->{directory_dev}"
         || "$dir[1]" ne "$record->{directory_ino}";
-    opendir(my $dh, $directory) or return (undef, 'backup_storage_unavailable');
-    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir($dh);
-    closedir($dh) or return (undef, 'backup_storage_unavailable');
-    return (undef, 'backup_storage_unavailable') if @names > 32;
+    my $backup_entries = $self->_read_directory_entries($directory, 32);
+    return (undef, 'backup_storage_unavailable') if !defined($backup_entries);
+    my @names = sort @$backup_entries;
     my %known = map { $_ => 1 } (@{$record->{baseline}}, $record->{backup_id});
     my %retire = map { $_ => 1 } @{$record->{retire}};
     my %evidence;
@@ -253,12 +283,14 @@ sub _scan {
             || "$quarantine_stat[0]" ne "$dir[0]";
         my $active = File::Spec->catdir($quarantine_root, $account->{name} . '.active');
         return (undef, 'recovery_quarantine_pending') if -e $active || -l $active;
-        opendir(my $qh, $quarantine_root)
-            or return (undef, 'recovery_quarantine_unavailable');
+        my $quarantine_entries = $self->_read_directory_entries(
+            $quarantine_root, $MAX_QUARANTINE_ENTRIES,
+        );
+        return (undef, 'recovery_quarantine_unavailable')
+            if !defined($quarantine_entries);
         my @archives = sort grep {
             /\A\Q$account->{name}\E-[a-f0-9]{64}\z/
-        } readdir($qh);
-        closedir($qh) or return (undef, 'recovery_quarantine_unavailable');
+        } @$quarantine_entries;
         return (undef, 'recovery_quarantine_unavailable') if @archives > 128;
         for my $archive (@archives) {
             my $path = File::Spec->catdir($quarantine_root, $archive);
