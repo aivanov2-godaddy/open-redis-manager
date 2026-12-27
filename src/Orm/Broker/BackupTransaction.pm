@@ -112,7 +112,10 @@ sub _valid_record {
     return 0 if ref($planned) ne 'ARRAY' || @{$planned} != @{$r->{retire}}
         || (grep { $planned->[$_] ne $r->{retire}->[$_] } 0 .. $#{$planned});
     my $dir = $self->_directory_identity() or return 0;
-    return $r->{directory_dev} == $dir->[0] && $r->{directory_ino} == $dir->[1] ? 1 : 0;
+    # Compare decimal identity text exactly. Numeric comparison can round a
+    # large inode and accidentally accept a different directory.
+    return "$r->{directory_dev}" eq "$dir->[0]"
+        && "$r->{directory_ino}" eq "$dir->[1]" ? 1 : 0;
 }
 
 sub read {
