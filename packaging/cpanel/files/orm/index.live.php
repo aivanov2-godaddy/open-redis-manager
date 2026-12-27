@@ -747,6 +747,7 @@ try {
                       <h4><?= htmlspecialchars(ucfirst($podmanCache['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> · cPanel container <?= htmlspecialchars($podmanCache['container'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h4>
                       <p><strong>Status:</strong> <?= htmlspecialchars(ucfirst(str_replace('-', ' ', $podmanCache['status'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?= $podmanCache['version'] !== null ? ' · version ' . htmlspecialchars($podmanCache['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') : '' ?></p>
                       <p><strong>Private socket:</strong> <code><?= htmlspecialchars($podmanCache['socket_path'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></p>
+                      <p class="orm-note"><strong>Container AUTH is not assessed.</strong> These examples are socket and database templates. Verify this container's AUTH settings with the account owner. If it requires a password, configure that credential in each application's protected settings. ORM does not display a container password, and a PING result does not verify application connection settings.</p>
                       <?php if ($podmanCache['status'] === 'socket-missing'): ?>
                         <p class="orm-note">The container is installed for this account, but its socket is absent. Start it before using the connection examples.</p>
                       <?php elseif ($podmanCache['status'] === 'reachable'): ?>
