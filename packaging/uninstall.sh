@@ -307,7 +307,8 @@ for absent_spec in \
     "$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
     "$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
     "$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
-    "$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service"; do
+    "$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service" \
+    "$ORM_BROKER_UNIT|orm-broker.service"; do
     IFS='|' read -r absent_path absent_unit <<<"$absent_spec"
     if [[ ! -f "$absent_path" ]]; then
         orm_uninstall_transaction_absent_unit_safe "$absent_unit" "$absent_path" \

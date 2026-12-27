@@ -118,7 +118,8 @@ assert_absent_units_safe() {
         "provider_events_timer|$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
         "provider_events_service|$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
         "podman_metrics_timer|$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
-        "podman_metrics_service|$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service"; do
+        "podman_metrics_service|$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service" \
+        "broker_unit|$ORM_BROKER_UNIT|orm-broker.service"; do
         IFS='|' read -r key path unit <<<"$specification"
         IFS='|' read -r present digest < <(record "$key") || return 1
         if [[ "$present" == 0 ]]; then
@@ -303,18 +304,21 @@ if [[ "${ORM_UNINSTALL_TX_BASELINE[fleet_timer_present]}" == 1 ]]; then
     restore_timer orm-fleet-backup-step.timer "${ORM_UNINSTALL_TX_BASELINE[fleet_timer_enabled]}" \
         "${ORM_UNINSTALL_TX_BASELINE[fleet_timer_active]}" || orm_die 'could not restore fleet backup timer.'
 fi
-case "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" in
-    enabled) "$ORM_SYSTEMCTL" enable orm-broker.service ;;
-    enabled-runtime) "$ORM_SYSTEMCTL" enable --runtime orm-broker.service ;;
-    disabled) "$ORM_SYSTEMCTL" disable orm-broker.service ;;
-esac || orm_die 'could not restore broker enablement.'
-if [[ "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" == active ]]; then
-    "$ORM_SYSTEMCTL" start orm-broker.service || orm_die 'could not restart broker.'
-    orm_wait_for_broker_socket || orm_die 'broker socket did not become ready.'
+IFS='|' read -r broker_present broker_digest < <(record broker_unit)
+if [[ "$broker_present" == 1 ]]; then
+    case "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" in
+        enabled) "$ORM_SYSTEMCTL" enable orm-broker.service ;;
+        enabled-runtime) "$ORM_SYSTEMCTL" enable --runtime orm-broker.service ;;
+        disabled) "$ORM_SYSTEMCTL" disable orm-broker.service ;;
+    esac || orm_die 'could not restore broker enablement.'
+    if [[ "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" == active ]]; then
+        "$ORM_SYSTEMCTL" start orm-broker.service || orm_die 'could not restart broker.'
+        orm_wait_for_broker_socket || orm_die 'broker socket did not become ready.'
+    fi
+    [[ "$("$ORM_SYSTEMCTL" is-enabled orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" \
+        && "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" ]] \
+        || orm_die 'broker did not return to its original state.'
 fi
-[[ "$("$ORM_SYSTEMCTL" is-enabled orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_enabled]}" \
-    && "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" ]] \
-    || orm_die 'broker did not return to its original state.'
 assert_targets_known && assert_external_known && assert_whm_known && assert_hooks_known \
     && assert_absent_units_safe \
     || orm_die 'restored package or registration failed final verification.'

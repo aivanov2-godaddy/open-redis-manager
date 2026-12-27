@@ -115,9 +115,16 @@ case "$unit" in
     *) key=none; unit_file= ;;
 esac
 case "$1" in
-    list-units|list-unit-files) exit 0 ;;
+    list-units) exit 0 ;;
+    list-unit-files)
+        if [[ "$key" == broker && -f "$TEST_ROOT/foreign-broker-unit" ]]; then
+            printf 'orm-broker.service enabled\n'
+        fi
+        exit 0
+        ;;
     is-enabled)
-        if [[ -n "$unit_file" && ! -f "$unit_file" ]]; then
+        if [[ -n "$unit_file" && ! -f "$unit_file" \
+            && ! ( "$key" == broker && -f "$TEST_ROOT/foreign-broker-unit" ) ]]; then
             printf 'not-found\n'
         elif [[ -f "$TEST_SYSTEMCTL_STATE.$key-enabled" ]]; then
             cat -- "$TEST_SYSTEMCTL_STATE.$key-enabled"
@@ -498,12 +505,28 @@ assert_preserved
 configure_case no-fleet-unit-loaded
 job_state complete
 before_digest="$(digest_tree)"
-rm -f -- "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"
+rm -f -- "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_INSTALL_MANIFEST"
 if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
     printf 'Uninstall accepted a loaded baseline-absent timer.\n' >&2; exit 1
 fi
 grep -q 'without its package file is loaded or unsafe' "$TEST_ROOT/out"
 [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
+assert_preserved
+
+configure_case broker-unit-foreign
+job_state complete
+before_digest="$(digest_tree)"
+rm -- "$ORM_BROKER_UNIT"
+rm -- "$ORM_INSTALL_MANIFEST"
+: >"$TEST_ROOT/foreign-broker-unit"
+printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.broker-enabled"
+printf 'active\n' >"$TEST_SYSTEMCTL_STATE.broker-active"
+if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall stopped a broker without its package unit.\n' >&2; exit 1
+fi
+grep -q 'without its package file is loaded or unsafe: orm-broker.service' "$TEST_ROOT/out"
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
+! grep -q '^disable --now orm-broker.service$' "$TEST_CALLS"
 assert_preserved
 
 configure_case no-fleet-timer
