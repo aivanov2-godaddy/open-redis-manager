@@ -61,6 +61,7 @@ src/Orm/Broker/BackendPolicy.pm
 src/Orm/Broker/BackupRecovery.pm
 src/Orm/Broker/BackupTransaction.pm
 src/Orm/Broker/BackupRateLedger.pm
+src/Orm/Broker/FleetBackupJobStore.pm
 src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm

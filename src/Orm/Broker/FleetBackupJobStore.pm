@@ -1,0 +1,412 @@
+package Orm::Broker::FleetBackupJobStore;
+use strict;
+use warnings;
+use Digest::SHA qw(sha256_hex);
+use Errno qw(ENOENT);
+use Fcntl qw(O_RDONLY O_RDWR O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY :mode :flock);
+use File::Spec;
+use IO::Handle ();
+use JSON::PP ();
+
+my $SCHEMA = 'orm-fleet-backup-job-v1';
+my $INDEX_SCHEMA = 'orm-fleet-backup-index-v1';
+my $NAMES_SCHEMA = 'orm-fleet-backup-names-v1';
+my $INVENTORY_SCHEMA = 'orm-fleet-backup-inventory-v1';
+my $ID = qr/[a-f0-9]{32}/;
+my $ACCOUNT = qr/[a-zA-Z0-9_-]{1,16}/;
+my $DIGEST = qr/[a-f0-9]{64}/;
+my $MAX_NAMES = 10_000;
+my $MAX_SEAL = 2 * 1024 * 1024;
+my $MAX_RECORD = 4096;
+my $MAX_INDEX = 2048;
+my $MAX_HISTORY = 16;
+my @COUNT_KEYS = qw(discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded);
+my %REASON = map { $_ => 1 } qw(none unmanaged podman missing stopped identity_changed invalid_manifest policy_unavailable metadata_unsafe probe_unavailable inventory_unavailable);
+
+sub new {
+    my ($class, %args) = @_;
+    return bless { directory => $args{directory} // '/var/cpanel/orm/fleet-backup-jobs' }, $class;
+}
+
+sub _exact_keys {
+    my ($value, @keys) = @_;
+    return 0 if ref($value) ne 'HASH' || keys(%$value) != @keys;
+    for my $key (@keys) { return 0 if !exists($value->{$key}) }
+    return 1;
+}
+
+sub _uint {
+    my ($value, $max) = @_;
+    return defined($value) && !ref($value) && $value =~ /\A(?:0|[1-9][0-9]*)\z/
+        && length($value) <= 20 && $value <= $max;
+}
+
+sub _empty_counts { return { map { $_ => 0 } @COUNT_KEYS } }
+
+sub _valid_counts {
+    my ($counts) = @_;
+    return 0 if !_exact_keys($counts, @COUNT_KEYS);
+    for my $key (@COUNT_KEYS) {
+        return 0 if !_uint($counts->{$key}, $MAX_NAMES) || ($key eq 'cap_exceeded' && $counts->{$key} > 1);
+    }
+    return 0 if $counts->{in_progress} > 1;
+    return 1;
+}
+
+sub _valid_record {
+    my ($record) = @_;
+    return 0 if !_exact_keys($record, qw(schema id state created updated names_sha256 inventory_sha256 counts))
+        || ($record->{schema} // '') ne $SCHEMA
+        || ($record->{id} // '') !~ /\A$ID\z/
+        || ($record->{state} // '') !~ /\A(?:queued|inventory|ready|unknown)\z/
+        || !_uint($record->{created}, 9_999_999_999)
+        || !_uint($record->{updated}, 9_999_999_999)
+        || $record->{updated} < $record->{created}
+        || !_valid_counts($record->{counts});
+    my $state = $record->{state};
+    return 0 if defined($record->{names_sha256}) && (ref($record->{names_sha256}) || $record->{names_sha256} !~ /\A$DIGEST\z/);
+    return 0 if defined($record->{inventory_sha256}) && (ref($record->{inventory_sha256}) || $record->{inventory_sha256} !~ /\A$DIGEST\z/);
+    return 0 if $state eq 'queued' && (defined($record->{names_sha256}) || defined($record->{inventory_sha256})
+        || (grep { $record->{counts}{$_} != 0 } @COUNT_KEYS));
+    return 0 if $state eq 'inventory' && (!defined($record->{names_sha256}) || defined($record->{inventory_sha256})
+        || $record->{counts}{eligible} || $record->{counts}{skipped} || $record->{counts}{unknown}
+        || $record->{counts}{pending} || $record->{counts}{completed} || $record->{counts}{failed}
+        || $record->{counts}{in_progress} || $record->{counts}{cap_exceeded});
+    return 0 if $state eq 'ready' && (!defined($record->{names_sha256}) || !defined($record->{inventory_sha256})
+        || $record->{counts}{discovered} != $record->{counts}{eligible}
+            + $record->{counts}{skipped} + $record->{counts}{unknown}
+        || $record->{counts}{eligible} != $record->{counts}{pending}
+        || $record->{counts}{completed} || $record->{counts}{failed}
+        || $record->{counts}{in_progress} || $record->{counts}{cap_exceeded});
+    return 0 if $state eq 'unknown' && defined($record->{inventory_sha256});
+    return 1;
+}
+
+sub _valid_names {
+    my ($names) = @_;
+    return 0 if ref($names) ne 'ARRAY' || @$names > $MAX_NAMES;
+    my $previous;
+    for my $name (@$names) {
+        return 0 if !defined($name) || ref($name) || $name !~ /\A$ACCOUNT\z/
+            || (defined($previous) && $name le $previous);
+        $previous = $name;
+    }
+    return 1;
+}
+
+sub _valid_inventory {
+    my ($rows, $names) = @_;
+    return 0 if ref($rows) ne 'ARRAY' || !_valid_names($names) || @$rows != @$names;
+    for my $i (0 .. $#$rows) {
+        my $row = $rows->[$i];
+        return 0 if !_exact_keys($row, qw(name classification reason uid gid dev ino backend manifest_sha256 retention))
+            || ($row->{name} // '') ne $names->[$i]
+            || ($row->{classification} // '') !~ /\A(?:eligible|skipped|unknown)\z/
+            || !defined($row->{reason}) || ref($row->{reason}) || !$REASON{$row->{reason}};
+        if ($row->{classification} eq 'eligible') {
+            return 0 if $row->{reason} ne 'none' || !_uint($row->{uid}, 4_294_967_295)
+                || !_uint($row->{gid}, 4_294_967_295) || !_uint($row->{dev}, 18_446_744_073_709_551_615)
+                || !_uint($row->{ino}, 18_446_744_073_709_551_615)
+                || ($row->{backend} // '') !~ /\A(?:redis|valkey)\z/
+                || ($row->{manifest_sha256} // '') !~ /\A$DIGEST\z/
+                || !_uint($row->{retention}, 3) || $row->{retention} < 1;
+        } else {
+            return 0 if $row->{reason} eq 'none';
+            for my $key (qw(uid gid dev ino backend manifest_sha256 retention)) {
+                return 0 if defined($row->{$key});
+            }
+        }
+    }
+    return 1;
+}
+
+sub _encode { JSON::PP->new->canonical(1)->encode($_[0]) . "\n" }
+
+sub _validated_path {
+    my ($self, $create_final) = @_;
+    my $path = $self->{directory};
+    return 0 if $> != 0 || !defined($path) || $path !~ m{\A/[A-Za-z0-9/_-]+\z}
+        || $path =~ m{//|/\z} || $path =~ m{(?:\A|/)(?:[.]|[.][.])(?:/|\z)};
+    my @parts = grep { length($_) } split m{/}, $path;
+    my $current = '';
+    for my $i (0 .. $#parts) {
+        my $parent = $current || '/';
+        $current .= '/' . $parts[$i];
+        if ($i == $#parts && $create_final && !-e $current && !-l $current) {
+            return 0 if !mkdir($current, 0700);
+            return 0 if !_sync_named_dir($parent);
+        }
+        my @st = lstat($current);
+        return 0 if !@st || !S_ISDIR($st[2]) || $st[4] != 0
+            || ($st[2] & 0022) || ($i == $#parts && ($st[2] & 07777) != 0700);
+    }
+    return 1;
+}
+
+sub _sync_named_dir {
+    my ($path) = @_;
+    my @named = lstat($path);
+    return 0 if !@named || !S_ISDIR($named[2]) || $named[4] != 0 || ($named[2] & 0022);
+    sysopen(my $dir, $path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or return 0;
+    my @opened = stat($dir);
+    my $ok = @opened && $opened[0] == $named[0] && $opened[1] == $named[1] && $dir->sync();
+    close($dir) or $ok = 0;
+    return $ok ? 1 : 0;
+}
+
+sub _path { File::Spec->catfile($_[0]->{directory}, $_[1]) }
+
+sub _read_file {
+    my ($self, $name, $max) = @_;
+    my $path = $self->_path($name);
+    my @named = lstat($path);
+    return (undef, 'absent') if !@named && $! == ENOENT;
+    return (undef, 'unsafe') if !@named || !S_ISREG($named[2]) || $named[4] != 0
+        || $named[5] != 0 || $named[3] != 1 || ($named[2] & 07777) != 0600
+        || $named[7] < 1 || $named[7] > $max;
+    sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or return (undef, 'unsafe');
+    my @opened = stat($file);
+    if (!@opened || $opened[0] != $named[0] || $opened[1] != $named[1] || $opened[7] != $named[7]) {
+        close($file); return (undef, 'unsafe');
+    }
+    binmode($file);
+    my $bytes = '';
+    while (length($bytes) <= $max) {
+        my $count = sysread($file, my $chunk, 8192);
+        if (!defined($count)) { close($file); return (undef, 'unsafe') }
+        last if !$count;
+        $bytes .= $chunk;
+    }
+    my @last = stat($file);
+    my $ok = @last && $last[0] == $named[0] && $last[1] == $named[1]
+        && $last[7] == $named[7] && length($bytes) == $named[7] && length($bytes) <= $max;
+    close($file) or $ok = 0;
+    return $ok ? ($bytes, 'valid') : (undef, 'unsafe');
+}
+
+sub _read_json {
+    my ($self, $name, $max) = @_;
+    my ($bytes, $state) = $self->_read_file($name, $max);
+    return (undef, $state) if $state ne 'valid';
+    my $value = eval { JSON::PP->new->decode($bytes) };
+    return (undef, 'unsafe') if $@ || _encode($value) ne $bytes;
+    return ($value, 'valid');
+}
+
+sub _random_id {
+    sysopen(my $random, '/dev/urandom', O_RDONLY | O_NOFOLLOW) or return undef;
+    binmode($random);
+    my $count = sysread($random, my $bytes, 16);
+    close($random) or return undef;
+    return defined($count) && $count == 16 ? unpack('H*', $bytes) : undef;
+}
+
+sub _write_json {
+    my ($self, $name, $value, $max) = @_;
+    my $bytes = _encode($value);
+    return 0 if length($bytes) > $max;
+    my $suffix = _random_id() // return 0;
+    my $temp = '.fleet-job-' . $suffix . '.tmp';
+    my $path = $self->_path($temp);
+    sysopen(my $file, $path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or return 0;
+    binmode($file);
+    my $offset = 0;
+    while ($offset < length($bytes)) {
+        my $count = syswrite($file, $bytes, length($bytes) - $offset, $offset);
+        if (!defined($count) || !$count) { close($file); return 0 }
+        $offset += $count;
+    }
+    my @st = stat($file);
+    my $ok = @st && S_ISREG($st[2]) && $st[4] == 0 && $st[5] == 0
+        && $st[3] == 1 && ($st[2] & 07777) == 0600 && $file->sync();
+    close($file) or $ok = 0;
+    return 0 if !$ok || !rename($path, $self->_path($name));
+    return _sync_named_dir($self->{directory});
+}
+
+sub _lock {
+    my ($self, $create_final) = @_;
+    return (undef, 'unsafe') if !$self->_validated_path($create_final);
+    my $path = $self->_path('queue.lock');
+    my $flags = O_RDWR | O_NOFOLLOW | ($create_final ? O_CREAT : 0);
+    sysopen(my $lock, $path, $flags, 0600) or return (undef, 'unsafe');
+    my @st = stat($lock);
+    my @named = lstat($path);
+    if (!@st || !@named || !S_ISREG($st[2]) || $st[4] != 0 || $st[5] != 0
+        || $st[3] != 1 || ($st[2] & 07777) != 0600 || $st[7] != 0
+        || $st[0] != $named[0] || $st[1] != $named[1]) {
+        close($lock); return (undef, 'unsafe');
+    }
+    if (!flock($lock, LOCK_EX | LOCK_NB)) { close($lock); return (undef, 'busy') }
+    return ($lock, 'valid');
+}
+
+sub _valid_index {
+    my ($index) = @_;
+    return 0 if !_exact_keys($index, qw(schema active history)) || ($index->{schema} // '') ne $INDEX_SCHEMA
+        || ref($index->{history}) ne 'ARRAY' || @{$index->{history}} > $MAX_HISTORY;
+    return 0 if defined($index->{active}) && (ref($index->{active}) || $index->{active} !~ /\A$ID\z/);
+    my %ids;
+    $ids{$index->{active}} = 1 if defined($index->{active});
+    for my $id (@{$index->{history}}) {
+        return 0 if !defined($id) || ref($id) || $id !~ /\A$ID\z/ || $ids{$id}++;
+    }
+    return 1;
+}
+
+sub _audit_locked {
+    my ($self, $initialize) = @_;
+    my ($index, $state) = $self->_read_json('index.json', $MAX_INDEX);
+    if ($state eq 'absent' && $initialize) {
+        opendir(my $initial, $self->{directory}) or return (undef, 'unsafe');
+        my @names = grep { $_ ne '.' && $_ ne '..' } readdir($initial);
+        closedir($initial) or return (undef, 'unsafe');
+        return (undef, 'unsafe') if @names != 1 || $names[0] ne 'queue.lock';
+        $index = { schema => $INDEX_SCHEMA, active => undef, history => [] };
+        return (undef, 'unsafe') if !$self->_write_json('index.json', $index, $MAX_INDEX);
+    } elsif ($state ne 'valid' || !_valid_index($index)) {
+        return (undef, 'unsafe');
+    }
+    my %allowed = map { $_ => 1 } qw(queue.lock index.json);
+    my %jobs;
+    my @ids = (defined($index->{active}) ? ($index->{active}) : (), @{$index->{history}});
+    for my $id (@ids) {
+        my ($record, $record_state) = $self->_read_json("job-$id.json", $MAX_RECORD);
+        return (undef, 'unsafe') if $record_state ne 'valid' || !_valid_record($record)
+            || $record->{id} ne $id;
+        return (undef, 'unsafe') if $id eq ($index->{active} // '') && $record->{state} eq 'unknown';
+        return (undef, 'unsafe') if $id ne ($index->{active} // '') && $record->{state} ne 'unknown';
+        $allowed{"job-$id.json"} = 1;
+        my $names;
+        if (defined($record->{names_sha256})) {
+            my ($seal, $seal_state) = $self->_read_json("names-$id.json", $MAX_SEAL);
+            return (undef, 'unsafe') if $seal_state ne 'valid'
+                || !_exact_keys($seal, qw(schema id names)) || $seal->{schema} ne $NAMES_SCHEMA
+                || $seal->{id} ne $id || !_valid_names($seal->{names})
+                || sha256_hex(_encode($seal)) ne $record->{names_sha256}
+                || @{$seal->{names}} != $record->{counts}{discovered};
+            $names = $seal->{names};
+            $allowed{"names-$id.json"} = 1;
+        }
+        if (defined($record->{inventory_sha256})) {
+            my ($seal, $seal_state) = $self->_read_json("inventory-$id.json", $MAX_SEAL);
+            return (undef, 'unsafe') if $seal_state ne 'valid'
+                || !_exact_keys($seal, qw(schema id rows)) || $seal->{schema} ne $INVENTORY_SCHEMA
+                || $seal->{id} ne $id || !_valid_inventory($seal->{rows}, $names)
+                || sha256_hex(_encode($seal)) ne $record->{inventory_sha256};
+            my %tally = (eligible => 0, skipped => 0, unknown => 0);
+            $tally{$_->{classification}}++ for @{$seal->{rows}};
+            return (undef, 'unsafe') if grep { $tally{$_} != $record->{counts}{$_} } keys(%tally);
+            $allowed{"inventory-$id.json"} = 1;
+        }
+        $jobs{$id} = { record => $record, names => $names };
+    }
+    opendir(my $dir, $self->{directory}) or return (undef, 'unsafe');
+    my @entries = grep { $_ ne '.' && $_ ne '..' } readdir($dir);
+    closedir($dir) or return (undef, 'unsafe');
+    return (undef, 'unsafe') if @entries > 2 + 3 * ($MAX_HISTORY + 1)
+        || (grep { !$allowed{$_} } @entries);
+    return ({ index => $index, jobs => \%jobs }, 'valid');
+}
+
+sub _with_lock {
+    my ($self, $create, $callback) = @_;
+    my ($lock, $state) = $self->_lock($create);
+    return (undef, $state) if $state ne 'valid';
+    my @result = eval { $callback->() };
+    my $failed = $@;
+    close($lock) or $failed = 'lock close failed';
+    return (undef, 'unsafe') if $failed;
+    return @result;
+}
+
+sub create_job {
+    my ($self) = @_;
+    return $self->_with_lock(1, sub {
+        my ($store, $state) = $self->_audit_locked(1);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'active') if defined($store->{index}{active});
+        return (undef, 'capacity') if @{$store->{index}{history}} >= $MAX_HISTORY;
+        for my $id (@{$store->{index}{history}}) {
+            return (undef, 'unresolved') if $store->{jobs}{$id}{record}{counts}{unknown}
+                || $store->{jobs}{$id}{record}{counts}{cap_exceeded}
+                || $store->{jobs}{$id}{record}{counts}{pending};
+        }
+        my $id = _random_id() // return (undef, 'unsafe');
+        return (undef, 'unsafe') if exists($store->{jobs}{$id});
+        my $now = time();
+        my $record = { schema => $SCHEMA, id => $id, state => 'queued', created => $now,
+            updated => $now, names_sha256 => undef, inventory_sha256 => undef,
+            counts => _empty_counts() };
+        return (undef, 'unsafe') if !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
+        $store->{index}{active} = $id;
+        return (undef, 'unsafe') if !$self->_write_json('index.json', $store->{index}, $MAX_INDEX);
+        return ($record, 'valid');
+    });
+}
+
+sub seal_names {
+    my ($self, $id, $names, $malformed) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/
+        || !_valid_names($names) || !_uint($malformed // 0, $MAX_NAMES);
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id
+            || $store->{jobs}{$id}{record}{state} ne 'queued';
+        my $seal = { schema => $NAMES_SCHEMA, id => $id, names => $names };
+        my $bytes = _encode($seal);
+        return (undef, 'capacity') if length($bytes) > $MAX_SEAL;
+        return (undef, 'unsafe') if !$self->_write_json("names-$id.json", $seal, $MAX_SEAL);
+        my $record = $store->{jobs}{$id}{record};
+        $record->{state} = 'inventory';
+        $record->{names_sha256} = sha256_hex($bytes);
+        $record->{counts}{discovered} = scalar(@$names);
+        $record->{counts}{malformed} = $malformed // 0;
+        $record->{updated} = time();
+        return (undef, 'unsafe') if !_valid_record($record)
+            || !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
+        return ($record, 'valid');
+    });
+}
+
+sub seal_inventory {
+    my ($self, $id, $rows) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id
+            || $store->{jobs}{$id}{record}{state} ne 'inventory';
+        my $names = $store->{jobs}{$id}{names};
+        return (undef, 'invalid') if !_valid_inventory($rows, $names);
+        my $seal = { schema => $INVENTORY_SCHEMA, id => $id, rows => $rows };
+        my $bytes = _encode($seal);
+        return (undef, 'capacity') if length($bytes) > $MAX_SEAL;
+        return (undef, 'unsafe') if !$self->_write_json("inventory-$id.json", $seal, $MAX_SEAL);
+        my $record = $store->{jobs}{$id}{record};
+        my %tally = (eligible => 0, skipped => 0, unknown => 0);
+        $tally{$_->{classification}}++ for @$rows;
+        $record->{state} = 'ready';
+        $record->{inventory_sha256} = sha256_hex($bytes);
+        $record->{counts}{$_} = $tally{$_} for keys(%tally);
+        $record->{counts}{pending} = $tally{eligible};
+        $record->{updated} = time();
+        return (undef, 'unsafe') if !_valid_record($record)
+            || !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
+        return ($record, 'valid');
+    });
+}
+
+sub read_job {
+    my ($self, $id) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'absent') if !exists($store->{jobs}{$id});
+        return ($store->{jobs}{$id}{record}, 'valid');
+    });
+}
+
+1;
