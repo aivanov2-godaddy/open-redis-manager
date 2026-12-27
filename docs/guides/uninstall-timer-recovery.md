@@ -14,7 +14,7 @@ A journal phase of `package-mutation-intent` means hook removal or package unreg
 
 ## Durable uninstall transaction (current source)
 
-The current uninstaller also creates an unconditional `uninstall-transaction` workspace under `/var/cpanel/orm/updates`, including when the fleet timer is absent. It snapshots exact ORM-owned package files, the install manifest, cPanel registration archive, Jupiter registration records, and original service/registration states before changing services or hooks. A retained workspace blocks ordinary package lifecycle commands. Recovery uses the exact trusted source release that began uninstall, because the installed recovery command itself can be deleted during uninstall:
+The current uninstaller also creates an unconditional `uninstall-transaction` workspace under `/var/cpanel/orm/updates`, including when the fleet timer is absent. It snapshots exact ORM-owned package files, the install manifest, cPanel registration archive, Jupiter registration records, and original service/registration states before changing services or hooks. A retained workspace blocks ordinary package lifecycle commands. Recovery uses the same trusted source release bytes that began uninstall; that release may be re-extracted to a different directory after a reboot. The installed recovery command itself can be deleted during uninstall:
 
 ```sh
 sudo bash packaging/recover-uninstall.sh --confirm
@@ -28,4 +28,6 @@ A normal successful uninstall retires the transaction before allowing a fresh in
 sudo bash packaging/recover-uninstall.sh --cleanup-retired
 ```
 
-The cleanup command requires the lifecycle lock, a root-owned private update directory, no active uninstall transaction, and no signed update transaction. It rejects unsafe entries and does not touch instance or account data.
+The cleanup command requires the lifecycle lock, a root-owned private update directory, no active uninstall transaction, and no signed update transaction. It rejects unknown entries, symlinks, and nested mounts before removing fixed transaction artifacts. It does not touch instance or account data.
+
+This transaction requires util-linux `mountpoint` with its standard exit statuses (0 for a mount, 32 for a non-mount). The uninstall checks those semantics before creating the durable journal, and retirement fails closed if they later become unavailable. The disposable Alpine fixture needs `util-linux-misc`.

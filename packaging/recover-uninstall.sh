@@ -68,7 +68,9 @@ assert_whm_known() {
             [[ -f "$ORM_APPCONFIG" ]] || return 1
             file_matches_snapshot_or_absent "$ORM_APPCONFIG" 600 1 "$digest" || return 1
         else
-            [[ ! -e "$ORM_APPCONFIG" && ! -L "$ORM_APPCONFIG" ]] || return 1
+            # unregister_appconfig may clear its external state before
+            # unlinking the exact original file.
+            file_matches_snapshot_or_absent "$ORM_APPCONFIG" 600 1 "$digest" || return 1
         fi
     else
         [[ "$present" == 0 && "$state" == 1 \
@@ -94,6 +96,7 @@ assert_targets_known() {
         file_matches_snapshot_or_absent "$target" "$mode" "$present" "$digest" \
             || { exec {inventory_fd}<&-; return 1; }
         if [[ "$present" == 1 && "$key" != whm_appconfig ]]; then
+            source="$ORM_REPO_ROOT/$source"
             [[ -f "$source" && ! -L "$source" \
                 && "$(sha256sum "$source" | awk '{print $1}')" == "$digest" ]] \
                 || { exec {inventory_fd}<&-; return 1; }
@@ -104,6 +107,22 @@ assert_targets_known() {
     [[ "$recorded_key" == install_manifest && -z "${extra:-}" ]] || return 1
     file_matches_snapshot_or_absent "$ORM_INSTALL_MANIFEST" 600 "$present" "$digest"
 }
+assert_absent_units_safe() {
+    local specification key path unit present digest
+    for specification in \
+        "fleet_backup_step_timer|$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer" \
+        "fleet_backup_step_service|$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service" \
+        "provider_events_timer|$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
+        "provider_events_service|$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
+        "podman_metrics_timer|$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
+        "podman_metrics_service|$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service"; do
+        IFS='|' read -r key path unit <<<"$specification"
+        IFS='|' read -r present digest < <(record "$key") || return 1
+        if [[ "$present" == 0 ]]; then
+            orm_uninstall_transaction_absent_unit_safe "$unit" "$path" || return 1
+        fi
+    done
+}
 
 orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
     || orm_die 'could not hold exclusive broker admission for uninstall recovery.'
@@ -112,6 +131,7 @@ assert_targets_known || orm_die 'a package target or source release is unknown; 
 assert_external_known || orm_die 'cPanel Jupiter registration state is unknown; no recovery mutation was made.'
 assert_whm_known || orm_die 'WHM AppConfig state is unknown; no recovery mutation was made.'
 assert_hooks_known || orm_die 'account-hook registration state is unknown; no recovery mutation was made.'
+assert_absent_units_safe || orm_die 'a baseline-absent ORM unit is loaded or unsafe; no recovery mutation was made.'
 if orm_active_instance_units_exist; then
     orm_die 'an ORM-managed instance unit is active; recovery is unsafe.'
 else
@@ -137,6 +157,7 @@ for unit in orm-fleet-backup-step.timer orm-provider-events.timer orm-podman-met
 done
 orm_uninstall_transaction_store_ready || orm_die 'fleet backup Store changed during recovery.'
 assert_targets_known && assert_external_known && assert_whm_known && assert_hooks_known \
+    && assert_absent_units_safe \
     || orm_die 'package or registration state changed during recovery.'
 
 restore_saved_file() {
@@ -185,6 +206,7 @@ if [[ "$cpanel_present" == 1 ]]; then
             && "$(sha256sum "$local_dynamicui/$key.conf" | awk '{print $1}')" == "$digest" ]] \
             || orm_die 'cPanel registration differs from the original exact records.'
     done
+    sync -f "$local_dynamicui" || orm_die 'could not sync restored cPanel registration.'
 fi
 
 IFS='|' read -r whm_present whm_digest < <(record whm_appconfig)
@@ -193,6 +215,13 @@ if [[ "${ORM_UNINSTALL_TX_BASELINE[whm_registered]}" == 1 ]]; then
     orm_registration_state || registration_status=$?
     if [[ "$registration_status" -ne 0 ]]; then
         [[ "$registration_status" -eq 1 ]] || orm_die 'WHM registration state became unknown.'
+        if [[ -e "$ORM_APPCONFIG" || -L "$ORM_APPCONFIG" ]]; then
+            file_matches_snapshot_or_absent "$ORM_APPCONFIG" 600 1 "$whm_digest" \
+                || orm_die 'unregistered WHM AppConfig file changed before restoration.'
+            rm -- "$ORM_APPCONFIG" || orm_die 'could not retire exact unregistered WHM AppConfig file.'
+            sync -f "$(dirname -- "$ORM_APPCONFIG")" \
+                || orm_die 'could not sync WHM AppConfig cleanup.'
+        fi
         source_dir="$workspace/appconfig-source"
         source_file="$source_dir/open_redis_manager.conf"
         if [[ ! -e "$source_dir" && ! -L "$source_dir" ]]; then
@@ -222,6 +251,8 @@ if [[ "${ORM_UNINSTALL_TX_BASELINE[whm_registered]}" == 1 ]]; then
         && "$(stat -c '%u:%g:%a:%h' -- "$ORM_APPCONFIG")" == 0:0:600:1 \
         && "$(sha256sum "$ORM_APPCONFIG" | awk '{print $1}')" == "$whm_digest" ]] \
         || orm_die 'WHM AppConfig bytes differ from the original registration.'
+    sync -f "$(dirname -- "$ORM_APPCONFIG")" \
+        || orm_die 'could not sync restored WHM AppConfig registration.'
     "$ORM_RESTART_CPANELD" --restart || orm_die 'could not refresh WHM AppConfig registration.'
 fi
 
@@ -285,6 +316,7 @@ fi
     && "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" ]] \
     || orm_die 'broker did not return to its original state.'
 assert_targets_known && assert_external_known && assert_whm_known && assert_hooks_known \
+    && assert_absent_units_safe \
     || orm_die 'restored package or registration failed final verification.'
 exec {inventory_fd}<"$workspace/inventory" || orm_die 'could not recheck uninstall inventory.'
 while IFS='|' read -r key source target mode; do

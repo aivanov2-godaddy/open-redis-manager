@@ -518,6 +518,28 @@ orm_uninstall_transaction_path() {
     printf '%s/uninstall-transaction\n' "$ORM_UPDATE_STATE_ROOT"
 }
 
+orm_uninstall_transaction_mountpoint_prerequisite() {
+    local status=0
+    command -v mountpoint >/dev/null 2>&1 || return 1
+    mountpoint -q -- /proc || return 1
+    mountpoint -q -- /proc/self/fd || status=$?
+    [[ "$status" == 32 ]]
+}
+
+# Persist logical source names, never an extraction directory. Recovery may
+# re-extract the same trusted release elsewhere after a reboot, while target
+# paths, modes, and snapshotted bytes remain bound to this transaction.
+orm_uninstall_transaction_map() {
+    local key source target mode
+    while IFS='|' read -r key source target mode; do
+        [[ "$source" == "$ORM_REPO_ROOT/"* ]] || return 1
+        source="${source#"$ORM_REPO_ROOT/"}"
+        [[ -n "$source" && "$source" != /* && "$source" != *'|'* ]] || return 1
+        case "/$source/" in *"/../"*|*"/./"*) return 1 ;; esac
+        printf '%s|%s|%s|%s\n' "$key" "$source" "$target" "$mode" || return 1
+    done < <(orm_package_file_map)
+}
+
 orm_uninstall_transaction_entry_safe() {
     local entry="$1" kind="$2" expected_mode="$3" metadata
     [[ ! -L "$entry" ]] || return 1
@@ -568,7 +590,7 @@ orm_uninstall_transaction_read() {
         && "$(sha256sum "$workspace/inventory" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_INVENTORY_SHA256" \
         && "$(sha256sum "$workspace/baseline" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_BASELINE_SHA256" \
         && "$(sha256sum "$workspace/cpanel-archive.tar.gz" | awk '{print $1}')" == "$ORM_UNINSTALL_TX_ARCHIVE_SHA256" ]] || return 1
-    cmp -s -- "$workspace/map" <(orm_package_file_map)
+    cmp -s -- "$workspace/map" <(orm_uninstall_transaction_map)
 }
 
 orm_uninstall_transaction_write_phase() {
@@ -632,12 +654,13 @@ orm_uninstall_transaction_begin() {
     local archive="$1" baseline="$2" workspace="$(orm_uninstall_transaction_path)"
     local key source target mode digest present saved
     [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
+    orm_uninstall_transaction_mountpoint_prerequisite || return 1
     orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT" || return 1
     [[ ! -e "$workspace" && ! -L "$workspace" ]] || return 1
     install -d -o root -g root -m 0700 -- "$workspace" || return 1
     sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
     install -d -o root -g root -m 0700 -- "$workspace/files" || return 1
-    orm_package_file_map >"$workspace/map" || return 1
+    orm_uninstall_transaction_map >"$workspace/map" || return 1
     printf '%s\n' "$baseline" >"$workspace/baseline" || return 1
     cp -- "$archive" "$workspace/cpanel-archive.tar.gz" || return 1
     : >"$workspace/inventory"
@@ -770,6 +793,28 @@ orm_uninstall_transaction_validate_snapshot() {
     [[ "$files_actual" == "$(printf '%s' "$files_expected" | LC_ALL=C sort)" ]]
 }
 
+# Recheck the exact snapshotted target immediately before an unlink. This
+# catches changes during timer drain rather than trusting the initial preflight.
+orm_uninstall_transaction_target_matches_snapshot() {
+    local key="$1" target="$2" mode="$3" record present digest
+    record="$(awk -F'|' -v wanted="$key" '
+        $1 == wanted { if (seen++) exit 2; print $2 "|" $3 }
+        END { if (seen != 1) exit 1 }
+    ' "$(orm_uninstall_transaction_path)/inventory")" || return 1
+    IFS='|' read -r present digest <<<"$record"
+    ORM_UNINSTALL_TX_TARGET_PRESENT="$present"
+    [[ ! -L "$target" ]] || return 1
+    if [[ "$present" == 0 ]]; then
+        [[ "$digest" == absent && ! -e "$target" ]]
+        return $?
+    fi
+    [[ "$present" == 1 && "$digest" =~ ^[a-f0-9]{64}$ \
+        && -f "$target" ]] || return 1
+    orm_safe_root_owned_parent_chain "$target" || return 1
+    [[ "$(stat -c '%u:%g:%a:%h' -- "$target" 2>/dev/null)" == "0:0:$mode:1" \
+        && "$(sha256sum -- "$target" | awk '{print $1}')" == "$digest" ]]
+}
+
 orm_uninstall_transaction_read_baseline() {
     local workspace="$(orm_uninstall_transaction_path)" index key value
     local -a lines=() keys=(whm_registered create_hook remove_hook broker_enabled broker_active
@@ -820,8 +865,19 @@ orm_uninstall_transaction_store_ready() {
     '
 }
 
+orm_uninstall_transaction_absent_unit_safe() {
+    local unit="$1" unit_file="$2" listed active enabled
+    [[ ! -e "$unit_file" && ! -L "$unit_file" ]] || return 1
+    listed="$("$ORM_SYSTEMCTL" list-unit-files --no-legend --no-pager "$unit" 2>/dev/null)" || return 1
+    [[ -z "$listed" ]] || return 1
+    active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
+    enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
+    [[ "$active" == inactive || "$active" == not-found ]] || return 1
+    [[ "$enabled" == not-found ]]
+}
+
 orm_uninstall_transaction_removed_state() {
-    local key source target mode state unit active enabled
+    local key source target mode state specification unit unit_file
     while IFS='|' read -r key source target mode; do
         [[ ! -e "$target" && ! -L "$target" ]] || return 1
     done < <(orm_package_file_map)
@@ -845,32 +901,84 @@ orm_uninstall_transaction_removed_state() {
         state=$?
         [[ "$state" == 1 ]] || return 1
     fi
-    for unit in orm-fleet-backup-step.timer orm-fleet-backup-step.service \
-        orm-provider-events.timer orm-provider-events.service \
-        orm-podman-metrics.timer orm-podman-metrics.service orm-broker.service; do
-        active="$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)"
-        case "$active" in inactive|failed|not-found) ;; *) return 1 ;; esac
-    done
-    for unit in orm-fleet-backup-step.timer orm-provider-events.timer \
-        orm-podman-metrics.timer orm-broker.service; do
-        enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
-        case "$enabled" in disabled|not-found) ;; *) return 1 ;; esac
+    for specification in \
+        "$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer" \
+        "$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service" \
+        "$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
+        "$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
+        "$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
+        "$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service" \
+        "$ORM_BROKER_UNIT|orm-broker.service"; do
+        IFS='|' read -r unit_file unit <<<"$specification"
+        orm_uninstall_transaction_absent_unit_safe "$unit" "$unit_file" || return 1
     done
 }
 
+# Only fixed transaction artifacts may be deleted. In particular, GNU find's
+# -xdev skips children of a nested mount, so check the mountpoint itself and
+# reject it before any recursive cleanup. The state root is private to root.
+orm_uninstall_transaction_removal_tree_safe() {
+    local root="$1" entry entries key source target mode kind metadata mount_status
+    local -A allowed=()
+    orm_uninstall_transaction_mountpoint_prerequisite || return 1
+    orm_safe_root_owned_parent_chain "$root" || return 1
+    allowed["$root"]=directory
+    for key in journal map inventory baseline cpanel-archive.tar.gz; do
+        allowed["$root/$key"]=file
+    done
+    allowed["$root/files"]=directory
+    allowed["$root/appconfig-source"]=directory
+    allowed["$root/appconfig-source/open_redis_manager.conf"]=file
+    while IFS='|' read -r key source target mode; do
+        [[ "$key" =~ ^[a-z_]+$ ]] || return 1
+        allowed["$root/files/$key"]=file
+    done < <(orm_package_file_map)
+    for key in install_manifest dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
+        allowed["$root/files/$key"]=file
+    done
+    entries="$(find "$root" -xdev -mindepth 1 -print)" || return 1
+    for entry in "$root"; do
+        kind="${allowed[$entry]:-}"
+        [[ "$kind" == directory && -d "$entry" && ! -L "$entry" \
+            && "$(stat -c '%u:%g:%a' -- "$entry" 2>/dev/null)" == 0:0:700 ]] || return 1
+        mount_status=0
+        mountpoint -q -- "$entry" || mount_status=$?
+        [[ "$mount_status" == 32 ]] || return 1
+    done
+    [[ -z "$entries" ]] && return 0
+    while IFS= read -r entry; do
+        kind="${allowed[$entry]:-}"
+        if [[ -z "$kind" && "$entry" == "$root/.journal-next."* ]]; then
+            key="${entry#"$root/.journal-next."}"
+            [[ "$key" =~ ^[A-Za-z0-9]{8}$ ]] || return 1
+            kind=file
+        fi
+        [[ -n "$kind" && ! -L "$entry" ]] || return 1
+        if [[ "$kind" == directory ]]; then
+            [[ -d "$entry" \
+                && "$(stat -c '%u:%g:%a' -- "$entry" 2>/dev/null)" == 0:0:700 ]] || return 1
+        else
+            [[ -f "$entry" \
+                && "$(stat -c '%u:%g:%a:%h' -- "$entry" 2>/dev/null)" == 0:0:600:1 ]] || return 1
+        fi
+        mount_status=0
+        mountpoint -q -- "$entry" || mount_status=$?
+        [[ "$mount_status" == 32 ]] || return 1
+    done <<<"$entries"
+}
+
 orm_uninstall_transaction_retire() {
-    local workspace="$(orm_uninstall_transaction_path)" tombstone entry
+    local workspace="$(orm_uninstall_transaction_path)" tombstone
     orm_uninstall_transaction_validate_snapshot || return 1
     [[ "$ORM_UNINSTALL_TX_PHASE" == removal-verified \
         || "$ORM_UNINSTALL_TX_PHASE" == restored-verified ]] || return 1
     tombstone="$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-$$"
     [[ ! -e "$tombstone" && ! -L "$tombstone" ]] || return 1
-    while IFS= read -r entry; do
-        [[ ! -L "$entry" && "$(stat -c '%u' -- "$entry" 2>/dev/null)" == 0 ]] || return 1
-    done < <(find "$workspace" -xdev -mindepth 1 -print)
+    orm_uninstall_transaction_removal_tree_safe "$workspace" || return 1
     mv -T -- "$workspace" "$tombstone" || return 1
     sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
-    rm -rf -- "$tombstone" || return 1
+    orm_uninstall_transaction_removal_tree_safe "$tombstone" || return 1
+    rm -rf --one-file-system -- "$tombstone" || return 1
     sync -f "$ORM_UPDATE_STATE_ROOT"
 }
 
@@ -879,7 +987,7 @@ orm_uninstall_transaction_retire() {
 # an active transaction and is safe to remove only through this explicit,
 # narrowly scoped root-owned cleanup path.
 orm_uninstall_transaction_cleanup_retired() {
-    local entry child name
+    local entry name
     orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT" || return 1
     [[ ! -e "$(orm_uninstall_transaction_path)" \
         && ! -L "$(orm_uninstall_transaction_path)" ]] || return 1
@@ -887,12 +995,8 @@ orm_uninstall_transaction_cleanup_retired() {
         [[ ! -e "$entry" && ! -L "$entry" ]] && continue
         name="${entry##*/}"
         [[ "$name" =~ ^\.uninstall-transaction-retired-[0-9]+$ ]] || return 1
-        [[ -d "$entry" && ! -L "$entry" \
-            && "$(stat -c '%u:%g:%a' -- "$entry" 2>/dev/null)" == 0:0:700 ]] || return 1
-        while IFS= read -r child; do
-            [[ ! -L "$child" && "$(stat -c '%u:%g:%h' -- "$child" 2>/dev/null)" == 0:0:* ]] || return 1
-        done < <(find "$entry" -xdev -mindepth 1 -print)
-        rm -rf -- "$entry" || return 1
+        orm_uninstall_transaction_removal_tree_safe "$entry" || return 1
+        rm -rf --one-file-system -- "$entry" || return 1
         sync -f "$ORM_UPDATE_STATE_ROOT" || return 1
     done
 }

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 # Full uninstall uses an isolated root-owned package tree. The runner sources
 # the production library, remaps every writable path, and fails before a
 # lifecycle command if any target escapes this fixture.
+# Alpine disposable fixture dependency: apk add util-linux-misc (mountpoint).
 [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || {
     printf 'Run this fixture as root on isolated Linux.\n' >&2
     exit 1
@@ -12,6 +13,14 @@ repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d /run/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
 trap 'rm -rf -- "$fixture"' EXIT
+command -v mountpoint >/dev/null 2>&1 && mountpoint -q -- /proc || {
+    printf 'The util-linux mountpoint command is required.\n' >&2; exit 1;
+}
+mountpoint_status=0
+mountpoint -q -- "$fixture" || mountpoint_status=$?
+[[ "$mountpoint_status" == 32 ]] || {
+    printf 'The mountpoint command lacks util-linux exit semantics.\n' >&2; exit 1;
+}
 source "$repo/packaging/lib.sh"
 
 configure_case() {
@@ -20,7 +29,7 @@ configure_case() {
     export TEST_CALLS="$TEST_ROOT/calls"
     export TEST_SYSTEMCTL_STATE="$TEST_ROOT/systemctl"
     export TEST_PLUGIN_STATE="$TEST_ROOT/plugin"
-    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0 TEST_KILL_AFTER_REINSTALL=0
+    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0 TEST_KILL_AFTER_UNREGISTER_STATE=0 TEST_KILL_AFTER_REINSTALL=0 TEST_DRIFT_PACKAGE_TARGET=0
     export TEST_FLEET_JOBS="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs"
     export TMPDIR="$TEST_ROOT/tmp"
     export ORM_CPANEL_ROOT="$TEST_ROOT/cpanel" ORM_CPanel_THEME=jupiter
@@ -96,16 +105,26 @@ set -Eeuo pipefail
 printf '%s\n' "$*" >>"$TEST_CALLS"
 unit="${*: -1}"
 case "$unit" in
-    orm-fleet-backup-step.timer) key=fleet ;;
-    orm-fleet-backup-step.service) key=step ;;
-    orm-broker.service) key=broker ;;
-    orm-provider-events.timer|orm-provider-events.service) key=events ;;
-    orm-podman-metrics.timer|orm-podman-metrics.service) key=podman ;;
-    *) key=none ;;
+    orm-fleet-backup-step.timer) key=fleet; unit_file="$ORM_FLEET_BACKUP_STEP_TIMER" ;;
+    orm-fleet-backup-step.service) key=step; unit_file="$ORM_FLEET_BACKUP_STEP_SERVICE" ;;
+    orm-broker.service) key=broker; unit_file="$ORM_BROKER_UNIT" ;;
+    orm-provider-events.timer) key=events; unit_file="$ORM_PROVIDER_EVENTS_TIMER" ;;
+    orm-provider-events.service) key=events; unit_file="$ORM_PROVIDER_EVENTS_SERVICE" ;;
+    orm-podman-metrics.timer) key=podman; unit_file="$ORM_PODMAN_METRICS_TIMER" ;;
+    orm-podman-metrics.service) key=podman; unit_file="$ORM_PODMAN_METRICS_SERVICE" ;;
+    *) key=none; unit_file= ;;
 esac
 case "$1" in
-    list-units) exit 0 ;;
-    is-enabled) cat -- "$TEST_SYSTEMCTL_STATE.$key-enabled" ;;
+    list-units|list-unit-files) exit 0 ;;
+    is-enabled)
+        if [[ -n "$unit_file" && ! -f "$unit_file" ]]; then
+            printf 'not-found\n'
+        elif [[ -f "$TEST_SYSTEMCTL_STATE.$key-enabled" ]]; then
+            cat -- "$TEST_SYSTEMCTL_STATE.$key-enabled"
+        else
+            printf 'not-found\n'
+        fi
+        ;;
     is-active)
         if [[ "$key" == step && "$TEST_DRAIN" == 1 ]]; then
             polls="$(cat -- "$TEST_SYSTEMCTL_STATE.polls")"
@@ -117,6 +136,9 @@ case "$1" in
         ;;
     stop)
         printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.$key-active"
+        if [[ "$key" == fleet && "${TEST_DRIFT_PACKAGE_TARGET:-0}" == 1 ]]; then
+            printf 'externally changed\n' >"$ORM_BROKER_UNIT"
+        fi
         if [[ "$key" == fleet && "${TEST_KILL_AFTER_TIMER_STOP:-0}" == 1 ]]; then
             kill -KILL "$PPID"
         fi
@@ -169,8 +191,12 @@ SH
 #!/usr/bin/env bash
 set -Eeuo pipefail
 [[ "$1" == open_redis_manager ]]
-rm -- "$ORM_APPCONFIG"
 printf '0\n' >"$TEST_ROOT/appconfig-registered"
+    if [[ "${TEST_KILL_AFTER_UNREGISTER_STATE:-0}" == 1 ]]; then
+        kill -KILL "$PPID"
+        exit 0
+    fi
+    rm -- "$ORM_APPCONFIG"
 if [[ "${TEST_KILL_AFTER_UNREGISTER:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 SH
     cat >"$ORM_REGISTER_APPCONFIG" <<'SH'
@@ -306,6 +332,13 @@ assert_preserved() {
 configure_case incomplete-snapshot
 job_state complete
 before_digest="$(digest_tree)"
+original_map="$(orm_uninstall_transaction_map)"
+relocated_map="$(ORM_REPO_ROOT="$TEST_ROOT/reextracted"; \
+    ORM_PACKAGE_ROOT="$TEST_ROOT/reextracted/packaging"; \
+    orm_uninstall_transaction_map)"
+[[ "$original_map" == "$relocated_map" ]] || {
+    printf 'The durable source map depends on extraction location.\n' >&2; exit 1;
+}
 install -d -o root -g root -m 0700 -- "$ORM_UPDATE_STATE_ROOT/uninstall-transaction"
 if orm_no_unresolved_uninstall_timer_journal; then
     printf 'Incomplete snapshot workspace passed the lifecycle gate.\n' >&2; exit 1
@@ -364,6 +397,27 @@ install -d -o root -g root -m 0700 -- \
 printf 'residue\n' >"$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/partial"
 chmod 0600 -- "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/partial"
 orm_no_unresolved_uninstall_timer_journal
+bash "$TEST_ROOT/run-recovery.sh" --cleanup-retired >"$TEST_ROOT/cleanup-out" 2>&1 && {
+    printf 'Unknown tombstone entry was deleted.\n' >&2; exit 1
+}
+[[ -f "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/partial" ]]
+rm -- "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/partial"
+printf 'known residue\n' >"$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/journal"
+chmod 0600 -- "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/journal"
+real_mountpoint="$(command -v mountpoint)"
+cat >"$TEST_ROOT/bin/mountpoint" <<'SH'
+#!/usr/bin/env bash
+if [[ "${3:-}" == "${TEST_FAKE_MOUNTED:-}" ]]; then exit 0; fi
+exec "$TEST_REAL_MOUNTPOINT" "$@"
+SH
+chmod 0755 -- "$TEST_ROOT/bin/mountpoint"
+if TEST_REAL_MOUNTPOINT="$real_mountpoint" \
+    TEST_FAKE_MOUNTED="$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345" \
+    PATH="$TEST_ROOT/bin:$PATH" \
+    bash "$TEST_ROOT/run-recovery.sh" --cleanup-retired >"$TEST_ROOT/cleanup-out" 2>&1; then
+    printf 'Mounted tombstone was deleted.\n' >&2; exit 1
+fi
+[[ -f "$ORM_UPDATE_STATE_ROOT/.uninstall-transaction-retired-12345/journal" ]]
 bash "$TEST_ROOT/run-recovery.sh" --cleanup-retired >"$TEST_ROOT/cleanup-out" 2>&1 || {
     cat "$TEST_ROOT/cleanup-out" >&2; exit 1;
 }
@@ -383,7 +437,7 @@ assert_restored() {
     assert_preserved
 }
 
-for fault in plugin reload unregister; do
+for fault in plugin reload unregister unregister-residue reinstall; do
     configure_case "killed-$fault"
     job_state complete
     before_digest="$(digest_tree)"
@@ -391,28 +445,65 @@ for fault in plugin reload unregister; do
         plugin) TEST_KILL_AFTER_PLUGIN=1 ;;
         reload) TEST_KILL_AFTER_RELOAD=1 ;;
         unregister) TEST_KILL_AFTER_UNREGISTER=1 ;;
+        unregister-residue) TEST_KILL_AFTER_UNREGISTER_STATE=1 ;;
+        reinstall) TEST_KILL_AFTER_PLUGIN=1; TEST_KILL_AFTER_REINSTALL=1 ;;
     esac
-    export TEST_KILL_AFTER_PLUGIN TEST_KILL_AFTER_RELOAD TEST_KILL_AFTER_UNREGISTER
+    export TEST_KILL_AFTER_PLUGIN TEST_KILL_AFTER_RELOAD TEST_KILL_AFTER_UNREGISTER TEST_KILL_AFTER_UNREGISTER_STATE TEST_KILL_AFTER_REINSTALL
     if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
         printf 'Uninstall survived injected %s death.\n' "$fault" >&2; exit 1
     fi
-    export TEST_KILL_AFTER_PLUGIN=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0
+    export TEST_KILL_AFTER_PLUGIN=0 TEST_KILL_AFTER_RELOAD=0 TEST_KILL_AFTER_UNREGISTER=0 TEST_KILL_AFTER_UNREGISTER_STATE=0
     [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
     grep -q '^phase|mutation-intent$' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal"
     if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/blocked-out" 2>&1; then
         printf 'Retained transaction failed to block uninstall.\n' >&2; exit 1
     fi
     grep -q 'unresolved uninstall timer journal' "$TEST_ROOT/blocked-out"
+    if [[ "$fault" == reinstall ]]; then
+        if TEST_KILL_AFTER_REINSTALL=1 bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+            printf 'Recovery survived injected cPanel reinstallation death.\n' >&2; exit 1
+        fi
+        [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+        export TEST_KILL_AFTER_REINSTALL=0
+    fi
     bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
         cat "$TEST_ROOT/recovery-out" >&2; exit 1;
     }
     assert_restored
 done
 
+configure_case target-drift-during-drain
+job_state complete
+before_digest="$(digest_tree)"
+if TEST_DRIFT_PACKAGE_TARGET=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall crossed an externally changed package target.\n' >&2; exit 1
+fi
+grep -q 'installed package target changed during uninstall' "$TEST_ROOT/out"
+[[ "$(cat "$ORM_BROKER_UNIT")" == 'externally changed' ]]
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+    printf 'Recovery overwrote an externally changed package target.\n' >&2; exit 1
+fi
+[[ "$(cat "$ORM_BROKER_UNIT")" == 'externally changed' ]]
+assert_preserved
+
+configure_case no-fleet-unit-loaded
+job_state complete
+before_digest="$(digest_tree)"
+rm -f -- "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"
+if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall accepted a loaded baseline-absent timer.\n' >&2; exit 1
+fi
+grep -q 'without its package file is loaded or unsafe' "$TEST_ROOT/out"
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" && -f "$TEST_PLUGIN_STATE" ]]
+assert_preserved
+
 configure_case no-fleet-timer
 job_state complete
 before_digest="$(digest_tree)"
 rm -f -- "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_INSTALL_MANIFEST"
+printf 'not-found\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
 TEST_KILL_AFTER_PLUGIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
     printf 'No-fleet uninstall survived injected death.\n' >&2; exit 1;
 }
@@ -423,6 +514,9 @@ bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
 }
 [[ ! -e "$ORM_FLEET_BACKUP_STEP_TIMER" && ! -e "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]
 [[ ! -e "$ORM_INSTALL_MANIFEST" && ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == not-found \
+    && "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
+! grep -q '^stop orm-fleet-backup-step.timer$' "$TEST_CALLS"
 [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_APPCONFIG" ]]
 assert_preserved
 

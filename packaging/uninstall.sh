@@ -44,6 +44,7 @@ keep_backup=0
 transaction_started=0
 uninstall_succeeded=0
 uninstall_tx_started=0
+manual_recovery_required=0
 cpanel_changed=0
 files_touched=0
 whm_registered=0
@@ -217,7 +218,8 @@ rollback_uninstall() {
 
 cleanup_on_exit() {
     local status=$?
-    if [[ "$status" -ne 0 && "$uninstall_succeeded" -eq 0 && "$transaction_started" -eq 1 ]]; then
+    if [[ "$status" -ne 0 && "$uninstall_succeeded" -eq 0 \
+        && "$transaction_started" -eq 1 && "$manual_recovery_required" -eq 0 ]]; then
         if ! rollback_uninstall; then
             status=1
             keep_backup=1
@@ -299,6 +301,19 @@ baseline="$(printf 'whm_registered|%s\ncreate_hook|%s\nremove_hook|%s\nbroker_en
     "${podman_metrics_timer_enabled_before:-absent}" "${podman_metrics_timer_active_before:-absent}" \
     "$([[ -f "$ORM_PODMAN_METRICS_SERVICE" ]] && printf 1 || printf 0)" \
     "$podman_metrics_service_active_before")"
+for absent_spec in \
+    "$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer" \
+    "$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service" \
+    "$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
+    "$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
+    "$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
+    "$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service"; do
+    IFS='|' read -r absent_path absent_unit <<<"$absent_spec"
+    if [[ ! -f "$absent_path" ]]; then
+        orm_uninstall_transaction_absent_unit_safe "$absent_unit" "$absent_path" \
+            || orm_die "an ORM unit without its package file is loaded or unsafe: $absent_unit"
+    fi
+done
 orm_uninstall_transaction_begin "$archive" "$baseline" \
     || orm_die 'could not durably snapshot the installed package and service state; no service or registration was changed.'
 uninstall_tx_started=1
@@ -423,18 +438,33 @@ fi
 orm_fleet_backup_uninstall_ready \
     || orm_die 'fleet backup job state changed or is unverifiable; no package files were removed.'
 
+orm_uninstall_transaction_validate_snapshot \
+    || { manual_recovery_required=1; orm_die 'durable uninstall snapshots changed during timer drain; no files were removed.'; }
 cpanel_changed=1
 "$ORM_UNINSTALL_PLUGIN" "$archive" --theme="$ORM_CPanel_THEME"
+sync -f "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui" \
+    || orm_die 'could not sync cPanel registration removal.'
 orm_refresh_cpanel_icon_sprite_cache_key
 files_touched=1
 while IFS='|' read -r key source target mode; do
     [[ "$key" == whm_appconfig ]] && continue
-    rm -f -- "$target"
+    orm_uninstall_transaction_target_matches_snapshot "$key" "$target" "$mode" \
+        || { manual_recovery_required=1; orm_die "installed package target changed during uninstall: $key"; }
+    [[ "$ORM_UNINSTALL_TX_TARGET_PRESENT" == 1 ]] || continue
+    rm -f -- "$target" || orm_die "could not remove package target: $key"
+    sync -f "$(dirname -- "$target")" || orm_die "could not sync package target removal: $key"
 done < <(orm_package_file_map)
-rm -f -- "$ORM_INSTALL_MANIFEST"
+orm_uninstall_transaction_target_matches_snapshot install_manifest "$ORM_INSTALL_MANIFEST" 600 \
+    || { manual_recovery_required=1; orm_die 'install manifest changed during uninstall.'; }
+if [[ "$ORM_UNINSTALL_TX_TARGET_PRESENT" == 1 ]]; then
+    rm -f -- "$ORM_INSTALL_MANIFEST" || orm_die 'could not remove install manifest.'
+    sync -f "$(dirname -- "$ORM_INSTALL_MANIFEST")" || orm_die 'could not sync install manifest removal.'
+fi
 "$ORM_SYSTEMCTL" daemon-reload
 
 if [[ "$whm_registered" -eq 1 ]]; then
+    orm_uninstall_transaction_target_matches_snapshot whm_appconfig "$ORM_APPCONFIG" 600 \
+        || { manual_recovery_required=1; orm_die 'WHM AppConfig changed during uninstall.'; }
     "$ORM_UNREGISTER_APPCONFIG" open_redis_manager
     if orm_registration_state; then
         orm_die 'WHM still reports ORM registered after unregister_appconfig.'
@@ -442,7 +472,12 @@ if [[ "$whm_registered" -eq 1 ]]; then
         registration_status=$?
         [[ "$registration_status" -eq 1 ]] || orm_die 'could not verify WHM AppConfig unregistration.'
     fi
-    [[ ! -e "$ORM_APPCONFIG" && ! -L "$ORM_APPCONFIG" ]] || rm -f -- "$ORM_APPCONFIG"
+    if [[ -e "$ORM_APPCONFIG" || -L "$ORM_APPCONFIG" ]]; then
+        orm_uninstall_transaction_target_matches_snapshot whm_appconfig "$ORM_APPCONFIG" 600 \
+            || { manual_recovery_required=1; orm_die 'unregistered WHM AppConfig file changed during uninstall.'; }
+        rm -- "$ORM_APPCONFIG" || orm_die 'could not remove exact unregistered WHM AppConfig file.'
+    fi
+    sync -f "$(dirname -- "$ORM_APPCONFIG")" || orm_die 'could not sync WHM AppConfig removal.'
 fi
 
 uninstall_succeeded=1
