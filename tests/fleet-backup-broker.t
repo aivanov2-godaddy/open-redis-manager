@@ -132,8 +132,8 @@ if ($^O eq 'linux' && $> == 0) {
     my $store = Orm::Broker::FleetBackupJobStore->new(
         directory => File::Spec->catdir($base, 'jobs'));
     my $absent = response($active_status, 0, $store);
-    ok($absent->{success} && !$absent->{active} && !exists($absent->{job_id}),
-        'no active job is a bounded empty status');
+    is($absent->{error}, 'operation_failed',
+        'uninitialized store fails closed without a read-side directory mutation');
     my $created = response($submit, 0, $store);
     ok($created->{success} && $created->{state} eq 'queued'
         && $created->{job_id} =~ /\A[a-f0-9]{32}\z/,
