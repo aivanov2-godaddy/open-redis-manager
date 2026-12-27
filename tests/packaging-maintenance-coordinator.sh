@@ -567,6 +567,7 @@ fi
     ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
     ORM_LIFECYCLE_LOCK_HELD=1
     ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+    export ORM_MAINTENANCE_STATE_ROOT="$state"
     ORM_SYSTEMCTL="$root/systemctl"
     ORM_PERL=/usr/bin/perl
     orm_acquire_retained_recovery_admission "$state"
