@@ -38,8 +38,11 @@ sub _exact_keys {
 
 sub _uint {
     my ($value, $max) = @_;
-    return defined($value) && !ref($value) && $value =~ /\A(?:0|[1-9][0-9]*)\z/
-        && length($value) <= 20 && $value <= $max;
+    return 0 if !defined($value) || ref($value) || $value !~ /\A(?:0|[1-9][0-9]*)\z/;
+    my $digits = "$value";
+    my $ceiling = "$max";
+    return length($digits) < length($ceiling)
+        || (length($digits) == length($ceiling) && $digits le $ceiling);
 }
 
 sub _empty_counts { return { map { $_ => 0 } @COUNT_KEYS } }
@@ -107,11 +110,11 @@ sub _valid_inventory {
         if ($row->{classification} eq 'eligible') {
             return 0 if $row->{reason} ne 'none' || !_uint($row->{uid}, 4_294_967_295)
                 || $row->{uid} < 1 || !_uint($row->{gid}, 4_294_967_295) || $row->{gid} < 1
-                || !_uint($row->{dev}, 18_446_744_073_709_551_615) || $row->{dev} < 1
-                || !_uint($row->{ino}, 18_446_744_073_709_551_615) || $row->{ino} < 1
+                || !_uint($row->{dev}, '18446744073709551615') || $row->{dev} eq '0'
+                || !_uint($row->{ino}, '18446744073709551615') || $row->{ino} eq '0'
                 || ($row->{backend} // '') !~ /\A(?:redis|valkey)\z/
                 || ($row->{manifest_sha256} // '') !~ /\A$DIGEST\z/
-                || !_uint($row->{retention}, 3) || $row->{retention} < 1;
+                || !_uint($row->{retention}, 3) || $row->{retention} < 2;
         } else {
             return 0 if $row->{classification} eq 'skipped' && !$SKIPPED_REASON{$row->{reason}};
             return 0 if $row->{classification} eq 'unknown' && !$UNKNOWN_REASON{$row->{reason}};
