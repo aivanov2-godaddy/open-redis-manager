@@ -485,6 +485,7 @@ orm_package_file_map() {
         fleet_backup_names_bin "$ORM_REPO_ROOT/bin/orm-fleet-backup-names.pl" "$ORM_3RDPARTY/bin/orm-fleet-backup-names.pl" 755 \
         fleet_backup_preflight_bin "$ORM_REPO_ROOT/bin/orm-fleet-backup-preflight.pl" "$ORM_3RDPARTY/bin/orm-fleet-backup-preflight.pl" 755 \
         fleet_backup_target_bin "$ORM_REPO_ROOT/bin/orm-fleet-backup-target.pl" "$ORM_3RDPARTY/bin/orm-fleet-backup-target.pl" 755 \
+        fleet_backup_step_bin "$ORM_REPO_ROOT/bin/orm-fleet-backup-step.pl" "$ORM_3RDPARTY/bin/orm-fleet-backup-step.pl" 755 \
         instance_launcher "$ORM_REPO_ROOT/bin/orm-instance-launcher.pl" "$ORM_INSTANCE_LAUNCHER" 755 \
         metrics_collector "$ORM_REPO_ROOT/bin/orm-metrics-collect.pl" "$ORM_METRICS_COLLECTOR" 755 \
         broker_account_resolver "$ORM_REPO_ROOT/src/Orm/Broker/AccountResolver.pm" "$ORM_BROKER_LIB/AccountResolver.pm" 644 \
@@ -496,6 +497,7 @@ orm_package_file_map() {
         broker_fleet_backup_name_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupNameWorker.pm" "$ORM_BROKER_LIB/FleetBackupNameWorker.pm" 644 \
         broker_fleet_backup_preflight_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupPreflightWorker.pm" "$ORM_BROKER_LIB/FleetBackupPreflightWorker.pm" 644 \
         broker_fleet_backup_target_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupTargetWorker.pm" "$ORM_BROKER_LIB/FleetBackupTargetWorker.pm" 644 \
+        broker_fleet_backup_step_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupStepWorker.pm" "$ORM_BROKER_LIB/FleetBackupStepWorker.pm" 644 \
         broker_handler "$ORM_REPO_ROOT/src/Orm/Broker/Handler.pm" "$ORM_BROKER_LIB/Handler.pm" 644 \
         broker_instance_manager "$ORM_REPO_ROOT/src/Orm/Broker/InstanceManager.pm" "$ORM_BROKER_LIB/InstanceManager.pm" 644 \
         broker_fleet_inventory "$ORM_REPO_ROOT/src/Orm/Broker/FleetInventory.pm" "$ORM_BROKER_LIB/FleetInventory.pm" 644 \
@@ -802,6 +804,8 @@ orm_release_install_map_is_compatible() {
         'broker_fleet_backup_preflight_worker|src/Orm/Broker/FleetBackupPreflightWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupPreflightWorker.pm|644'
         'fleet_backup_target_bin|bin/orm-fleet-backup-target.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-target.pl|755'
         'broker_fleet_backup_target_worker|src/Orm/Broker/FleetBackupTargetWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupTargetWorker.pm|644'
+        'fleet_backup_step_bin|bin/orm-fleet-backup-step.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl|755'
+        'broker_fleet_backup_step_worker|src/Orm/Broker/FleetBackupStepWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm|644'
         'native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644'
         'native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755'
         'native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644'

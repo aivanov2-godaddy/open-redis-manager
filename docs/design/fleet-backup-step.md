@@ -1,0 +1,7 @@
+# Root-only fleet backup step
+
+This is an internal one-activation dispatcher for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). The no-argument `orm-fleet-backup-step.pl` command reads the audited active job and calls exactly one existing worker: name sealing for `queued`, one bounded identity preflight unit for `inventory`, or one target attempt for `ready` or `running`. Each worker re-reads the job and enforces its own state, locks, admission, and no-retry rules. The dispatcher does not accept an account, path, snapshot ID, or command from the caller.
+
+An initialized store with no active job produces a fixed `idle` no-op. An uninitialized, corrupt, or unverifiable store fails closed; a read never creates the job directory. A target rate limit or occupied worker lock produces a fixed `deferred` result and leaves the target pending. An unknown inventory outcome is not reported as success. The command emits only a fixed stage and outcome, excluding account names and fields from underlying worker receipts. It neither loops through targets nor infers completion from a process exit.
+
+This slice only packages the command and module. No systemd service or timer invokes it, and no WHM action is enabled by it. A later scheduling change must integrate the timer and one-shot service with signed maintenance, install, upgrade, rollback, and uninstall behavior before operational use. The draft must be validated on an isolated disposable cPanel host before any customer job is submitted.
