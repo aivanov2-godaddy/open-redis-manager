@@ -27,6 +27,7 @@ sub ledger {
 my $a = { name => 'acct01', uid => 10001, gid => 1000 };
 my $b = { name => 'acct02', uid => 10002, gid => 1000 };
 my $c = { name => 'acct03', uid => 10003, gid => 1000 };
+my $d = { name => 'acct04', uid => 10004, gid => 1000 };
 my $one = ledger();
 my $first = $one->reserve([$a], 0);
 is($first->{status}, 'ok', 'initial account reservation is durable');
@@ -60,6 +61,19 @@ $now += 5_000;
 my $second_batch = ledger()->reserve([$b, $c], 1);
 ok($second_batch->{status} eq 'ok' && $second_batch->{limited}->{acct02} && $second_batch->{tokens}->{acct03},
     'second batch keeps per-target outcomes after global cooldown');
+$now += 5_000;
+open(my $before_account_denial, '<', "$root/ledger.json") or die $!;
+my $account_denial_state = do { local $/; <$before_account_denial> };
+close($before_account_denial);
+is(ledger()->reserve([$c])->{status}, 'rate_limited',
+    'account-only cooldown denial returns rate limited after global window');
+open(my $after_account_denial, '<', "$root/ledger.json") or die $!;
+my $after_account_denial_state = do { local $/; <$after_account_denial> };
+close($after_account_denial);
+is($after_account_denial_state, $account_denial_state,
+    'account-only denial does not refresh the global cooldown');
+is(ledger()->reserve([$d])->{status}, 'ok',
+    'another account is not starved by an account-only denial');
 $now -= 1;
 is(ledger()->reserve([$a], 0)->{status}, 'unavailable', 'monotonic clock rollback fails closed');
 $now += 61_000;
