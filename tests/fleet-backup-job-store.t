@@ -58,7 +58,7 @@ ok(!$valid_record->({ %$ready, counts => { %$ready_counts, pending => 0 } }), 'u
 ok(!$valid_record->({ %$ready, counts => { %$ready_counts, discovered => 3 } }), 'unreconciled discovery rejected');
 
 SKIP: {
-    skip 'root Linux filesystem checks run in the isolated Linux fixture', 12
+    skip 'root Linux filesystem checks run in the isolated Linux fixture', 14
         if $^O ne 'linux' || $> != 0;
     require File::Temp;
     my $base = File::Temp::tempdir('orm-fleet-store-XXXXXXXX', DIR => '/root', CLEANUP => 1);
@@ -78,6 +78,9 @@ SKIP: {
     my ($read, $read_state) = $store->read_job($job_id);
     is($read_state, 'valid', 'job and both seals revalidated on read');
     is($read->{state}, 'ready', 'job ready only after inventory seal');
+    my ($sealed, $sealed_state) = $store->read_seals($job_id);
+    is($sealed_state, 'valid', 'worker can read validated seals');
+    is($sealed->{rows}[0]{name}, 'alpha', 'sealed row retains verified identity order');
     my $orphan = File::Spec->catfile($base, 'jobs', '.fleet-job-orphan.tmp');
     open(my $file, '>', $orphan) or die $!;
     print {$file} "orphan\n";

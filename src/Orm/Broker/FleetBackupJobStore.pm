@@ -300,6 +300,7 @@ sub _audit_locked {
             $names = $seal->{names};
             $allowed{"names-$id.json"} = 1;
         }
+        my $rows;
         if (defined($record->{inventory_sha256})) {
             my ($seal, $seal_state) = $self->_read_json("inventory-$id.json", $MAX_SEAL);
             return (undef, 'unsafe') if $seal_state ne 'valid'
@@ -309,9 +310,10 @@ sub _audit_locked {
             my %tally = (eligible => 0, skipped => 0, unknown => 0);
             $tally{$_->{classification}}++ for @{$seal->{rows}};
             return (undef, 'unsafe') if grep { $tally{$_} != $record->{counts}{$_} } keys(%tally);
+            $rows = $seal->{rows};
             $allowed{"inventory-$id.json"} = 1;
         }
-        $jobs{$id} = { record => $record, names => $names };
+        $jobs{$id} = { record => $record, names => $names, rows => $rows };
     }
     opendir(my $dir, $self->{directory}) or return (undef, 'unsafe');
     my @entries = grep { $_ ne '.' && $_ ne '..' } readdir($dir);
@@ -418,6 +420,18 @@ sub read_job {
         return (undef, $state) if $state ne 'valid';
         return (undef, 'absent') if !exists($store->{jobs}{$id});
         return ($store->{jobs}{$id}{record}, 'valid');
+    });
+}
+
+sub read_seals {
+    my ($self, $id) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'absent') if !exists($store->{jobs}{$id});
+        return ({ record => $store->{jobs}{$id}{record}, names => $store->{jobs}{$id}{names},
+            rows => $store->{jobs}{$id}{rows} }, 'valid');
     });
 }
 
