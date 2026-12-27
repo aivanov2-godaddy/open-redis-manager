@@ -313,7 +313,14 @@ sub backup_plan_page {
         return _failure('operation_failed') if $@;
     } else {
         opendir(my $directory, $self->{instance_root}) or return _failure('operation_failed');
-        while (my $name = readdir($directory)) {
+        my $read_error = 0;
+        while (1) {
+            $! = 0;
+            my $name = $self->_next_backup_plan_name($directory);
+            if (!defined($name)) {
+                $read_error = 0 + $!;
+                last;
+            }
             next if $name eq '.' || $name eq '..';
             push @names, $name;
             if (@names > $MAX_METADATA_ENTRIES) {
@@ -321,7 +328,8 @@ sub backup_plan_page {
                 return _failure('operation_failed');
             }
         }
-        closedir($directory) or return _failure('operation_failed');
+        my $closed = closedir($directory);
+        return _failure('operation_failed') if $read_error || !$closed;
     }
     return _failure('operation_failed') if @names > $MAX_METADATA_ENTRIES;
     my (@candidates, $malformed);
@@ -399,6 +407,11 @@ sub backup_plan_page {
         unverified => $unverified,
         version => 1,
     };
+}
+
+sub _next_backup_plan_name {
+    my ($self, $directory) = @_;
+    return scalar readdir($directory);
 }
 
 sub diagnostics {

@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use Errno qw(EIO);
 use MIME::Base64 qw(encode_base64);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
@@ -385,6 +386,19 @@ is(scalar @Local::FleetManager::USAGE_CALLS, $usage_calls_before_plan,
     'planning performs no usage probes');
 is(scalar @Local::FleetManager::BACKUP_CALLS, $backup_calls_before_plan,
     'planning never creates a backup');
+my ($partial_plan, $read_calls);
+{
+    no warnings 'redefine';
+    local *Orm::Broker::FleetInventory::_next_backup_plan_name = sub {
+        return 'acct01' if ++$read_calls == 1;
+        $! = EIO;
+        return undef;
+    };
+    $partial_plan = $inventory->backup_plan_page(0);
+}
+is($read_calls, 2, 'inject a directory read error after a valid backup candidate');
+is_deeply($partial_plan, { error => 'operation_failed', success => JSON::PP::false, version => 1 },
+    'reject a partial directory read without returning a truncated page or false candidate total');
 ok(!$inventory->backup_plan_page(-1)->{success}
     && !$inventory->backup_plan_page($plan_total + 1)->{success},
     'reject invalid and out-of-range plan offsets');
