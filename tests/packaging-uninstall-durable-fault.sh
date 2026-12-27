@@ -382,6 +382,14 @@ grep -q '^phase|removal-verified$' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction
 if orm_no_unresolved_uninstall_timer_journal; then
     printf 'Terminal workspace failed to block reinstall.\n' >&2; exit 1
 fi
+exec {terminal_admission_fd}<>"$ORM_UPDATE_STATE_ROOT/maintenance.lock"
+flock -s "$terminal_admission_fd"
+if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/blocked-out" 2>&1; then
+    printf 'Terminal retirement crossed occupied broker admission.\n' >&2; exit 1
+fi
+exec {terminal_admission_fd}>&-
+grep -q 'exclusive broker admission' "$TEST_ROOT/blocked-out"
+grep -q '^phase|removal-verified$' "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal"
 bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
     cat "$TEST_ROOT/recovery-out" >&2; exit 1;
 }

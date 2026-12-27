@@ -18,6 +18,9 @@ if [[ "$1" == --cleanup-retired ]]; then
     exit 0
 fi
 orm_uninstall_transaction_read_baseline || orm_die 'the uninstall transaction or snapshots are unsafe.'
+orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
+    || orm_die 'could not hold exclusive broker admission for uninstall recovery.'
+orm_uninstall_transaction_read_baseline || orm_die 'uninstall transaction changed while acquiring admission.'
 case "$ORM_UNINSTALL_TX_PHASE" in
     removal-verified)
         orm_uninstall_transaction_removed_state || orm_die 'verified removal no longer matches; administrator review is required.'
@@ -124,9 +127,6 @@ assert_absent_units_safe() {
     done
 }
 
-orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
-    || orm_die 'could not hold exclusive broker admission for uninstall recovery.'
-orm_uninstall_transaction_read_baseline || orm_die 'uninstall transaction changed while acquiring admission.'
 assert_targets_known || orm_die 'a package target or source release is unknown; no recovery mutation was made.'
 assert_external_known || orm_die 'cPanel Jupiter registration state is unknown; no recovery mutation was made.'
 assert_whm_known || orm_die 'WHM AppConfig state is unknown; no recovery mutation was made.'
