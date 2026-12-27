@@ -236,6 +236,10 @@ sub reserve {
             push @allowed, $account;
         }
     }
+    if (!@allowed) {
+        close($lock) or return { status => 'unavailable' };
+        return { status => 'rate_limited' };
+    }
     for my $name (keys %{$state->{accounts}}) {
         delete $state->{accounts}->{$name}
             if $now - $state->{accounts}->{$name} >= $ACCOUNT_WINDOW_MS;
