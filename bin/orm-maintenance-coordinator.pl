@@ -414,6 +414,12 @@ sub fleet_timer_requires_maintenance {
     my $unit = 'orm-fleet-backup-step.timer';
     my $enabled = $enablement->{$unit};
     my $active = $activity->{$unit};
+    if (defined($enabled) && $enabled !~ /\A(?:enabled|enabled-runtime|disabled)\z/) {
+        fail('fleet timer enablement is unsafe for release routing.');
+    }
+    if (defined($active) && $active !~ /\A(?:active|inactive)\z/) {
+        fail('fleet timer activity is unsafe for release routing.');
+    }
     return 1 if (defined($enabled) && ($enabled eq 'enabled' || $enabled eq 'enabled-runtime'))
         || (defined($active) && $active eq 'active');
     return 0 if (!defined($enabled) || $enabled eq 'disabled')

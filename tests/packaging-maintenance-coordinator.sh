@@ -691,6 +691,13 @@ if run_coordinator "$job_ui_masked"; then
 fi
 [[ ! -e "$state/maintenance.json" && ! -e "$root/apply-called" ]]
 [[ "$(cat -- "$root/fleet-timer-state")" == active ]]
+printf 'inactive\n' >"$root/fleet-timer-state"
+if run_coordinator "$job_ui_masked"; then
+    printf 'A masked inactive fleet timer must block release routing.\n' >&2
+    exit 1
+fi
+[[ ! -e "$state/maintenance.json" && ! -e "$root/apply-called" ]]
+printf 'active\n' >"$root/fleet-timer-state"
 printf 'enabled\n' >"$root/fleet-enable-state"
 write_job "$job_ui_enabled"
 run_coordinator "$job_ui_enabled"
