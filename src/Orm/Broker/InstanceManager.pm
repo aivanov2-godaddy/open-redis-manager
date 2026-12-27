@@ -88,6 +88,7 @@ sub new {
         systemctl_call => $args{systemctl_call},
         process_uid_check => $args{process_uid_check},
         removed_lstat_call => $args{removed_lstat_call},
+        removed_readdir_call => $args{removed_readdir_call},
         systemctl_states_call => $args{systemctl_states_call},
         binary_paths => $args{binary_paths} // \%SERVER_BINARIES,
         binary_probe => $args{binary_probe},
@@ -4131,13 +4132,11 @@ sub _remove_removed_data_files {
     return 0 if !$self->_secure_removed_account_directory($directory, $gid, 0, $uid);
     my @root_stat = $self->_removed_lstat($directory);
     return 0 if !@root_stat;
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 10_000;
+    my $names = $self->_scan_removed_directory($directory, 10_000);
+    return 0 if !defined($names);
     my $pending = 0;
     my $bytes = 0;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         if ($name eq '' || $name eq '..' || $name =~ m{/}) { $pending = 1; next; }
         my $path = File::Spec->catfile($directory, $name);
         my @stat = $self->_removed_lstat($path);
@@ -4178,12 +4177,10 @@ sub _remove_removed_backup_files {
         || ($directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid});
     return 0 if !$self->_secure_removed_backup_directory($username, $gid);
     return 0 if $self->_backup_transaction($directory, { name => $username, uid => $uid, gid => $gid })->status() ne 'ready';
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 16;
+    my $names = $self->_scan_removed_directory($directory, 16);
+    return 0 if !defined($names);
     my @validated_paths;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         my $path = File::Spec->catfile($directory, $name);
         my @stat = $self->_removed_lstat($path);
         my ($expected_gid, $mode, $max_size);
@@ -4222,10 +4219,8 @@ sub _remove_removed_config_files {
         || $directory_stat[4] != $self->{expected_owner_uid}
         || $directory_stat[5] != $self->{expected_owner_gid}
         || ($directory_stat[2] & 07777) != 0700;
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 128;
+    my $names = $self->_scan_removed_directory($directory, 128);
+    return 0 if !defined($names);
     my %known = (
         'manifest.json' => [$gid, 0640, 4096],
         'redis.conf' => [$gid, 0640, 16384],
@@ -4236,7 +4231,7 @@ sub _remove_removed_config_files {
         '.operation.lock' => [$self->{expected_owner_gid}, 0600, 0],
     );
     my @removals;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         my $expected = $known{$name};
         if (!defined($expected) && $name =~ /\A[.]tmp-[0-9]{1,10}-[0-9]{1,10}\z/) {
             $expected = [$self->{expected_owner_gid}, undef, 1_048_576];
@@ -4266,6 +4261,37 @@ sub _remove_removed_config_files {
         return 0 if !unlink($path);
     }
     return rmdir($directory) ? 1 : 0;
+}
+
+sub _next_removed_directory_entry {
+    my ($self, $handle, $directory) = @_;
+    return $self->{removed_readdir_call}->($handle, $directory)
+        if ref($self->{removed_readdir_call}) eq 'CODE';
+    return scalar(readdir($handle));
+}
+
+sub _scan_removed_directory {
+    my ($self, $directory, $limit) = @_;
+    opendir(my $handle, $directory) or return undef;
+    my @names;
+    my $seen = 0;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_removed_directory_entry($handle, $directory);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($handle);
+            return undef if $read_error || !$closed;
+            last;
+        }
+        if (++$seen > $limit + 2) {
+            closedir($handle);
+            return undef;
+        }
+        push @names, $name if $name ne '.' && $name ne '..';
+    }
+    return undef if @names > $limit;
+    return \@names;
 }
 
 sub _removed_lstat {
