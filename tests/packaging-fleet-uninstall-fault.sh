@@ -8,6 +8,22 @@ set -Eeuo pipefail
     printf 'Run this fixture as root on isolated Linux.\n' >&2
     exit 1
 }
+# With no arguments, run every case. A bounded group keeps the same assertions
+# while allowing slow emulated Linux guests to report progress and finish.
+group=all
+if [[ $# -ne 0 ]]; then
+    if [[ $# -ne 2 || "$1" != --group ]]; then
+        printf 'Usage: %s [--group readiness|rollback|interruption|completion]\n' "$0" >&2
+        exit 2
+    fi
+    group="$2"
+fi
+case "$group" in
+    all|readiness|rollback|interruption|completion) ;;
+    *) printf 'Unknown fixture group: %s\n' "$group" >&2; exit 2 ;;
+esac
+run_group() { [[ "$group" == all || "$group" == "$1" ]]; }
+checkpoint() { printf 'fixture checkpoint: %s\n' "$1"; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d /run/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
@@ -261,7 +277,9 @@ assert_preserved() {
     [[ "$(digest_tree)" == "$before_digest" ]] || { printf 'Fixture data changed.\n' >&2; exit 1; }
 }
 
+if run_group readiness; then
 for state in queued unknown unsafe; do
+    checkpoint "start blocked-$state"
     configure_case "blocked-$state"
     job_state "${state/unsafe/queued}"
     if [[ "$state" == unsafe ]]; then chmod 0644 -- "$TEST_FLEET_JOBS/index.json"; fi
@@ -273,8 +291,10 @@ for state in queued unknown unsafe; do
     ! grep -q '^uninstall-plugin$' "$TEST_CALLS" 2>/dev/null
     ! grep -q '^stop orm-fleet-backup-step.timer$' "$TEST_CALLS" 2>/dev/null
     assert_preserved
+    checkpoint "passed blocked-$state"
 done
 
+checkpoint 'start admission-occupied'
 configure_case admission-occupied
 job_state complete
 before_digest="$(digest_tree)"
@@ -292,8 +312,12 @@ grep -q 'could not hold exclusive broker-maintenance admission' "$TEST_ROOT/out"
 ! grep -q '^uninstall-plugin$' "$TEST_CALLS" 2>/dev/null
 ! grep -q '^stop orm-broker.service$' "$TEST_CALLS" 2>/dev/null
 assert_preserved
+checkpoint 'passed admission-occupied'
+fi
 
+if run_group rollback; then
 for timer in enabled enabled-runtime disabled; do
+    checkpoint "start rollback-$timer"
     configure_case "rollback-$timer"
     job_state complete
     before_digest="$(digest_tree)"
@@ -315,11 +339,15 @@ for timer in enabled enabled-runtime disabled; do
     orm_validate_install_manifest "$ORM_INSTALL_MANIFEST"
     [[ "$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)" == "$before_manifest" ]]
     assert_preserved
+    checkpoint "passed rollback-$timer"
 done
+fi
 
 # SIGKILL after systemd changed the timer skips the EXIT rollback. The durable
 # pre-mutation marker must stop package operations and permit explicit recovery.
+if run_group interruption; then
 for timer in enabled enabled-runtime disabled; do
+    checkpoint "start killed-stop-$timer"
     configure_case "killed-stop-$timer"
     job_state complete
     printf '%s\n' "$timer" >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
@@ -338,8 +366,10 @@ for timer in enabled enabled-runtime disabled; do
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == "$timer" ]]
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
     [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+    checkpoint "passed killed-stop-$timer"
 done
 
+checkpoint 'start killed-package-mutation'
 configure_case killed-package-mutation
 job_state complete
 TEST_KILL_AFTER_PLUGIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 && {
@@ -351,7 +381,11 @@ if bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1; then
     printf 'Timer-only recovery accepted interrupted package mutation.\n' >&2; exit 1
 fi
 grep -q 'timer-only recovery is unsafe' "$TEST_ROOT/recovery-out"
+checkpoint 'passed killed-package-mutation'
+fi
 
+if run_group completion; then
+checkpoint 'start journal-clear-failure'
 configure_case journal-clear-failure
 job_state complete
 if TEST_FAIL_JOURNAL_CLEAR=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
@@ -362,7 +396,9 @@ grep -q 'administrator review is required' "$TEST_ROOT/out"
 [[ -n "$(find "$TEST_ROOT/tmp" -mindepth 1 -maxdepth 1 -type d -name 'orm-uninstall.*' -print -quit)" ]] || {
     printf 'Uninstall discarded its recovery backup after journal-clear failure.\n' >&2; exit 1
 }
+checkpoint 'passed journal-clear-failure'
 
+checkpoint 'start success'
 configure_case success
 job_state complete
 before_digest="$(digest_tree)"
@@ -379,4 +415,10 @@ while IFS='|' read -r key source target mode; do
     [[ ! -e "$target" && ! -L "$target" ]] || { printf 'Uninstall retained %s.\n' "$key" >&2; exit 1; }
 done < <(orm_package_file_map)
 assert_preserved
-printf 'Fleet uninstall guard, drain, rollback, and data-preservation fixture passed.\n'
+checkpoint 'passed success'
+fi
+if [[ "$group" == all ]]; then
+    printf 'Fleet uninstall guard, drain, rollback, and data-preservation fixture passed.\n'
+else
+    printf 'Fleet uninstall fault fixture group %s passed.\n' "$group"
+fi
