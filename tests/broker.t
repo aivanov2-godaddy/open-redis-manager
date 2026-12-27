@@ -1778,6 +1778,21 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'retain only the three most recent account snapshots');
 ok(!(grep { $_->{id} eq $created_backup->{backup}->{id} } @{$listed_backups->{backups}}),
     'remove the oldest snapshot only after its replacements complete');
+my $excess_backup_id = sprintf('snapshot-%010d-deadbeef.rdb', time);
+my $excess_backup_path = "$account_backup_path/$excess_backup_id";
+open(my $excess_backup, '>', $excess_backup_path) or die "create excess backup fixture: $!";
+print {$excess_backup} 'synthetic RDB snapshot';
+close($excess_backup) or die "close excess backup fixture: $!";
+chown($<, $account->{gid}, $excess_backup_path) or die "chown excess backup fixture: $!";
+chmod(0640, $excess_backup_path) or die "chmod excess backup fixture: $!";
+$fail_backup_once = 1;
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_storage_unavailable',
+    'report an excess snapshot directory as requiring inspection');
+is($manager->dispatch('backup.create', $account)->{error}, 'backup_storage_unavailable',
+    'refuse to publish or prune when the directory already exceeds retention bounds');
+ok($fail_backup_once && -e $excess_backup_path,
+    'excess-entry preflight leaves both the backup CLI and existing snapshots untouched');
+unlink($excess_backup_path) or die "remove excess backup fixture: $!";
 $fail_backup_once = 1;
 my $failed_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $backup_create_frame, $account->{uid}, $resolver, $manager,
@@ -1789,6 +1804,20 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'backup.cre
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'preserve existing snapshots after a failed backup');
+my $rdb_checks_before_invalid_backup = scalar @rdb_check_calls;
+$fail_rdb_check = 1;
+is($manager->dispatch('backup.create', $account)->{error}, 'backup_invalid',
+    'reject a transferred RDB that fails backend validation before publication');
+$fail_rdb_check = 0;
+ok(@rdb_check_calls == $rdb_checks_before_invalid_backup + 1,
+    'run the backend checker against the new staged backup');
+$listed_backups = $manager->dispatch('backup.list', $account);
+ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
+    'invalid new RDB does not prune previously retained snapshots');
+opendir(my $invalid_backup_dir, $account_backup_path) or die "list invalid backup fixture directory: $!";
+my @invalid_backup_stages = grep { /\A[.]snapshot-.*[.]tmp\z/ } readdir($invalid_backup_dir);
+closedir($invalid_backup_dir) or die "close invalid backup fixture directory: $!";
+is(scalar @invalid_backup_stages, 0, 'invalid new RDB leaves no staged file');
 my $restore_id = $listed_backups->{backups}->[1]->{id};
 my $dump_path = "$data_instances/ormtest/dump.rdb";
 open(my $old_dump, '>', $dump_path) or die "create previous dump fixture: $!";
