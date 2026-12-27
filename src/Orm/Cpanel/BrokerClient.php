@@ -465,7 +465,7 @@ final class BrokerClient
             if (!in_array($decoded['error'] ?? null, [
                 'invalid_request', 'not_authorized', 'operation_failed', 'not_configured', 'not_running',
                 'provider_policy_unavailable',
-                'backup_not_found', 'backup_invalid', 'backup_in_progress', 'backup_retention_failed',
+                'backup_not_found', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress', 'backup_retention_failed',
                 'backup_storage_unavailable', 'restore_validation_unavailable', 'restore_failed',
                 'restore_rollback_failed', 'rate_limited',
             ], true)) {

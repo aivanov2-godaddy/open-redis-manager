@@ -448,6 +448,9 @@ $checkerUnavailable = new BrokerClient(static fn (string $request): string =>
 $assert($checkerUnavailable->request('backup.create') === [
     'success' => false, 'error' => 'backup_validation_unavailable', 'version' => 1,
 ], 'Preserve the fixed missing-checker error for backup creation.');
+$assert($checkerUnavailable->request('backup.restore', null, null, 'snapshot-1794760000-a1b2c3d4.rdb') === [
+    'success' => false, 'error' => 'backup_validation_unavailable', 'version' => 1,
+], 'Preserve a missing-checker error when restore safety snapshot creation stops early.');
 $before = count($requests);
 $assert($client->request('instance.delete') === null, 'Reject unrecognized operations.');
 $assert(count($requests) === $before, 'Do not send an unrecognized operation to the broker.');
