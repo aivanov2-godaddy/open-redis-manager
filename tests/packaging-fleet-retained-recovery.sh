@@ -63,6 +63,8 @@ chmod 0700 "$root/.orm-test/is_registered_appconfig"
 printf 'orm-install-manifest-v3\nversion|%s\n' "$old" >"$workspace/install-manifest.old"
 : >"$workspace/actions.txt"
 while IFS='|' read -r key src target mode; do
+    [[ "$src" == "$ORM_REPO_ROOT/"* ]] || exit 1
+    src="${src#${ORM_REPO_ROOT}/}"
     [[ "$target" == /* && "$target" != *'/../'* && "$target" != *'/./'* \
         && -f "$repo/$src" && ! -L "$repo/$src" ]] || exit 1
     physical="$root$target"
