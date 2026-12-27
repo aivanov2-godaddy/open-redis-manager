@@ -83,6 +83,8 @@ sub fixture {
     is($state, 'valid', 'unsafe root terminal record validates');
     is($terminal->{state}, 'unknown', 'unsafe root does not leave retryable queued job');
     ok(!defined($terminal->{names_sha256}), 'unsafe root did not seal names');
+    my (undef, $new_state) = $store->create_job();
+    is($new_state, 'unresolved', 'unsafe inventory still blocks a new job');
 }
 
 done_testing();
