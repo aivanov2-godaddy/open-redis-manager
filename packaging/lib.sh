@@ -1649,6 +1649,50 @@ orm_wait_for_fleet_backup_step_idle() {
     return 1
 }
 
+# The signed updater has no durable fleet-timer state in its recovery journal.
+# Until it can quiesce and restore that state across an interrupted update,
+# package replacement is allowed only when the installed timer is already off
+# and there is no unresolved fleet job. This function never changes systemd.
+orm_fleet_backup_package_mutation_ready() {
+    local timer_present=0 service_present=0 module_present=0 path identity
+    local timer_enabled timer_active service_enabled service_active
+    for path in "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"; do
+        orm_safe_root_owned_parent_chain "$path" || return 1
+        if [[ -e "$path" || -L "$path" ]]; then
+            [[ -f "$path" && ! -L "$path" ]] || return 1
+            identity="$(stat -c '%u:%a:%h' -- "$path" 2>/dev/null)" || return 1
+            [[ "$identity" == 0:644:1 ]] || return 1
+            if [[ "$path" == "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then timer_present=1; else service_present=1; fi
+        fi
+    done
+    [[ "$timer_present" == "$service_present" ]] || return 1
+    timer_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)"
+    timer_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)"
+    service_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service 2>/dev/null || true)"
+    service_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)"
+    if (( timer_present )); then
+        [[ "$timer_enabled" == disabled && "$timer_active" == inactive
+            && "$service_enabled" == static && "$service_active" == inactive ]] || return 1
+    else
+        [[ "$timer_enabled" == not-found && ( "$timer_active" == not-found || "$timer_active" == inactive )
+            && "$service_enabled" == not-found && ( "$service_active" == not-found || "$service_active" == inactive ) ]] || return 1
+    fi
+    path="$ORM_3RDPARTY/lib/Orm/Broker/FleetBackupJobStore.pm"
+    if [[ -e "$path" || -L "$path" ]]; then
+        [[ -f "$path" && ! -L "$path" ]] || return 1
+        orm_safe_root_owned_parent_chain "$path" || return 1
+        [[ "$(stat -c '%u:%a:%h' -- "$path" 2>/dev/null)" == 0:644:1 ]] || return 1
+        module_present=1
+    fi
+    if (( timer_present && ! module_present )); then return 1; fi
+    if (( module_present )); then orm_fleet_backup_uninstall_ready || return 1; fi
+    orm_maintenance_systemd_idle || return 1
+    # A timer or one-shot may have changed while the Store audit ran.
+    [[ "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_enabled"
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_active"
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)" == "$service_active" ]]
+}
+
 orm_restore_systemd_unit_state() {
     local unit="$1" desired_enabled="$2" desired_active="$3" enabled active
     enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"

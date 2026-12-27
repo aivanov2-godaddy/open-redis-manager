@@ -511,6 +511,8 @@ if [[ -z "$test_target_root" ]]; then
     broker_state_captured=1
     orm_broker_health_matches_initial \
         || orm_die 'the broker service state or active socket is not healthy before update.'
+    orm_fleet_backup_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; no package files were changed.'
     if (( broker_related_change )) && [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
         orm_die 'this transaction slice refuses broker or systemd updates while the broker is active; use the maintenance procedure.'
     fi
@@ -544,9 +546,13 @@ if (( appconfig_changed )); then
     done <"$actions_file"
 fi
 
-if [[ -z "$test_target_root" ]] && (( broker_related_change )); then
-    orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
-    orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
+if [[ -z "$test_target_root" ]]; then
+    orm_fleet_backup_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state changed before package mutation.'
+    if (( broker_related_change )); then
+        orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
+        orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
+    fi
 fi
 write_journal applying || orm_die 'could not record the durable update recovery journal.'
 mutated=1
