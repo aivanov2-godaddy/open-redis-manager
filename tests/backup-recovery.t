@@ -84,6 +84,7 @@ sub fixture {
     my $directory = File::Spec->catdir($parent, 'ormfixture');
     mkdir($directory, 0750) or die "account fixture failed: $!";
     chmod(0750, $directory) or die "account chmod failed: $!";
+    write_file(File::Spec->catfile($base, 'admission.lock'), '', 0600);
     write_file(File::Spec->catfile($base, 'instance.lock'), '', 0600);
     write_file(File::Spec->catfile($directory, 'backup.lock'), '', 0600);
     write_file(File::Spec->catfile($directory, $old), 'RDB!old', 0640);
@@ -110,7 +111,7 @@ sub fixture {
         manager => $manager, resolver => $resolver,
         admission_acquire => sub {
             push @{$manager->{events}}, 'admission';
-            sysopen(my $fh, File::Spec->catfile($base, 'instance.lock'), O_RDONLY | O_NOFOLLOW)
+            sysopen(my $fh, File::Spec->catfile($base, 'admission.lock'), O_RDONLY | O_NOFOLLOW)
                 or die 'admission fixture unavailable';
             return $fh;
         },
