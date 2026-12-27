@@ -2646,7 +2646,11 @@ sub _create_backup_locked {
         uid => 0 + $account->{uid}, gid => 0 + $account->{gid},
         directory_dev => 0 + (lstat($directory))[0], directory_ino => 0 + (lstat($directory))[1],
         retention => 0 + $retention_limit, baseline => [map { $_->{id} } @{$existing}],
+        preserve_id => $preserve_id,
     };
+    my $planned_retire = $transaction->retirement_plan($record);
+    return _failure('backup_retention_failed') if ref($planned_retire) ne 'ARRAY';
+    $record->{retire} = $planned_retire;
     return _failure('backup_storage_unavailable') if !$transaction->save($record);
     my $abort = sub {
         my ($error) = @_;
@@ -2695,15 +2699,10 @@ sub _create_backup_locked {
     return _failure('backup_recovery_required') if !$transaction->save($record);
     my $all_entries = $self->_read_backup_entries($directory, $account);
     return _failure('backup_recovery_required') if ref($all_entries) ne 'ARRAY';
-    my %preserve = ($backup_id => 1);
-    $preserve{$preserve_id} = 1 if defined($preserve_id);
-    my @retire;
-    for my $old_entry (reverse @{$all_entries}) {
-        last if @{$all_entries} <= $retention_limit;
-        next if $preserve{$old_entry->{id}};
-        push @retire, $old_entry->{id};
-        @{$all_entries} = grep { $_->{id} ne $old_entry->{id} } @{$all_entries};
-    }
+    my @expected_ids = sort { $b cmp $a } ($backup_id, map { $_->{id} } @{$existing});
+    return _failure('backup_recovery_required')
+        if join(',', map { $_->{id} } @{$all_entries}) ne join(',', @expected_ids);
+    my @retire = @{$record->{retire}};
     $record->{phase} = 'retiring';
     return _failure('backup_recovery_required') if !$transaction->save($record);
     for my $old_id (@retire) {

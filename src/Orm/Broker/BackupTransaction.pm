@@ -24,6 +24,24 @@ sub _fault {
 
 sub _path { File::Spec->catfile($_[0]->{directory}, $_[1]) }
 
+sub retirement_plan {
+    my ($self, $record) = @_;
+    return undef if ref($record) ne 'HASH' || ref($record->{baseline}) ne 'ARRAY'
+        || !defined($record->{backup_id}) || $record->{backup_id} !~ /\A$ID\z/
+        || ($record->{retention} // '') !~ /\A[1-3]\z/;
+    my @ordered = sort { $b cmp $a } ($record->{backup_id}, @{$record->{baseline}});
+    my %preserve = ($record->{backup_id} => 1);
+    $preserve{$record->{preserve_id}} = 1 if defined($record->{preserve_id});
+    my @retire;
+    for my $id (reverse @ordered) {
+        last if @ordered - @retire <= $record->{retention};
+        next if $preserve{$id};
+        push @retire, $id;
+    }
+    return undef if @ordered - @retire > $record->{retention};
+    return \@retire;
+}
+
 sub _directory_identity {
     my ($self) = @_;
     my @st = lstat($self->{directory});
@@ -64,20 +82,35 @@ sub sync_stage {
 
 sub _valid_record {
     my ($self, $r) = @_;
-    return 0 if ref($r) ne 'HASH' || keys(%$r) != 11
+    return 0 if ref($r) ne 'HASH' || keys(%$r) != 13
         || ($r->{schema} // '') ne 'orm-backup-transaction-v1'
         || ($r->{phase} // '') !~ /\A(?:prepared|staged|published|retiring|complete|clean)\z/
         || ($r->{backup_id} // '') !~ /\A$ID\z/
         || ($r->{stage} // '') !~ /\A$STAGE\z/
         || ($r->{account} // '') !~ /\A[a-zA-Z0-9_-]{1,16}\z/
         || ($r->{account} // '') ne $self->{account}
-        || ($r->{uid} // -1) != $self->{account_uid}
-        || ($r->{gid} // -1) != $self->{gid}
-        || ($r->{directory_dev} // -1) !~ /\A[0-9]+\z/
-        || ($r->{directory_ino} // -1) !~ /\A[0-9]+\z/
+        || ($r->{uid} // '') !~ /\A[0-9]{1,10}\z/ || $r->{uid} != $self->{account_uid}
+        || ($r->{gid} // '') !~ /\A[0-9]{1,10}\z/ || $r->{gid} != $self->{gid}
+        || ($r->{directory_dev} // '') !~ /\A[0-9]{1,20}\z/
+        || ($r->{directory_ino} // '') !~ /\A[0-9]{1,20}\z/
         || ($r->{retention} // -1) !~ /\A[1-3]\z/
         || ref($r->{baseline}) ne 'ARRAY' || @{$r->{baseline}} > 3
-        || grep { !defined($_) || $_ !~ /\A$ID\z/ } @{$r->{baseline}};
+        || (grep { !defined($_) || ref($_) || $_ !~ /\A$ID\z/ } @{$r->{baseline}})
+        || (defined($r->{preserve_id}) && (ref($r->{preserve_id}) || $r->{preserve_id} !~ /\A$ID\z/))
+        || ref($r->{retire}) ne 'ARRAY' || @{$r->{retire}} > 3;
+    my %baseline;
+    return 0 if grep { $baseline{$_}++ } @{$r->{baseline}};
+    return 0 if $baseline{$r->{backup_id}};
+    return 0 if defined($r->{preserve_id}) && !$baseline{$r->{preserve_id}};
+    my %retired;
+    for my $id (@{$r->{retire}}) {
+        return 0 if !defined($id) || ref($id) || $id !~ /\A$ID\z/
+            || !$baseline{$id} || $retired{$id}++
+            || (defined($r->{preserve_id}) && $id eq $r->{preserve_id});
+    }
+    my $planned = $self->retirement_plan($r);
+    return 0 if ref($planned) ne 'ARRAY' || @{$planned} != @{$r->{retire}}
+        || (grep { $planned->[$_] ne $r->{retire}->[$_] } 0 .. $#{$planned});
     my $dir = $self->_directory_identity() or return 0;
     return $r->{directory_dev} == $dir->[0] && $r->{directory_ino} == $dir->[1] ? 1 : 0;
 }

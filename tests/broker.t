@@ -1806,6 +1806,14 @@ for my $fault_point (qw(stage_fsync publish_rename retire_rename receipt_write))
         ok(!$response->{success} && $injected == 1,
             "fault at $fault_point interrupts backup without a success receipt");
     }
+    open(my $fault_journal, '<', "$account_backup_path/.backup-transaction.json")
+        or die "read interrupted backup journal: $!";
+    my $fault_record = JSON::PP->new->decode(do { local $/; <$fault_journal> });
+    close($fault_journal) or die "close interrupted backup journal: $!";
+    ok(!defined($fault_record->{preserve_id}),
+        "fault at $fault_point records an ordinary backup without a restore preserve target");
+    is_deeply($fault_record->{retire}, [$transaction_baseline[-1]],
+        "fault at $fault_point retains the retirement plan written before the backup CLI");
     is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
         "fault at $fault_point exposes read-only recovery state");
     is($manager->dispatch('backup.create', $account)->{error}, 'backup_recovery_required',
@@ -1939,6 +1947,21 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3
     && (grep { $_->{id} eq $restore_id } @{$listed_backups->{backups}})
     && (grep { $_->{id} eq $restored->{safety_backup_id} } @{$listed_backups->{backups}}),
     'retain both the selected snapshot and safety snapshot within the three-backup limit');
+open(my $restore_journal, '<', "$account_backup_path/.backup-transaction.json")
+    or die "read restore transaction journal: $!";
+my $restore_record = JSON::PP->new->decode(do { local $/; <$restore_journal> });
+close($restore_journal) or die "close restore transaction journal: $!";
+is($restore_record->{preserve_id}, $restore_id,
+    'durably identify the selected snapshot that restore must preserve');
+my %restore_retained = map { $_->{id} => 1 } @{$listed_backups->{backups}};
+is_deeply([sort @{$restore_record->{retire}}],
+    [sort grep { !$restore_retained{$_} } @{$restore_record->{baseline}}],
+    'durably record the exact baseline snapshots retired by the restore safety backup');
+my $restore_transaction = $manager->_backup_transaction($account_backup_path, $account);
+is($restore_transaction->_valid_record({ %{$restore_record}, preserve_id => 'snapshot-0000000000-00000000.rdb' }), 0,
+    'reject a journal that preserves a snapshot absent from its baseline');
+is($restore_transaction->_valid_record({ %{$restore_record}, retire => [$restore_id] }), 0,
+    'reject a journal that retires the selected restore snapshot');
 is_deeply($restore_audit[-1], [$account->{uid}, 'ormtest', $restore_id, $restored->{safety_backup_id}, 'success', 'running'],
     'audit restore actor, account, snapshot IDs, result, and service state');
 my $missing_restore = $manager->dispatch('backup.restore', $account, undef, undef, 'snapshot-0000000000-00000000.rdb');
