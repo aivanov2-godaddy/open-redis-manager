@@ -423,6 +423,44 @@ sub read_job {
     });
 }
 
+sub read_active {
+    my ($self) = @_;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        my $id = $store->{index}{active};
+        return (undef, 'absent') if !defined($id);
+        return ($store->{jobs}{$id}{record}, 'valid');
+    });
+}
+
+# Only inventory work may use this transition. Once unknown, the history entry
+# deliberately blocks another submission until an operator reviews coverage.
+sub mark_inventory_unknown {
+    my ($self, $id, $cap_exceeded) = @_;
+    return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/
+        || !defined($cap_exceeded) || ref($cap_exceeded)
+        || $cap_exceeded !~ /\A[01]\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id
+            || $store->{jobs}{$id}{record}{state} !~ /\A(?:queued|inventory)\z/;
+        return (undef, 'capacity') if @{$store->{index}{history}} >= $MAX_HISTORY;
+        my $record = $store->{jobs}{$id}{record};
+        $record->{state} = 'unknown';
+        $record->{counts}{cap_exceeded} = 0 + $cap_exceeded;
+        $record->{updated} = time();
+        return (undef, 'unsafe') if !_valid_record($record)
+            || !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
+        $store->{index}{active} = undef;
+        push @{$store->{index}{history}}, $id;
+        return (undef, 'unsafe') if !_valid_index($store->{index})
+            || !$self->_write_json('index.json', $store->{index}, $MAX_INDEX);
+        return ($record, 'valid');
+    });
+}
+
 sub read_seals {
     my ($self, $id) = @_;
     return (undef, 'invalid') if !defined($id) || ref($id) || $id !~ /\A$ID\z/;

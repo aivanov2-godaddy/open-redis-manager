@@ -227,6 +227,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php
     /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher
     /usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
@@ -235,6 +236,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
