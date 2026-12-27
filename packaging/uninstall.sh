@@ -403,7 +403,7 @@ else
 fi
 uninstall_succeeded=1
 transaction_started=0
-podman_state_dir=/var/lib/orm-podman
+podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \
     && "$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.service 2>/dev/null || true)" != active \
     && "$(stat -c '%u:%g:%a' -- "$podman_state_dir" 2>/dev/null || true)" == '0:0:700' ]]; then

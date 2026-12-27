@@ -45,6 +45,7 @@ ORM_PODMAN_METRICS_SERVICE=/etc/systemd/system/orm-podman-metrics.service
 ORM_PODMAN_METRICS_TIMER=/etc/systemd/system/orm-podman-metrics.timer
 ORM_FLEET_BACKUP_STEP_SERVICE=/etc/systemd/system/orm-fleet-backup-step.service
 ORM_FLEET_BACKUP_STEP_TIMER=/etc/systemd/system/orm-fleet-backup-step.timer
+ORM_PODMAN_STATE_ROOT=/var/lib/orm-podman
 ORM_CREATED_INSTANCE_ROOTS=()
 ORM_CREATED_PROVIDER_EVENT_PATHS=()
 
