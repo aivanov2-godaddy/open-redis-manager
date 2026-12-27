@@ -372,14 +372,34 @@ sub _valid_index {
     return 1;
 }
 
+sub _next_directory_entry { return scalar(readdir($_[1])) }
+
+sub _read_directory_entries {
+    my ($self, $maximum) = @_;
+    opendir(my $dir, $self->{directory}) or return undef;
+    my @entries;
+    $! = 0;
+    while (defined(my $name = $self->_next_directory_entry($dir))) {
+        next if $name eq '.' || $name eq '..';
+        push @entries, $name;
+        if (@entries > $maximum) {
+            closedir($dir);
+            return undef;
+        }
+    }
+    my $read_errno = 0 + $!;
+    my $closed = closedir($dir);
+    return undef if $read_errno || !$closed;
+    return \@entries;
+}
+
 sub _audit_locked {
     my ($self, $initialize) = @_;
     my ($index, $state) = $self->_read_json('index.json', $MAX_INDEX);
     if ($state eq 'absent' && $initialize) {
-        opendir(my $initial, $self->{directory}) or return (undef, 'unsafe');
-        my @names = grep { $_ ne '.' && $_ ne '..' } readdir($initial);
-        closedir($initial) or return (undef, 'unsafe');
-        return (undef, 'unsafe') if @names != 1 || $names[0] ne 'queue.lock';
+        my $names = $self->_read_directory_entries(2);
+        return (undef, 'unsafe') if !defined($names)
+            || @$names != 1 || $names->[0] ne 'queue.lock';
         $index = { schema => $INDEX_SCHEMA, active => undef, history => [] };
         return (undef, 'unsafe') if !$self->_write_json('index.json', $index, $MAX_INDEX);
     } elsif ($state ne 'valid' || !_valid_index($index)) {
@@ -461,11 +481,9 @@ sub _audit_locked {
         $jobs{$id} = { record => $record, names => $names, rows => $rows,
             progress => $progress, outcomes => $outcomes };
     }
-    opendir(my $dir, $self->{directory}) or return (undef, 'unsafe');
-    my @entries = grep { $_ ne '.' && $_ ne '..' } readdir($dir);
-    closedir($dir) or return (undef, 'unsafe');
-    return (undef, 'unsafe') if @entries > 3 + 5 * ($MAX_HISTORY + 1)
-        || (grep { !$allowed{$_} } @entries);
+    my $entries = $self->_read_directory_entries(3 + 5 * ($MAX_HISTORY + 1));
+    return (undef, 'unsafe') if !defined($entries)
+        || (grep { !$allowed{$_} } @$entries);
     return ({ index => $index, jobs => \%jobs }, 'valid');
 }
 
