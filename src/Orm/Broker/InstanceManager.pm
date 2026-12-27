@@ -2630,7 +2630,7 @@ sub with_fleet_backup_admission {
     my $raised = $@;
     delete $self->{fleet_backup_admissions}->{$address};
     my $closed = close($handle);
-    return _failure('backup_storage_unavailable') if $raised || !$closed
+    return _failure('fleet_backup_outcome_unknown') if $raised || !$closed
         || ref($response) ne 'HASH';
     return $response;
 }
@@ -2716,7 +2716,6 @@ sub _fleet_backup_target_recheck_locked {
         || (_fleet_manifest_sha256($manifest) // '') ne $row->{manifest_sha256};
     my $policy = eval { $self->{provider_policy}->effective_for($account) };
     return (undef, undef, 'target_changed') if ref($policy) ne 'HASH'
-        || !$policy->{enabled}
         || ($policy->{backup_retention} // '') ne $row->{retention}
         || ($policy->{mode} // '') !~ /\A(?:report-only|warn|enforce)\z/;
     my $retention = $manifest->{version} >= 3
