@@ -362,7 +362,8 @@ sub create_job {
         return (undef, 'active') if defined($store->{index}{active});
         return (undef, 'capacity') if @{$store->{index}{history}} >= $MAX_HISTORY;
         for my $id (@{$store->{index}{history}}) {
-            return (undef, 'unresolved') if $store->{jobs}{$id}{record}{counts}{unknown}
+            return (undef, 'unresolved') if $store->{jobs}{$id}{record}{state} eq 'unknown'
+                || $store->{jobs}{$id}{record}{counts}{unknown}
                 || $store->{jobs}{$id}{record}{counts}{cap_exceeded}
                 || $store->{jobs}{$id}{record}{counts}{pending};
         }
