@@ -487,6 +487,7 @@ orm_package_file_map() {
         broker_account_resolver "$ORM_REPO_ROOT/src/Orm/Broker/AccountResolver.pm" "$ORM_BROKER_LIB/AccountResolver.pm" 644 \
         broker_backend_policy "$ORM_REPO_ROOT/src/Orm/Broker/BackendPolicy.pm" "$ORM_BROKER_LIB/BackendPolicy.pm" 644 \
         broker_backup_transaction "$ORM_REPO_ROOT/src/Orm/Broker/BackupTransaction.pm" "$ORM_BROKER_LIB/BackupTransaction.pm" 644 \
+        broker_fleet_backup_job_store "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" "$ORM_BROKER_LIB/FleetBackupJobStore.pm" 644 \
         broker_handler "$ORM_REPO_ROOT/src/Orm/Broker/Handler.pm" "$ORM_BROKER_LIB/Handler.pm" 644 \
         broker_instance_manager "$ORM_REPO_ROOT/src/Orm/Broker/InstanceManager.pm" "$ORM_BROKER_LIB/InstanceManager.pm" 644 \
         broker_fleet_inventory "$ORM_REPO_ROOT/src/Orm/Broker/FleetInventory.pm" "$ORM_BROKER_LIB/FleetInventory.pm" 644 \
@@ -782,6 +783,7 @@ orm_release_install_map_is_compatible() {
     local -a approved_additions=() added_rows=()
     approved_additions+=(
         'broker_backup_transaction|src/Orm/Broker/BackupTransaction.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm|644'
+        'broker_fleet_backup_job_store|src/Orm/Broker/FleetBackupJobStore.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm|644'
         'native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644'
         'native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755'
         'native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644'

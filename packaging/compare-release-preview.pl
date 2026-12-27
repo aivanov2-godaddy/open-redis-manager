@@ -74,6 +74,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
