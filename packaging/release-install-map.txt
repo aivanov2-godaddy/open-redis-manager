@@ -67,6 +67,8 @@ provider_events_service|packaging/systemd/orm-provider-events.service|/etc/syste
 provider_events_timer|packaging/systemd/orm-provider-events.timer|/etc/systemd/system/orm-provider-events.timer|644
 podman_metrics_service|packaging/systemd/orm-podman-metrics.service|/etc/systemd/system/orm-podman-metrics.service|644
 podman_metrics_timer|packaging/systemd/orm-podman-metrics.timer|/etc/systemd/system/orm-podman-metrics.timer|644
+fleet_backup_step_service|packaging/systemd/orm-fleet-backup-step.service|/etc/systemd/system/orm-fleet-backup-step.service|644
+fleet_backup_step_timer|packaging/systemd/orm-fleet-backup-step.timer|/etc/systemd/system/orm-fleet-backup-step.timer|644
 instance_unit|packaging/systemd/orm-instance@.service|/etc/systemd/system/orm-instance@.service|644
 metrics_service|packaging/systemd/orm-metrics-collect@.service|/etc/systemd/system/orm-metrics-collect@.service|644
 metrics_timer|packaging/systemd/orm-metrics-collect@.timer|/etc/systemd/system/orm-metrics-collect@.timer|644

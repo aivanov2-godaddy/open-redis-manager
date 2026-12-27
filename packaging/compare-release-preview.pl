@@ -107,6 +107,8 @@ sub allowed_target {
         /etc/systemd/system/orm-metrics-collect@.timer
         /etc/systemd/system/orm-podman-metrics.service
         /etc/systemd/system/orm-podman-metrics.timer
+        /etc/systemd/system/orm-fleet-backup-step.service
+        /etc/systemd/system/orm-fleet-backup-step.timer
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/ProviderPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/ProviderPolicy.pm
         /usr/local/cpanel/3rdparty/orm/VERSION

@@ -43,6 +43,8 @@ ORM_PROVIDER_EVENTS_SERVICE=/etc/systemd/system/orm-provider-events.service
 ORM_PROVIDER_EVENTS_TIMER=/etc/systemd/system/orm-provider-events.timer
 ORM_PODMAN_METRICS_SERVICE=/etc/systemd/system/orm-podman-metrics.service
 ORM_PODMAN_METRICS_TIMER=/etc/systemd/system/orm-podman-metrics.timer
+ORM_FLEET_BACKUP_STEP_SERVICE=/etc/systemd/system/orm-fleet-backup-step.service
+ORM_FLEET_BACKUP_STEP_TIMER=/etc/systemd/system/orm-fleet-backup-step.timer
 ORM_CREATED_INSTANCE_ROOTS=()
 ORM_CREATED_PROVIDER_EVENT_PATHS=()
 
@@ -518,6 +520,8 @@ orm_package_file_map() {
         provider_events_timer "$ORM_PACKAGE_ROOT/systemd/orm-provider-events.timer" "$ORM_PROVIDER_EVENTS_TIMER" 644 \
         podman_metrics_service "$ORM_PACKAGE_ROOT/systemd/orm-podman-metrics.service" "$ORM_PODMAN_METRICS_SERVICE" 644 \
         podman_metrics_timer "$ORM_PACKAGE_ROOT/systemd/orm-podman-metrics.timer" "$ORM_PODMAN_METRICS_TIMER" 644 \
+        fleet_backup_step_service "$ORM_PACKAGE_ROOT/systemd/orm-fleet-backup-step.service" "$ORM_FLEET_BACKUP_STEP_SERVICE" 644 \
+        fleet_backup_step_timer "$ORM_PACKAGE_ROOT/systemd/orm-fleet-backup-step.timer" "$ORM_FLEET_BACKUP_STEP_TIMER" 644 \
         instance_unit "$ORM_PACKAGE_ROOT/systemd/orm-instance@.service" "$ORM_INSTANCE_UNIT" 644 \
         metrics_service "$ORM_PACKAGE_ROOT/systemd/orm-metrics-collect@.service" "$ORM_METRICS_SERVICE" 644 \
         metrics_timer "$ORM_PACKAGE_ROOT/systemd/orm-metrics-collect@.timer" "$ORM_METRICS_TIMER" 644 \
@@ -819,6 +823,8 @@ orm_release_install_map_is_compatible() {
         'podman_metrics_collector|bin/orm-podman-metrics-collect.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl|755'
         'podman_metrics_service|packaging/systemd/orm-podman-metrics.service|/etc/systemd/system/orm-podman-metrics.service|644'
         'podman_metrics_timer|packaging/systemd/orm-podman-metrics.timer|/etc/systemd/system/orm-podman-metrics.timer|644'
+        'fleet_backup_step_service|packaging/systemd/orm-fleet-backup-step.service|/etc/systemd/system/orm-fleet-backup-step.service|644'
+        'fleet_backup_step_timer|packaging/systemd/orm-fleet-backup-step.timer|/etc/systemd/system/orm-fleet-backup-step.timer|644'
         'cpanel_group_icon|packaging/cpanel/icons/orm-cpanel-group-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-group-v4.svg|644'
         'cpanel_feature_icon_svg|packaging/cpanel/icons/orm-cpanel-feature-v4.svg|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.svg|644'
         'cpanel_feature_icon_png|packaging/cpanel/icons/orm-cpanel-feature-v4.png|/usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-feature-v4.png|644'
