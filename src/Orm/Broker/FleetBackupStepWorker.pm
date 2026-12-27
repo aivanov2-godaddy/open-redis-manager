@@ -13,6 +13,13 @@ sub new {
         names => $args{names},
         preflight => $args{preflight},
         target => $args{target},
+        admission_call => $args{admission_call} // sub {
+            require Orm::Broker::Server;
+            return Orm::Broker::Server::_acquire_maintenance_admission(
+                '/var/cpanel/orm/updates/maintenance.lock',
+                '/var/cpanel/orm/updates/maintenance.json', 0, 0,
+            );
+        },
     }, $class;
 }
 
@@ -29,6 +36,24 @@ sub run {
     my ($self) = @_;
     return _result(0, 'none', 'unavailable')
         if $^O ne 'linux' || $> != 0 || !defined($self->{store});
+    # A manually started systemd one-shot must share the same admission fence
+    # as broker submissions for its entire lifetime, including name/preflight
+    # stages that do not call the instance manager's target admission helper.
+    my $admission = eval { $self->{admission_call}->() };
+    my $admission_failed = $@;
+    my $admission_fd = eval { fileno($admission) };
+    return _result(0, 'none', 'unavailable')
+        if $admission_failed || $@ || !defined($admission_fd);
+    my $result = eval { $self->_run_under_admission() };
+    my $failed = $@;
+    my $closed = close($admission);
+    return _result(0, 'none', 'unavailable')
+        if $failed || !$closed || ref($result) ne 'HASH';
+    return $result;
+}
+
+sub _run_under_admission {
+    my ($self) = @_;
     my ($job, $status) = eval { $self->{store}->read_active() };
     return _result(0, 'none', 'unavailable')
         if $@ || !defined($status) || ref($status);
