@@ -5,6 +5,7 @@ use FindBin;
 use lib "$FindBin::Bin/../src";
 use File::Spec;
 use POSIX ();
+use Errno qw(EIO);
 use Orm::Broker::FleetBackupJobStore;
 
 my $digest = 'a' x 64;
@@ -202,6 +203,35 @@ if ($^O eq 'linux' && $> == 0) {
     is($index_state, 'unsafe', 'terminal record to index interruption fails closed');
     is(($index_store->read_job($index_id))[1], 'unsafe',
         'active terminal record cannot be mistaken for completed index transition');
+
+    {
+        package LocalReadFaultStore;
+        our @ISA = ('Orm::Broker::FleetBackupJobStore');
+        sub _next_directory_entry {
+            my ($self, $handle) = @_;
+            if ($self->{fail_read} && ++$self->{reads} >= 4) {
+                $! = Errno::EIO();
+                return undef;
+            }
+            return $self->SUPER::_next_directory_entry($handle);
+        }
+    }
+    my ($read_store, $read_id) = ready_store($base, 'read-fault', [$eligible_alpha]);
+    bless $read_store, 'LocalReadFaultStore';
+    $read_store->{fail_read} = 1;
+    $read_store->{reads} = 0;
+    is(($read_store->read_job($read_id))[1], 'unsafe',
+        'mid-enumeration EIO cannot hide an orphan or unsafe entry');
+    $read_store->{fail_read} = 0;
+    is(($read_store->read_job($read_id))[1], 'valid',
+        'same fixture audits after read error clears');
+    my $initial = Orm::Broker::FleetBackupJobStore->new(
+        directory => File::Spec->catdir($base, 'initial-read-fault'));
+    bless $initial, 'LocalReadFaultStore';
+    $initial->{fail_read} = 1;
+    $initial->{reads} = 0;
+    is(($initial->create_job())[1], 'unsafe',
+        'initial index creation refuses interrupted directory enumeration');
 } else {
     diag('root filesystem claim tests run only in isolated Linux fixture');
 }
