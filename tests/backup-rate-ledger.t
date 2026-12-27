@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use Errno qw(EIO);
 use File::Temp qw(tempdir);
 use lib 'src';
 use Orm::Broker::BackupRateLedger;
@@ -136,8 +137,35 @@ for my $case (qw(symlink malformed oversized residue bad_mode)) {
 my $fault_root = separate_root();
 my $faulted = ledger(root => $fault_root, fault => sub { die 'simulated crash' if $_[0] eq 'file_sync' });
 is($faulted->reserve([$a], 0)->{status}, 'unavailable', 'write interruption is an unavailable reservation');
+my @orphans = glob("$fault_root/.ledger-*.tmp");
+is(scalar(@orphans), 1, 'interrupted write leaves an orphan temporary state');
+{
+    no warnings 'redefine';
+    my $reads = 0;
+    local *Orm::Broker::BackupRateLedger::_next_directory_entry = sub {
+        return 'ledger.lock' if !$reads++;
+        $! = EIO;
+        return undef;
+    };
+    is(ledger(root => $fault_root)->reserve([$a], 0)->{status}, 'unavailable',
+        'directory EIO before the orphan is read cannot admit a reservation');
+}
+ok(-f $orphans[0] && !-e "$fault_root/ledger.json",
+    'failed directory enumeration neither removes the orphan nor writes new state');
 is(ledger(root => $fault_root)->reserve([$a], 0)->{status}, 'unavailable',
     'orphan temporary state blocks later reservations');
+
+my $crowded_root = separate_root();
+{
+    no warnings 'redefine';
+    my $reads = 0;
+    local *Orm::Broker::BackupRateLedger::_next_directory_entry = sub {
+        return $reads++ < 9 ? 'ledger.lock' : undef;
+    };
+    is(ledger(root => $crowded_root)->reserve([$a], 0)->{status}, 'unavailable',
+        'directory enumeration stops and fails closed at the entry cap');
+}
+ok(!-e "$crowded_root/ledger.json", 'overfull directory cannot create new state');
 
 my $race_root = separate_root();
 $now += 61_000;

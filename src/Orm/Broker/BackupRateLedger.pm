@@ -97,12 +97,31 @@ sub _valid_state {
     return 1;
 }
 
+sub _next_directory_entry {
+    return scalar readdir($_[1]);
+}
+
 sub _read_state {
     my ($self) = @_;
     opendir(my $dir, $self->{root}) or return (undef, 'unsafe');
-    my @names = readdir($dir);
-    closedir($dir) or return (undef, 'unsafe');
-    return (undef, 'unsafe') if @names > 8
+    my @names;
+    my $read_errno = 0;
+    my $too_many = 0;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_directory_entry($dir);
+        if (!defined($name)) {
+            $read_errno = 0 + $!;
+            last;
+        }
+        push @names, $name;
+        if (@names > 8) {
+            $too_many = 1;
+            last;
+        }
+    }
+    my $closed = closedir($dir);
+    return (undef, 'unsafe') if $read_errno || $too_many || !$closed
         || grep { $_ ne '.' && $_ ne '..' && $_ ne $LOCK && $_ ne $STATE } @names;
     my $path = File::Spec->catfile($self->{root}, $STATE);
     my @named = lstat($path);
