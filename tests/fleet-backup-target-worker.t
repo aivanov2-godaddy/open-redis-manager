@@ -39,7 +39,7 @@ my $base = File::Temp::tempdir('orm-fleet-target-XXXXXXXX', DIR => '/root', CLEA
         return { status => 'rate_limited' } if $self->{limited};
         return { status => 'ok', tokens => { $account->{name} => bless {}, 'LocalRateToken' } };
     }
-    sub release_backup_reservation { 1 }
+    sub release_backup_reservation { ++$_[0]->{releases}; return 1 }
     sub create_fleet_backup_target {
         my ($self, $row, $planned, $token, $admission) = @_;
         ++$self->{calls};
@@ -59,6 +59,21 @@ my $base = File::Temp::tempdir('orm-fleet-target-XXXXXXXX', DIR => '/root', CLEA
             if $self->{proof_forged};
         return { success => JSON::PP::true, retained => JSON::PP::true,
             backup => { id => $planned } };
+    }
+}
+
+{
+    package LocalFaultTargetStore;
+    our @ISA = ('Orm::Broker::FleetBackupJobStore');
+    sub claim_target {
+        my ($self, @args) = @_;
+        return (undef, 'unsafe') if $self->{fail_claim_write};
+        return $self->SUPER::claim_target(@args);
+    }
+    sub record_target_result {
+        my ($self, @args) = @_;
+        return (undef, 'unsafe') if $self->{fail_receipt_write};
+        return $self->SUPER::record_target_result(@args);
     }
 }
 
@@ -167,7 +182,34 @@ my ($uncertain_store, $uncertain_id, undef, $uncertain_manager, $uncertain_worke
     fixture('uncertain', 'alpha');
 $uncertain_manager->{create_error} = 'fleet_backup_outcome_unknown';
 is($uncertain_worker->run()->{state}, 'unknown', 'ambiguous manager result recorded unknown');
+is($uncertain_worker->run()->{state}, 'unknown', 'ambiguous target yields unknown job');
 is($uncertain_manager->{calls}, 1, 'ambiguous result not retried');
+
+my ($claim_store, $claim_id, undef, $claim_manager, $claim_worker) =
+    fixture('claim-fault', 'alpha');
+bless $claim_store, 'LocalFaultTargetStore';
+$claim_store->{fail_claim_write} = 1;
+is($claim_worker->run()->{outcome}, 'unavailable',
+    'claim write failure prevents target execution');
+is(($claim_store->read_job($claim_id))[0]{state}, 'ready',
+    'failed claim leaves target pending');
+is($claim_manager->{calls}, 0, 'failed claim never invokes backend CLI');
+is($claim_manager->{releases}, 1, 'unconsumed process rate token released');
+
+my ($receipt_store, $receipt_id, undef, $receipt_manager, $receipt_worker) =
+    fixture('receipt-fault', 'alpha');
+bless $receipt_store, 'LocalFaultTargetStore';
+$receipt_store->{fail_receipt_write} = 1;
+is($receipt_worker->run()->{outcome}, 'unavailable',
+    'failed completion receipt is not reported as success');
+my ($stalled, $stalled_state) = $receipt_store->read_job($receipt_id);
+is($stalled_state, 'valid', 'interrupted receipt remains auditable');
+is($stalled->{counts}{in_progress}, 1, 'claim remains durable after receipt failure');
+is($receipt_manager->{calls}, 1, 'backend CLI ran only for claimed target');
+$receipt_store->{fail_receipt_write} = 0;
+is($receipt_worker->run()->{state}, 'unknown',
+    'next worker marks interrupted receipt unknown');
+is($receipt_manager->{calls}, 1, 'interrupted receipt never retries backup');
 
 my ($busy_store, $busy_id, undef, $busy_manager, $busy_worker) = fixture('busy', 'alpha');
 my ($busy, $busy_state) = $busy_store->with_worker_lock(sub {
