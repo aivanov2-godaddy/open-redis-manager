@@ -1627,6 +1627,28 @@ orm_stop_unit_if_active() {
     esac
 }
 
+orm_fleet_backup_uninstall_ready() {
+    "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new()->uninstall_readiness();
+        exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
+    '
+}
+
+# A fleet step may already be running when its timer is stopped. Never kill a
+# backup in progress or replace its worker code while systemd still owns it.
+orm_wait_for_fleet_backup_step_idle() {
+    local attempt active
+    for ((attempt = 0; attempt < 360; attempt += 1)); do
+        active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)"
+        case "$active" in
+            inactive) return 0 ;;
+            active|activating|deactivating) sleep 1 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+
 orm_restore_systemd_unit_state() {
     local unit="$1" desired_enabled="$2" desired_active="$3" enabled active
     enabled="$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)"
