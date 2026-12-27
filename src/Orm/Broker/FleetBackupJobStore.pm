@@ -7,12 +7,14 @@ use Fcntl qw(O_RDONLY O_RDWR O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY :mod
 use File::Spec;
 use IO::Handle ();
 use JSON::PP ();
+use Scalar::Util qw(refaddr);
 
 my $SCHEMA = 'orm-fleet-backup-job-v1';
 my $INDEX_SCHEMA = 'orm-fleet-backup-index-v1';
 my $NAMES_SCHEMA = 'orm-fleet-backup-names-v1';
 my $INVENTORY_SCHEMA = 'orm-fleet-backup-inventory-v1';
 my $PROGRESS_SCHEMA = 'orm-fleet-backup-progress-v1';
+my $OUTCOMES_SCHEMA = 'orm-fleet-backup-outcomes-v1';
 my $ID = qr/[a-f0-9]{32}/;
 my $ACCOUNT = qr/[a-zA-Z0-9_-]{1,16}/;
 my $DIGEST = qr/[a-f0-9]{64}/;
@@ -24,10 +26,16 @@ my $MAX_HISTORY = 16;
 my @COUNT_KEYS = qw(discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded);
 my %SKIPPED_REASON = map { $_ => 1 } qw(unmanaged podman missing stopped);
 my %UNKNOWN_REASON = map { $_ => 1 } qw(identity_changed invalid_manifest policy_unavailable metadata_unsafe probe_unavailable inventory_unavailable);
+my %RESULT_REASON = (
+    skipped => { map { $_ => 1 } qw(target_changed not_running policy_changed) },
+    failed => { map { $_ => 1 } qw(backup_unavailable backup_failed backup_invalid validation_unavailable) },
+    unknown => { map { $_ => 1 } qw(interrupted outcome_unverified) },
+);
 
 sub new {
     my ($class, %args) = @_;
-    return bless { directory => $args{directory} // '/var/cpanel/orm/fleet-backup-jobs' }, $class;
+    return bless { directory => $args{directory} // '/var/cpanel/orm/fleet-backup-jobs',
+        worker_tokens => {} }, $class;
 }
 
 sub _exact_keys {
@@ -60,10 +68,10 @@ sub _valid_counts {
 
 sub _valid_record {
     my ($record) = @_;
-    return 0 if !_exact_keys($record, qw(schema id state created updated names_sha256 inventory_sha256 counts))
+    return 0 if !_exact_keys($record, qw(schema id state created updated names_sha256 inventory_sha256 outcomes_sha256 counts))
         || ($record->{schema} // '') ne $SCHEMA
         || ($record->{id} // '') !~ /\A$ID\z/
-        || ($record->{state} // '') !~ /\A(?:queued|inventory|ready|unknown)\z/
+        || ($record->{state} // '') !~ /\A(?:queued|inventory|ready|running|complete|partial|unknown)\z/
         || !_uint($record->{created}, 9_999_999_999)
         || !_uint($record->{updated}, 9_999_999_999)
         || $record->{updated} < $record->{created}
@@ -71,19 +79,41 @@ sub _valid_record {
     my $state = $record->{state};
     return 0 if defined($record->{names_sha256}) && (ref($record->{names_sha256}) || $record->{names_sha256} !~ /\A$DIGEST\z/);
     return 0 if defined($record->{inventory_sha256}) && (ref($record->{inventory_sha256}) || $record->{inventory_sha256} !~ /\A$DIGEST\z/);
+    return 0 if defined($record->{outcomes_sha256}) && (ref($record->{outcomes_sha256}) || $record->{outcomes_sha256} !~ /\A$DIGEST\z/);
     return 0 if $state eq 'queued' && (defined($record->{names_sha256}) || defined($record->{inventory_sha256})
-        || (grep { $record->{counts}{$_} != 0 } @COUNT_KEYS));
+        || defined($record->{outcomes_sha256}) || (grep { $record->{counts}{$_} != 0 } @COUNT_KEYS));
     return 0 if $state eq 'inventory' && (!defined($record->{names_sha256}) || defined($record->{inventory_sha256})
+        || defined($record->{outcomes_sha256})
         || $record->{counts}{eligible} || $record->{counts}{skipped} || $record->{counts}{unknown}
         || $record->{counts}{pending} || $record->{counts}{completed} || $record->{counts}{failed}
         || $record->{counts}{in_progress} || $record->{counts}{cap_exceeded});
     return 0 if $state eq 'ready' && (!defined($record->{names_sha256}) || !defined($record->{inventory_sha256})
+        || defined($record->{outcomes_sha256})
         || $record->{counts}{discovered} != $record->{counts}{eligible}
             + $record->{counts}{skipped} + $record->{counts}{unknown}
         || $record->{counts}{eligible} != $record->{counts}{pending}
         || $record->{counts}{completed} || $record->{counts}{failed}
         || $record->{counts}{in_progress} || $record->{counts}{cap_exceeded});
-    return 0 if $state eq 'unknown' && defined($record->{inventory_sha256});
+    return 0 if $state eq 'running' && (!defined($record->{names_sha256})
+        || !defined($record->{inventory_sha256}) || !defined($record->{outcomes_sha256}));
+    return 0 if $state =~ /\A(?:complete|partial)\z/ && (!defined($record->{names_sha256})
+        || !defined($record->{inventory_sha256}) || !defined($record->{outcomes_sha256})
+        || $record->{counts}{pending} || $record->{counts}{in_progress}
+        || $record->{counts}{cap_exceeded});
+    return 0 if $state eq 'complete' && ($record->{counts}{unknown}
+        || $record->{counts}{skipped} || $record->{counts}{failed}
+        || $record->{counts}{malformed}
+        || $record->{counts}{completed} != $record->{counts}{eligible}
+        || $record->{counts}{eligible} != $record->{counts}{discovered});
+    return 0 if $state eq 'partial' && (!$record->{counts}{skipped}
+        && !$record->{counts}{failed} && !$record->{counts}{malformed});
+    return 0 if $state eq 'partial' && $record->{counts}{unknown};
+    return 0 if $state eq 'unknown' && defined($record->{inventory_sha256})
+        && (!defined($record->{outcomes_sha256}) || $record->{counts}{in_progress}
+            || $record->{counts}{pending}
+            || (!$record->{counts}{unknown} && !$record->{counts}{cap_exceeded}));
+    return 0 if $state eq 'unknown' && !defined($record->{inventory_sha256})
+        && defined($record->{outcomes_sha256});
     return 1;
 }
 
@@ -133,6 +163,59 @@ sub _valid_inventory {
     return _valid_inventory_prefix($rows, $names) && @$rows == @$names;
 }
 
+# Each outcome is positioned by the eligible row order in the immutable
+# inventory. Compact fixed arrays keep even a 10,000-target receipt bounded.
+# [state, reason, planned snapshot, operation ID, verified snapshot]
+sub _valid_outcomes {
+    my ($outcomes, $inventory) = @_;
+    return 0 if ref($outcomes) ne 'ARRAY' || ref($inventory) ne 'ARRAY';
+    my $eligible = scalar(grep { $_->{classification} eq 'eligible' } @$inventory);
+    return 0 if @$outcomes != $eligible;
+    my $in_progress = 0;
+    for my $item (@$outcomes) {
+        return 0 if ref($item) ne 'ARRAY' || @$item != 5;
+        my ($state, $reason, $planned, $operation, $verified) = @$item;
+        return 0 if !defined($state) || ref($state)
+            || $state !~ /\A(?:pending|in_progress|completed|failed|skipped|unknown)\z/
+            || !defined($reason) || ref($reason);
+        if ($state eq 'pending') {
+            return 0 if $reason ne 'none' || defined($planned)
+                || defined($operation) || defined($verified);
+        } else {
+            return 0 if !defined($planned) || ref($planned)
+                || $planned !~ /\Asnapshot-[0-9]{10}-[a-f0-9]{8}[.]rdb\z/
+                || !defined($operation) || ref($operation)
+                || $operation !~ /\A$ID\z/;
+            if ($state eq 'in_progress') {
+                return 0 if $reason ne 'none' || defined($verified);
+                ++$in_progress;
+            } elsif ($state eq 'completed') {
+                return 0 if $reason ne 'none' || !defined($verified)
+                    || ref($verified) || $verified ne $planned;
+            } else {
+                return 0 if !$RESULT_REASON{$state}{$reason} || defined($verified);
+            }
+        }
+    }
+    return $in_progress <= 1;
+}
+
+sub _outcome_counts {
+    my ($inventory, $outcomes) = @_;
+    my $counts = _empty_counts();
+    $counts->{discovered} = scalar(@$inventory);
+    $counts->{$_->{classification}}++ for @$inventory;
+    if (defined($outcomes)) {
+        $counts->{pending} = 0;
+        for my $item (@$outcomes) {
+            ++$counts->{$item->[0]};
+        }
+    } else {
+        $counts->{pending} = $counts->{eligible};
+    }
+    return $counts;
+}
+
 sub _encode { JSON::PP->new->canonical(1)->encode($_[0]) . "\n" }
 
 sub _validated_path {
@@ -170,6 +253,22 @@ sub _sync_named_dir {
 }
 
 sub _path { File::Spec->catfile($_[0]->{directory}, $_[1]) }
+
+sub _valid_worker_lock_file {
+    my ($self) = @_;
+    my $path = $self->_path('worker.lock');
+    my @named = lstat($path);
+    return 0 if !@named || !S_ISREG($named[2]) || $named[4] != 0
+        || $named[5] != 0 || $named[3] != 1 || ($named[2] & 07777) != 0600
+        || $named[7] != 0;
+    sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW) or return 0;
+    my @opened = stat($file);
+    my $ok = @opened && $opened[0] == $named[0] && $opened[1] == $named[1]
+        && $opened[4] == 0 && $opened[5] == 0 && $opened[3] == 1
+        && ($opened[2] & 07777) == 0600 && $opened[7] == 0;
+    close($file) or $ok = 0;
+    return $ok ? 1 : 0;
+}
 
 sub _read_file {
     my ($self, $name, $max) = @_;
@@ -287,14 +386,22 @@ sub _audit_locked {
         return (undef, 'unsafe');
     }
     my %allowed = map { $_ => 1 } qw(queue.lock index.json);
+    my @worker_lock = lstat($self->_path('worker.lock'));
+    return (undef, 'unsafe') if !@worker_lock && $! != ENOENT;
+    if (@worker_lock) {
+        return (undef, 'unsafe') if !$self->_valid_worker_lock_file();
+        $allowed{'worker.lock'} = 1;
+    }
     my %jobs;
     my @ids = (defined($index->{active}) ? ($index->{active}) : (), @{$index->{history}});
     for my $id (@ids) {
         my ($record, $record_state) = $self->_read_json("job-$id.json", $MAX_RECORD);
         return (undef, 'unsafe') if $record_state ne 'valid' || !_valid_record($record)
             || $record->{id} ne $id;
-        return (undef, 'unsafe') if $id eq ($index->{active} // '') && $record->{state} eq 'unknown';
-        return (undef, 'unsafe') if $id ne ($index->{active} // '') && $record->{state} ne 'unknown';
+        return (undef, 'unsafe') if $id eq ($index->{active} // '')
+            && $record->{state} =~ /\A(?:complete|partial|unknown)\z/;
+        return (undef, 'unsafe') if $id ne ($index->{active} // '')
+            && $record->{state} !~ /\A(?:complete|partial|unknown)\z/;
         $allowed{"job-$id.json"} = 1;
         my $names;
         if (defined($record->{names_sha256})) {
@@ -325,21 +432,39 @@ sub _audit_locked {
                 || !_exact_keys($seal, qw(schema id rows)) || $seal->{schema} ne $INVENTORY_SCHEMA
                 || $seal->{id} ne $id || !_valid_inventory($seal->{rows}, $names)
                 || sha256_hex(_encode($seal)) ne $record->{inventory_sha256};
-            my %tally = (eligible => 0, skipped => 0, unknown => 0);
-            $tally{$_->{classification}}++ for @{$seal->{rows}};
-            return (undef, 'unsafe') if grep { $tally{$_} != $record->{counts}{$_} } keys(%tally);
             $rows = $seal->{rows};
             $allowed{"inventory-$id.json"} = 1;
         }
-        return (undef, 'unsafe') if defined($progress) && $record->{state} eq 'ready'
-            && (!defined($rows) || _encode($progress) ne _encode($rows));
+        my $outcomes;
+        if (defined($record->{outcomes_sha256})) {
+            my ($seal, $seal_state) = $self->_read_json("outcomes-$id.json", $MAX_SEAL);
+            return (undef, 'unsafe') if $seal_state ne 'valid'
+                || !_exact_keys($seal, qw(schema id rows)) || $seal->{schema} ne $OUTCOMES_SCHEMA
+                || $seal->{id} ne $id || !defined($rows)
+                || !_valid_outcomes($seal->{rows}, $rows)
+                || sha256_hex(_encode($seal)) ne $record->{outcomes_sha256};
+            $outcomes = $seal->{rows};
+            $allowed{"outcomes-$id.json"} = 1;
+        }
+        if (defined($rows)) {
+            my $derived = _outcome_counts($rows, $outcomes);
+            return (undef, 'unsafe') if grep {
+                $derived->{$_} != $record->{counts}{$_}
+            } qw(discovered eligible skipped unknown pending completed failed in_progress);
+            return (undef, 'unsafe') if defined($outcomes)
+                && $record->{state} !~ /\A(?:running|complete|partial|unknown)\z/;
+            return (undef, 'unsafe') if !defined($outcomes)
+                && $record->{state} ne 'ready';
+        }
+        return (undef, 'unsafe') if defined($progress) && defined($rows)
+            && _encode($progress) ne _encode($rows);
         $jobs{$id} = { record => $record, names => $names, rows => $rows,
-            progress => $progress };
+            progress => $progress, outcomes => $outcomes };
     }
     opendir(my $dir, $self->{directory}) or return (undef, 'unsafe');
     my @entries = grep { $_ ne '.' && $_ ne '..' } readdir($dir);
     closedir($dir) or return (undef, 'unsafe');
-    return (undef, 'unsafe') if @entries > 2 + 4 * ($MAX_HISTORY + 1)
+    return (undef, 'unsafe') if @entries > 3 + 5 * ($MAX_HISTORY + 1)
         || (grep { !$allowed{$_} } @entries);
     return ({ index => $index, jobs => \%jobs }, 'valid');
 }
@@ -353,6 +478,58 @@ sub _with_lock {
     close($lock) or $failed = 'lock close failed';
     return (undef, 'unsafe') if $failed;
     return @result;
+}
+
+# The worker lock spans successive short queue transactions and the future
+# account operation. Queue flock is never held while a backend CLI runs.
+sub with_worker_lock {
+    my ($self, $callback) = @_;
+    return (undef, 'invalid') if ref($callback) ne 'CODE';
+    my (undef, $audit_state) = $self->_with_lock(0, sub {
+        my (undef, $state) = $self->_audit_locked(0);
+        return (undef, $state);
+    });
+    return (undef, $audit_state) if $audit_state ne 'valid';
+    my $path = $self->_path('worker.lock');
+    my @before = lstat($path);
+    return (undef, 'unsafe') if !@before && $! != ENOENT;
+    sysopen(my $handle, $path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600)
+        or return (undef, 'unsafe');
+    if (!$self->_valid_worker_lock_file()) {
+        close($handle);
+        return (undef, 'unsafe');
+    }
+    my @opened = stat($handle);
+    my @named = lstat($path);
+    if (!@opened || !@named || !S_ISREG($opened[2]) || !S_ISREG($named[2])
+        || $opened[0] != $named[0] || $opened[1] != $named[1]
+        || $opened[4] != 0 || $opened[5] != 0 || $opened[3] != 1
+        || ($opened[2] & 07777) != 0600 || $opened[7] != 0
+        || !flock($handle, LOCK_EX | LOCK_NB)) {
+        close($handle);
+        return (undef, 'busy');
+    }
+    if (!@before && !_sync_named_dir($self->{directory})) {
+        close($handle);
+        return (undef, 'unsafe');
+    }
+    my $token = bless {}, 'Orm::Broker::FleetBackupJobStore::WorkerToken';
+    my $address = refaddr($token);
+    $self->{worker_tokens}{$address} = { token => $token, pid => $$ };
+    my @result = eval { $callback->($token) };
+    my $failed = $@;
+    delete $self->{worker_tokens}{$address};
+    close($handle) or $failed = 'worker lock close failed';
+    return (undef, 'unsafe') if $failed || @result != 2;
+    return @result;
+}
+
+sub _worker_token_held {
+    my ($self, $token) = @_;
+    return 0 if ref($token) ne 'Orm::Broker::FleetBackupJobStore::WorkerToken';
+    my $entry = $self->{worker_tokens}{refaddr($token)};
+    return ref($entry) eq 'HASH' && $entry->{pid} == $$
+        && refaddr($entry->{token}) == refaddr($token) ? 1 : 0;
 }
 
 sub create_job {
@@ -373,6 +550,7 @@ sub create_job {
         my $now = time();
         my $record = { schema => $SCHEMA, id => $id, state => 'queued', created => $now,
             updated => $now, names_sha256 => undef, inventory_sha256 => undef,
+            outcomes_sha256 => undef,
             counts => _empty_counts() };
         return (undef, 'unsafe') if !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
         $store->{index}{active} = $id;
@@ -516,7 +694,173 @@ sub read_seals {
         return (undef, $state) if $state ne 'valid';
         return (undef, 'absent') if !exists($store->{jobs}{$id});
         return ({ record => $store->{jobs}{$id}{record}, names => $store->{jobs}{$id}{names},
-            rows => $store->{jobs}{$id}{rows}, progress => $store->{jobs}{$id}{progress} }, 'valid');
+            rows => $store->{jobs}{$id}{rows}, progress => $store->{jobs}{$id}{progress},
+            outcomes => $store->{jobs}{$id}{outcomes} }, 'valid');
+    });
+}
+
+sub _write_outcomes_record {
+    my ($self, $record, $inventory, $outcomes, $state) = @_;
+    return 0 if !_valid_outcomes($outcomes, $inventory);
+    my $seal = { schema => $OUTCOMES_SCHEMA, id => $record->{id}, rows => $outcomes };
+    my $bytes = _encode($seal);
+    return 0 if length($bytes) > $MAX_SEAL;
+    my $derived = _outcome_counts($inventory, $outcomes);
+    $record->{counts}{$_} = $derived->{$_} for qw(
+        discovered eligible skipped unknown pending completed failed in_progress
+    );
+    $record->{state} = $state;
+    $record->{outcomes_sha256} = sha256_hex($bytes);
+    $record->{updated} = time();
+    return 0 if !_valid_record($record)
+        || !$self->_write_json("outcomes-$record->{id}.json", $seal, $MAX_SEAL)
+        || !$self->_write_json("job-$record->{id}.json", $record, $MAX_RECORD);
+    return 1;
+}
+
+sub _eligible_position {
+    my ($inventory, $name) = @_;
+    my $position = 0;
+    for my $row (@$inventory) {
+        next if $row->{classification} ne 'eligible';
+        return $position if $row->{name} eq $name;
+        ++$position;
+    }
+    return undef;
+}
+
+# The caller must persist a claim before invoking the guarded manager. This
+# method only writes private job metadata; it never runs a backup.
+sub claim_target {
+    my ($self, $id, $name, $planned_id, $worker) = @_;
+    return (undef, 'invalid') if !$self->_worker_token_held($worker)
+        || !defined($id) || ref($id) || $id !~ /\A$ID\z/
+        || !defined($name) || ref($name) || $name !~ /\A$ACCOUNT\z/
+        || !defined($planned_id) || ref($planned_id)
+        || $planned_id !~ /\Asnapshot-([0-9]{10})-[a-f0-9]{8}[.]rdb\z/
+        || $1 < time() - 300 || $1 > time() + 300;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id;
+        my $job = $store->{jobs}{$id};
+        return (undef, 'stale') if $job->{record}{state} !~ /\A(?:ready|running)\z/;
+        my $position = _eligible_position($job->{rows}, $name);
+        return (undef, 'invalid') if !defined($position);
+        my @outcomes = defined($job->{outcomes}) ? @{$job->{outcomes}}
+            : map { ['pending', 'none', undef, undef, undef] }
+                grep { $_->{classification} eq 'eligible' } @{$job->{rows}};
+        return (undef, 'stale') if $outcomes[$position][0] ne 'pending'
+            || grep { $_->[0] eq 'in_progress' } @outcomes;
+        my $operation = _random_id() // return (undef, 'unsafe');
+        $outcomes[$position] = ['in_progress', 'none', $planned_id, $operation, undef];
+        return (undef, 'capacity') if length(_encode({
+            schema => $OUTCOMES_SCHEMA, id => $id, rows => \@outcomes,
+        })) > $MAX_SEAL;
+        return (undef, 'unsafe') if !$self->_write_outcomes_record(
+            $job->{record}, $job->{rows}, \@outcomes, 'running');
+        return ({ name => $name, planned_id => $planned_id,
+            operation_id => $operation }, 'valid');
+    });
+}
+
+sub _resolve_claim {
+    my ($self, $id, $name, $operation, $result, $reason, $verified, $worker) = @_;
+    return (undef, 'invalid') if !$self->_worker_token_held($worker)
+        || !defined($id) || ref($id) || $id !~ /\A$ID\z/
+        || !defined($name) || ref($name) || $name !~ /\A$ACCOUNT\z/
+        || !defined($operation) || ref($operation) || $operation !~ /\A$ID\z/
+        || !defined($result) || ref($result)
+        || $result !~ /\A(?:completed|failed|skipped|unknown)\z/
+        || !defined($reason) || ref($reason);
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id;
+        my $job = $store->{jobs}{$id};
+        return (undef, 'stale') if $job->{record}{state} ne 'running';
+        my $position = _eligible_position($job->{rows}, $name);
+        return (undef, 'invalid') if !defined($position);
+        my @outcomes = @{$job->{outcomes}};
+        my $claim = $outcomes[$position];
+        return (undef, 'stale') if $claim->[0] ne 'in_progress'
+            || $claim->[3] ne $operation;
+        $outcomes[$position] = [$result, $reason, $claim->[2],
+            $operation, $verified];
+        return (undef, 'invalid') if !_valid_outcomes(\@outcomes, $job->{rows});
+        return (undef, 'unsafe') if !$self->_write_outcomes_record(
+            $job->{record}, $job->{rows}, \@outcomes, 'running');
+        return ({ name => $name, state => $result, reason => $reason }, 'valid');
+    });
+}
+
+# Only a caller that independently verified the planned RDB is retained may
+# mark completion. The store checks the fixed receipt shape, not RDB bytes.
+sub record_target_result {
+    my ($self, $id, $name, $operation, $result, $reason, $verified, $worker) = @_;
+    return (undef, 'invalid') if !defined($result) || !defined($reason)
+        || $result eq 'unknown' || $reason eq 'interrupted';
+    return $self->_resolve_claim($id, $name, $operation, $result, $reason,
+        $verified, $worker);
+}
+
+sub mark_claim_unknown {
+    my ($self, $id, $name, $operation, $worker) = @_;
+    return $self->_resolve_claim($id, $name, $operation, 'unknown',
+        'outcome_unverified', undef, $worker);
+}
+
+# On process restart the first worker action must settle an old claim as
+# unknown. It never invokes a backend CLI or retries that target.
+sub mark_interrupted_unknown {
+    my ($self, $id, $worker) = @_;
+    return (undef, 'invalid') if !$self->_worker_token_held($worker)
+        || !defined($id) || ref($id) || $id !~ /\A$ID\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id;
+        my $job = $store->{jobs}{$id};
+        return (undef, 'stale') if $job->{record}{state} ne 'running';
+        my @outcomes = @{$job->{outcomes}};
+        my @claimed = grep { $outcomes[$_][0] eq 'in_progress' } 0 .. $#outcomes;
+        return ({ changed => JSON::PP::false }, 'valid') if !@claimed;
+        return (undef, 'unsafe') if @claimed != 1;
+        my $position = $claimed[0];
+        my $old = $outcomes[$position];
+        $outcomes[$position] = ['unknown', 'interrupted', $old->[2], $old->[3], undef];
+        return (undef, 'unsafe') if !$self->_write_outcomes_record(
+            $job->{record}, $job->{rows}, \@outcomes, 'running');
+        return ({ changed => JSON::PP::true }, 'valid');
+    });
+}
+
+sub finish_job {
+    my ($self, $id, $worker) = @_;
+    return (undef, 'invalid') if !$self->_worker_token_held($worker)
+        || !defined($id) || ref($id) || $id !~ /\A$ID\z/;
+    return $self->_with_lock(0, sub {
+        my ($store, $state) = $self->_audit_locked(0);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'stale') if ($store->{index}{active} // '') ne $id
+            || $store->{jobs}{$id}{record}{state} !~ /\A(?:ready|running)\z/;
+        return (undef, 'capacity') if @{$store->{index}{history}} >= $MAX_HISTORY;
+        my $job = $store->{jobs}{$id};
+        my @outcomes = defined($job->{outcomes}) ? @{$job->{outcomes}}
+            : map { ['pending', 'none', undef, undef, undef] }
+                grep { $_->{classification} eq 'eligible' } @{$job->{rows}};
+        return (undef, 'pending') if grep { $_->[0] =~ /\A(?:pending|in_progress)\z/ } @outcomes;
+        my $derived = _outcome_counts($job->{rows}, \@outcomes);
+        my $terminal = $derived->{unknown} ? 'unknown'
+            : ($derived->{skipped} || $derived->{failed}
+                || $job->{record}{counts}{malformed}) ? 'partial' : 'complete';
+        return (undef, 'unsafe') if !$self->_write_outcomes_record(
+            $job->{record}, $job->{rows}, \@outcomes, $terminal);
+        $store->{index}{active} = undef;
+        push @{$store->{index}{history}}, $id;
+        return (undef, 'unsafe') if !_valid_index($store->{index})
+            || !$self->_write_json('index.json', $store->{index}, $MAX_INDEX);
+        return ($job->{record}, 'valid');
     });
 }
 
