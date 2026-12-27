@@ -102,6 +102,14 @@ my $snapshot_record = {
     inventory_sha256 => ('c' x 64), outcomes_sha256 => undef,
     counts => $snapshot_counts,
 };
+{
+    package LocalLegacyCreateStore;
+    sub create_job { ++$_[0]->{calls}; return ($_[0]->{record}, 'valid') }
+}
+my $legacy = bless { record => $snapshot_record, calls => 0 }, 'LocalLegacyCreateStore';
+is(response($submit, 0, $legacy)->{error}, 'operation_failed',
+    'broker rejects a legacy store before it can ignore idempotency arguments');
+is($legacy->{calls}, 0, 'legacy create_job was never called');
 my $snapshot_store = LocalSnapshotStore->new($snapshot_record, \@snapshot_rows);
 my $first_page = response('{"job_id":"' . $id
     . '","offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n",
@@ -168,8 +176,8 @@ if ($^O eq 'linux' && $> == 0) {
     is($page->{total_rows}, 2, 'status reports sealed row count');
     ok(!defined($page->{next_offset}), 'short page has no next offset');
     my $encoded = JSON::PP->new->canonical->encode($page);
-    unlike($encoded, qr/manifest_sha256|backend|retention|socket|password|uid|gid|snapshot-|\/root\/|\/var\//,
-        'status omits private identities, internals, and snapshot IDs');
+    unlike($encoded, qr/manifest_sha256|backend|retention|socket|password|uid|gid|snapshot-|request_id|issued_at|\/root\/|\/var\//,
+        'status omits private identities, request nonce, internals, and snapshot IDs');
     my $second_page = response('{"job_id":"' . $created->{job_id}
         . '","offset":1,"operation":"fleet.backup.job.status","version":1}' . "\n",
         0, $store);

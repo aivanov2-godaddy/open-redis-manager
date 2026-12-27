@@ -194,6 +194,10 @@ sub handle_frame {
                 $response = _not_authorized();
             } elsif (!ref($fleet_backup_job_store)) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit'
+                && !eval { $fleet_backup_job_store->can('supports_idempotent_submit')
+                    && $fleet_backup_job_store->supports_idempotent_submit() }) {
+                $response = _fleet_job_failure();
             } elsif ($request->{operation} eq 'fleet.backup.job.submit') {
                 my ($record, $state) = eval { $fleet_backup_job_store->create_job(
                     $request->{request_id}, $request->{issued_at}) };
@@ -201,6 +205,9 @@ sub handle_frame {
                     : $state eq 'active' ? _fleet_job_failure('job_active')
                     : $state eq 'valid' && ref($record) eq 'HASH'
                         && Orm::Broker::FleetBackupJobStore::_valid_record($record)
+                        && $record->{schema} eq 'orm-fleet-backup-job-v2'
+                        && $record->{request_id} eq $request->{request_id}
+                        && $record->{issued_at} == $request->{issued_at}
                         ? { job_id => $record->{id}, state => $record->{state},
                             success => JSON::PP::true, version => 1 }
                     : _fleet_job_failure();
