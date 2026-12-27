@@ -9,7 +9,7 @@ python scripts/check-source.py
 
 The command runs `pre-commit run --all-files`, the release line-ending and
 approved cPanel icon checks, syntax checks for every tracked shell and Perl
-file, 33 explicitly allowlisted PHP contracts, and `git diff --check`. It
+file, 34 explicitly allowlisted PHP contracts, and `git diff --check`. It
 executes no installer, updater, account, service, or live backend command.
 The PHP allowlist intentionally excludes scripts that operate on a live host;
 the backup/restore entry runs only its `--self-test` path.
