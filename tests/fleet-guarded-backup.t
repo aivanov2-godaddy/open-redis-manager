@@ -65,7 +65,11 @@ if ($^O ne 'linux' || $> != 0) {
         ++$self->{backup_calls};
         open(my $file, '>', $path) or return 0;
         print {$file} 'RDB!isolated-fixture' or return 0;
-        return close($file) ? 1 : 0;
+        my $closed = close($file);
+        if ($self->{mutate_identity_after_backup}) {
+            $self->{resolver}->{uid} = 1002;
+        }
+        return $closed ? 1 : 0;
     }
     sub _run_rdb_check {
         my (undef, undef, $path) = @_;
@@ -171,9 +175,27 @@ is($record_state, 'valid', 'published transaction journal validates');
 is($record->{backup_id}, $planned_id, 'journal contains the preselected ID');
 is($record->{phase}, 'clean', 'journal reached clean phase');
 
+is($manager->with_fleet_backup_admission(sub { die 'simulated worker interruption' })->{error},
+    'fleet_backup_outcome_unknown', 'worker exception is an unknown outcome');
+my $expired_admission;
+$manager->with_fleet_backup_admission(sub {
+    $expired_admission = $_[0];
+    return { success => JSON::PP::true };
+});
+is($manager->create_fleet_backup_target($row, $planned_id, undef, $expired_admission)->{error},
+    'backup_storage_unavailable', 'expired admission token cannot execute a target');
+
+my $second_id = sprintf('snapshot-%010d-bbccddee.rdb', time);
+$manager->{mutate_identity_after_backup} = 1;
+is(submit($row, $second_id)->{error}, 'fleet_backup_outcome_unknown',
+    'identity change during backup cannot be reported as completion');
+is($manager->{backup_calls}, 2, 'uncertain attempt ran once without automatic retry');
+$manager->{mutate_identity_after_backup} = 0;
+$resolver->{uid} = 1001;
+
 my $stale_id = sprintf('snapshot-%010d-00000001.rdb', time - 600);
 is(submit($row, $stale_id)->{error}, 'invalid_request',
-    'stale planned ID is rejected before a second CLI call');
-is($manager->{backup_calls}, 1, 'stale planned ID did not invoke backup CLI');
+    'stale planned ID is rejected before another CLI call');
+is($manager->{backup_calls}, 2, 'stale planned ID did not invoke backup CLI');
 
 done_testing();
