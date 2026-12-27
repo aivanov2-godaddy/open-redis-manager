@@ -859,6 +859,9 @@ if ($state->{broker_active} eq 'active') {
 }
 
 systemd_idle() or fail('ORM systemd jobs or transitions remain before signed apply.');
+my $pre_apply_enablement = unit_enablement_digest();
+defined($pre_apply_enablement) && $pre_apply_enablement eq $timer_enablement_digest
+    or fail('ORM timer enablement changed before signed apply.');
 set_phase('apply_intent');
 set_phase('apply_running');
 my $apply_status = run_apply($job);

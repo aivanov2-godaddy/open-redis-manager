@@ -86,8 +86,15 @@ if [[ -z "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
     chmod 0600 "$root/nonmaintenance-lock-handoff"
     exit 0
 fi
+timer_digest="$("$root/systemctl" list-unit-files --type=timer --no-legend --no-pager 'orm-*' \
+    | awk '{ print $1, $2 }' | sort | sha256sum | awk '{ print $1 }')"
+if "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" \
+    "$(printf '%064d' 0 | tr 0 d)" >/dev/null 2>&1; then
+    exit 81
+fi
 "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
-    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" "$timer_digest"
 : >"$root/apply-called"
 if [[ -e "$root/pause-apply" ]]; then
     : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"

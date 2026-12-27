@@ -293,11 +293,14 @@ sub descriptor_matches {
 }
 
 sub validate_apply_window {
-    my ($job_id, $installed_version, $candidate_version, $artifact_digest, $plan_digest) = @_;
-    return 0 if @_ != 5 || $> != 0
+    my ($job_id, $installed_version, $candidate_version, $artifact_digest, $plan_digest,
+        $timer_enablement_digest) = @_;
+    return 0 if (@_ != 5 && @_ != 6) || $> != 0
         || !defined($job_id) || $job_id !~ /\A[a-f0-9]{32}\z/
         || !defined($artifact_digest) || $artifact_digest !~ /\A[a-f0-9]{64}\z/
         || !defined($plan_digest) || $plan_digest !~ /\A[a-f0-9]{64}\z/
+        || (defined($timer_enablement_digest)
+            && $timer_enablement_digest !~ /\A[a-f0-9]{64}\z/)
         || ($ENV{ORM_MAINTENANCE_JOB_ID} // '') ne $job_id;
 
     my $journal = read_journal();
@@ -309,6 +312,8 @@ sub validate_apply_window {
         || $journal->{candidate_version} ne $candidate_version
         || $journal->{artifact_sha256} ne $artifact_digest
         || $journal->{preview_plan_sha256} ne $plan_digest
+        || (defined($timer_enablement_digest)
+            && $journal->{timer_enablement_sha256} ne $timer_enablement_digest)
         || $marker->{installed_version} ne $installed_version
         || $marker->{candidate_version} ne $candidate_version
         || $marker->{artifact_sha256} ne $artifact_digest
@@ -484,7 +489,8 @@ if ($command eq 'clear-complete-marker') {
 }
 
 if ($command eq 'validate-apply') {
-    @ARGV == 5 or fail('validate-apply requires job, installed version, candidate, artifact digest and plan digest.');
+    (@ARGV == 5 || @ARGV == 6)
+        or fail('validate-apply requires job, installed version, candidate, artifact digest, plan digest, and optional timer digest.');
     validate_apply_window(@ARGV) or fail('the signed apply is not inside its owned, locked maintenance window.');
     print "owned maintenance window verified\n";
     exit 0;

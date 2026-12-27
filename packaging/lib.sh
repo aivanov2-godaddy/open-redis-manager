@@ -1678,13 +1678,14 @@ orm_wait_for_fleet_backup_step_idle() {
 }
 
 # The signed updater has no durable fleet-timer state in its recovery journal.
-# Until it can quiesce and restore that state across an interrupted update,
-# package replacement is allowed only when the installed timer is already off
-# and there is no unresolved fleet job. This function never changes systemd.
+# Direct package replacement requires an already disabled timer and no
+# unresolved fleet job. The coordinated caller may accept a stopped enabled
+# timer only inside an owned maintenance window. This never changes systemd.
 _orm_fleet_backup_package_mutation_ready_at() {
     local timer_present=0 service_present=0 module_present=0 path identity
     local timer_enabled timer_active service_enabled service_active
-    local store_root="$1"
+    local store_root="$1" allow_stopped_enabled="${2:-0}"
+    [[ "$allow_stopped_enabled" == 0 || "$allow_stopped_enabled" == 1 ]] || return 1
     for path in "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"; do
         orm_safe_root_owned_parent_chain "$path" || return 1
         if [[ -e "$path" || -L "$path" ]]; then
@@ -1700,7 +1701,10 @@ _orm_fleet_backup_package_mutation_ready_at() {
     service_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service 2>/dev/null || true)"
     service_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)"
     if (( timer_present )); then
-        [[ "$timer_enabled" == disabled && "$timer_active" == inactive
+        [[ ( "$timer_enabled" == disabled \
+            || ( "$allow_stopped_enabled" == 1 \
+                && ( "$timer_enabled" == enabled || "$timer_enabled" == enabled-runtime ) ) ) \
+            && "$timer_active" == inactive
             && "$service_enabled" == static && "$service_active" == inactive ]] || return 1
     else
         [[ "$timer_enabled" == not-found && ( "$timer_active" == not-found || "$timer_active" == inactive )
@@ -1727,6 +1731,53 @@ _orm_fleet_backup_package_mutation_ready_at() {
 
 orm_fleet_backup_package_mutation_ready() {
     _orm_fleet_backup_package_mutation_ready_at /var/cpanel/orm/fleet-backup-jobs
+}
+
+orm_fleet_timer_enablement_digest() {
+    "$ORM_SYSTEMCTL" list-unit-files --type=timer --no-legend --no-pager 'orm-*' \
+        | "$ORM_PERL" -MDigest::SHA=sha256_hex -e '
+            use strict;
+            use warnings;
+            my @records;
+            my %seen;
+            my $size = 0;
+            while (my $line = <STDIN>) {
+                $size += length($line);
+                die "timer inventory too large\n" if $size > 65536;
+                next if $line =~ /\A\s*\z/;
+                my ($unit, $state) = split /\s+/, $line;
+                die "invalid timer inventory\n"
+                    if !defined($state) || $seen{$unit}++
+                    || $unit !~ /\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]*\.timer)\z/
+                    || $state !~ /\A(?:enabled|enabled-runtime|disabled|static|indirect|generated|transient|linked|masked|masked-runtime|alias)\z/;
+                push @records, "$unit $state";
+            }
+            print sha256_hex(join("\n", sort @records) . "\n"), "\n";
+        '
+}
+
+# Only a live, exactly bound maintenance coordinator may replace package files
+# while a previously enabled fleet timer is stopped. Direct apply, upgrade,
+# and recovery keep the disabled-timer policy above. Validate ownership before
+# and after the Store/systemd audit so a stale marker cannot grant this path.
+_orm_fleet_backup_coordinated_package_mutation_ready_at() {
+    [[ $# -eq 6 ]] || return 1
+    local store_root="$1" job_id="$2" installed="$3" candidate="$4" artifact="$5" plan="$6"
+    local journal_tool="$ORM_3RDPARTY/bin/orm-maintenance-journal.pl"
+    local enablement_digest
+    [[ "$job_id" =~ ^[a-f0-9]{32}$ \
+        && "$artifact" =~ ^[a-f0-9]{64}$ && "$plan" =~ ^[a-f0-9]{64}$ ]] || return 1
+    enablement_digest="$(orm_fleet_timer_enablement_digest)" || return 1
+    "$ORM_PERL" "$journal_tool" validate-apply "$job_id" "$installed" "$candidate" "$artifact" "$plan" "$enablement_digest" \
+        || return 1
+    _orm_fleet_backup_package_mutation_ready_at "$store_root" 1 || return 1
+    enablement_digest="$(orm_fleet_timer_enablement_digest)" || return 1
+    "$ORM_PERL" "$journal_tool" validate-apply "$job_id" "$installed" "$candidate" "$artifact" "$plan" "$enablement_digest"
+}
+
+orm_fleet_backup_coordinated_package_mutation_ready() {
+    _orm_fleet_backup_coordinated_package_mutation_ready_at \
+        /var/cpanel/orm/fleet-backup-jobs "$@"
 }
 
 orm_restore_systemd_unit_state() {
