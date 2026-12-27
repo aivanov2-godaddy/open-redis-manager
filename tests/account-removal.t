@@ -292,6 +292,22 @@ ok(!$process_failed->{success} && $process_failed->{error} eq 'service_unavailab
     'make remaining files private before returning for a lingering UID process');
 
 my ($unknown_manager, $unknown_state, $unknown_paths) = fixture('unknown-tree');
+my ($journal_manager, $journal_state, $journal_paths) = fixture('unresolved-backup');
+my $journal_root = File::Spec->catdir($journal_paths->{data_root}, '.orm-backups');
+my $journal_account = File::Spec->catdir($journal_root, $journal_paths->{account});
+mkdir($journal_root, 0711) or die "mkdir backup root: $!";
+mkdir($journal_account, 0750) or die "mkdir backup account: $!";
+chown($owner_uid, $owner_gid, $journal_root) && chmod(0711, $journal_root)
+    or die "secure backup root: $!";
+chown($owner_uid, $owner_gid, $journal_account) && chmod(0750, $journal_account)
+    or die "secure backup account: $!";
+write_owned_file(File::Spec->catfile($journal_account, '.backup-transaction.json'),
+    "{\"schema\":\"interrupted\"}\n", 0600, $owner_uid, $owner_uid);
+my $journal_removed = $journal_manager->remove_removed_account($journal_paths->{account});
+ok(!$journal_removed->{success} && $journal_removed->{error} eq 'storage_unavailable'
+    && -f File::Spec->catfile($journal_paths->{data_dir}, 'dump.rdb')
+    && -f $journal_paths->{manifest},
+    'unresolved backup journal blocks account removal before deleting Redis data or manifest');
 my $nested = File::Spec->catdir($unknown_paths->{data_dir}, 'unexpected');
 mkdir($nested, 0700) or die "mkdir $nested: $!";
 chmod(0700, $nested) && chown($owner_uid, $owner_gid, $nested) or die "secure $nested: $!";

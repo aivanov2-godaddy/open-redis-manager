@@ -4,7 +4,8 @@ use warnings;
 use Errno qw(ENOENT);
 use Cwd qw(realpath);
 use File::Basename qw(dirname);
-use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW :mode :flock);
+use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY :mode :flock);
+use IO::Handle ();
 use File::Spec;
 use IO::Socket::UNIX;
 use JSON::PP ();
@@ -13,6 +14,7 @@ use POSIX qw(WNOHANG _exit setgid setuid);
 use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Orm::Broker::BackendPolicy;
+use Orm::Broker::BackupTransaction;
 use Orm::Broker::ProviderPolicy;
 use Sys::Syslog qw(:standard :macros);
 
@@ -44,6 +46,7 @@ my $MAX_PING_LATENCY_US = 250_000;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 my $BACKUP_TIMEOUT_SECONDS = 60;
+my $BACKUP_JOURNAL_BYTES = 4096;
 my @METRIC_FIELDS = qw(
     commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes memory_used_bytes uptime_seconds
 );
@@ -104,6 +107,7 @@ sub new {
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
+        backup_fault => $args{backup_fault},
         atomic_write_call => $args{atomic_write_call},
         atomic_commit => $args{atomic_commit},
     }, $class;
@@ -1131,9 +1135,13 @@ sub _remove_removed_account_locked {
         return _failure('service_unavailable');
     }
 
-    my $backups_removed = $self->_remove_removed_backup_files($username, $manifest->{gid});
+    my $backups_removed = $self->_remove_removed_backup_files($username, $manifest->{uid}, $manifest->{gid});
+    if (!$backups_removed) {
+        close($instance_lock);
+        return _failure('storage_unavailable');
+    }
     my $data_removed = $self->_remove_removed_data_files($username, $manifest->{uid}, $manifest->{gid});
-    if (!$backups_removed || !$data_removed) {
+    if (!$data_removed) {
         close($instance_lock);
         return _failure('storage_unavailable');
     }
@@ -1774,7 +1782,10 @@ sub _migrate_to_valkey_locked {
     my $snapshot = $self->_create_backup_locked($account, $manifest, $backup_directory, undef);
     if (ref($snapshot) ne 'HASH' || !$snapshot->{success} || ref($snapshot->{backup}) ne 'HASH') {
         my $unpaused = $unpause->();
-        return $finish->(_failure($unpaused ? 'migration_snapshot_failed' : 'migration_recovery_required'));
+        my $backup_uncertain = ref($snapshot) eq 'HASH'
+            && ($snapshot->{error} // '') eq 'backup_recovery_required';
+        return $finish->(_failure(!$unpaused ? 'migration_recovery_required'
+            : $backup_uncertain ? 'backup_recovery_required' : 'migration_snapshot_failed'));
     }
     my $backup_id = $snapshot->{backup}->{id};
     $transaction->{backup_id} = $backup_id;
@@ -2539,6 +2550,8 @@ sub backups {
     return _failure('not_configured') if !$self->_read_manifest($account);
     my ($directory, $directory_state) = $self->_backup_directory($account, 0);
     return _failure('backup_storage_unavailable') if $directory_state eq 'unsafe';
+    return _failure('backup_recovery_required') if $directory_state eq 'ready'
+        && $self->_backup_transaction($directory, $account)->status() ne 'ready';
     my $entries = $directory_state eq 'absent' ? [] : $self->_read_backup_entries($directory, $account);
     return _failure('backup_storage_unavailable') if ref($entries) ne 'ARRAY' || @{$entries} > $MAX_BACKUPS_PER_ACCOUNT;
     return { backups => $entries, success => JSON::PP::true, version => 1 };
@@ -2566,7 +2579,9 @@ sub _create_backup_public_locked {
     return _failure($lock_error) if !defined($lock);
     my $response = eval { $self->_create_backup_locked($account, $manifest, $directory, undef) };
     close($lock);
-    return ref($response) eq 'HASH' ? $response : _failure('backup_storage_unavailable');
+    return $response if ref($response) eq 'HASH';
+    return _failure($self->_backup_transaction($directory, $account)->status() eq 'ready'
+        ? 'backup_storage_unavailable' : 'backup_recovery_required');
 }
 
 sub _acquire_backup_lock {
@@ -2587,8 +2602,19 @@ sub _acquire_backup_lock {
     return ($lock, undef);
 }
 
+sub _backup_transaction {
+    my ($self, $directory, $account) = @_;
+    return Orm::Broker::BackupTransaction->new(
+        directory => $directory, uid => $self->{expected_owner_uid}, gid => $account->{gid},
+        account_uid => $account->{uid}, account => $account->{name}, fault => $self->{backup_fault},
+    );
+}
+
 sub _create_backup_locked {
-    my ($self, $account, $manifest, $directory, $preserve_id) = @_;
+    my ($self, $account, $manifest, $directory, $preserve_id, $allowed_restore_stage) = @_;
+    my $transaction = $self->_backup_transaction($directory, $account);
+    return _failure('backup_recovery_required')
+        if $transaction->status($allowed_restore_stage) ne 'ready';
     my $existing = $self->_read_backup_entries($directory, $account);
     return _failure('backup_storage_unavailable') if ref($existing) ne 'ARRAY'
         || @{$existing} > $MAX_BACKUPS_PER_ACCOUNT;
@@ -2598,6 +2624,11 @@ sub _create_backup_locked {
         ? $manifest->{provisioned_defaults}->{backup_retention} : $effective_policy->{backup_retention};
     my $retention_limit = $effective_policy->{mode} eq 'enforce'
         ? $retention : $MAX_BACKUPS_PER_ACCOUNT;
+    return _failure('provider_policy_unavailable') if $retention_limit !~ /\A[1-3]\z/;
+    # A restore must retain both the selected RDB and its fresh safety copy.
+    # Reject an impossible one-snapshot policy before writing a transaction.
+    return _failure('backup_retention_failed')
+        if defined($preserve_id) && $retention_limit < 2;
     my $created_at = time;
     my $backup_id;
     my $temporary;
@@ -2608,14 +2639,26 @@ sub _create_backup_locked {
             && !-l File::Spec->catfile($directory, $backup_id);
         undef $temporary;
     }
+    return _failure('backup_storage_unavailable') if !defined($temporary);
+    my $record = {
+        schema => 'orm-backup-transaction-v1', phase => 'prepared', backup_id => $backup_id,
+        stage => (File::Spec->splitpath($temporary))[2], account => $account->{name},
+        uid => 0 + $account->{uid}, gid => 0 + $account->{gid},
+        directory_dev => 0 + (lstat($directory))[0], directory_ino => 0 + (lstat($directory))[1],
+        retention => 0 + $retention_limit, baseline => [map { $_->{id} } @{$existing}],
+    };
+    return _failure('backup_storage_unavailable') if !$transaction->save($record);
+    my $abort = sub {
+        my ($error) = @_;
+        return _failure($transaction->clear_prepublication($record) ? $error : 'backup_recovery_required');
+    };
     my $stage;
-    return _failure('backup_storage_unavailable') if !defined($temporary)
-        || !sysopen($stage, $temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    return $abort->('backup_storage_unavailable')
+        if !sysopen($stage, $temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     my $stage_ok = chown($self->{expected_owner_uid}, $self->{expected_owner_uid}, $temporary)
         && chmod(0600, $temporary) && close($stage);
     if (!$stage_ok) {
-        unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure('backup_storage_unavailable');
+        return $abort->('backup_storage_unavailable');
     }
 
     my $created = $self->_run_backup_cli($manifest->{backend}, $manifest->{socket}, $temporary);
@@ -2625,41 +2668,68 @@ sub _create_backup_locked {
         && $stage_stat[3] == 1 && ($stage_stat[2] & 0777) == 0600
         && $stage_stat[7] > 0 && $stage_stat[7] <= $MAX_BACKUP_BYTES;
     if (!$valid_stage) {
-        unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure($created ? 'backup_invalid' : 'backup_failed');
+        return $abort->($created ? 'backup_invalid' : 'backup_failed');
     }
 
     my $destination = File::Spec->catfile($directory, $backup_id);
     if (!chown($self->{expected_owner_uid}, $account->{gid}, $temporary)
         || !chmod(0640, $temporary)) {
-        unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure('backup_storage_unavailable');
+        return $abort->('backup_storage_unavailable');
     }
     my $rdb_valid = $self->_run_rdb_check($manifest->{backend}, $temporary, $account);
     if (!$rdb_valid) {
-        unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure(defined($rdb_valid) ? 'backup_invalid' : 'backup_validation_unavailable');
+        return $abort->(defined($rdb_valid) ? 'backup_invalid' : 'backup_validation_unavailable');
     }
+    return _failure('backup_recovery_required')
+        if !$transaction->sync_stage($record->{stage}, $account->{gid}, 0640, $MAX_BACKUP_BYTES)
+        || !$transaction->sync_directory();
+    $record->{phase} = 'staged';
+    return _failure('backup_recovery_required') if !$transaction->save($record);
+    return _failure('backup_recovery_required') if -e $destination || -l $destination;
     if (!rename($temporary, $destination)) {
-        unlink($temporary) if -e $temporary || -l $temporary;
-        return _failure('backup_storage_unavailable');
+        return _failure('backup_recovery_required');
     }
+    $transaction->_fault('publish_rename');
+    return _failure('backup_recovery_required') if !$transaction->sync_directory();
+    $record->{phase} = 'published';
+    return _failure('backup_recovery_required') if !$transaction->save($record);
     my $all_entries = $self->_read_backup_entries($directory, $account);
-    return _failure('backup_storage_unavailable') if ref($all_entries) ne 'ARRAY';
+    return _failure('backup_recovery_required') if ref($all_entries) ne 'ARRAY';
     my %preserve = ($backup_id => 1);
     $preserve{$preserve_id} = 1 if defined($preserve_id);
+    my @retire;
     for my $old_entry (reverse @{$all_entries}) {
         last if @{$all_entries} <= $retention_limit;
         next if $preserve{$old_entry->{id}};
-        my $old_path = File::Spec->catfile($directory, $old_entry->{id});
-        return _failure('backup_retention_failed') if !unlink($old_path);
+        push @retire, $old_entry->{id};
         @{$all_entries} = grep { $_->{id} ne $old_entry->{id} } @{$all_entries};
     }
+    $record->{phase} = 'retiring';
+    return _failure('backup_recovery_required') if !$transaction->save($record);
+    for my $old_id (@retire) {
+        my $old_path = File::Spec->catfile($directory, $old_id);
+        my $retired_path = File::Spec->catfile($directory, '.retired-' . $old_id);
+        return _failure('backup_recovery_required') if -e $retired_path || -l $retired_path
+            || !rename($old_path, $retired_path);
+        $transaction->_fault('retire_rename');
+        return _failure('backup_recovery_required') if !$transaction->sync_directory();
+    }
     my $retained_entries = $self->_read_backup_entries($directory, $account);
-    return _failure('backup_storage_unavailable') if ref($retained_entries) ne 'ARRAY';
-    return _failure('backup_retention_failed') if @{$retained_entries} > $retention_limit;
+    return _failure('backup_recovery_required') if ref($retained_entries) ne 'ARRAY';
+    return _failure('backup_recovery_required') if @{$retained_entries} > $retention_limit;
     my ($created_entry) = grep { $_->{id} eq $backup_id } @{$retained_entries};
-    return _failure('backup_storage_unavailable') if ref($created_entry) ne 'HASH';
+    return _failure('backup_recovery_required') if ref($created_entry) ne 'HASH';
+    $transaction->_fault('receipt_write');
+    $record->{phase} = 'complete';
+    return _failure('backup_recovery_required') if !$transaction->save($record);
+    for my $old_id (@retire) {
+        return _failure('backup_recovery_required')
+            if !unlink(File::Spec->catfile($directory, '.retired-' . $old_id));
+    }
+    return _failure('backup_recovery_required') if !$transaction->sync_directory();
+    $transaction->_fault('retirement_fsync');
+    $record->{phase} = 'clean';
+    return _failure('backup_recovery_required') if !$transaction->save($record);
     return { backup => $created_entry, success => JSON::PP::true, version => 1 };
 }
 
@@ -2690,6 +2760,12 @@ sub _restore_backup_locked {
     my ($lock, $lock_error) = $self->_acquire_backup_lock($directory);
     return $self->_restore_audit_response($account, $backup_id, undef, $lock_error, 'running')
         if !defined($lock);
+
+    if ($self->_backup_transaction($directory, $account)->status() ne 'ready') {
+        close($lock);
+        return $self->_restore_audit_response($account, $backup_id, undef,
+            'backup_recovery_required', 'running', _failure('backup_recovery_required'));
+    }
 
     my @temporary_paths;
     my $safety_id;
@@ -2724,7 +2800,8 @@ sub _restore_backup_locked {
     return $finish->(_failure('backup_storage_unavailable'), 'backup_storage_unavailable', 'running')
         if !$self->_restore_target_safe($target, $account);
 
-    my $safety = $self->_create_backup_locked($account, $manifest, $directory, $backup_id);
+    my $safety = $self->_create_backup_locked($account, $manifest, $directory, $backup_id,
+        (File::Spec->splitpath($restore_stage))[2]);
     if (ref($safety) ne 'HASH' || !$safety->{success} || ref($safety->{backup}) ne 'HASH') {
         my $error = ref($safety) eq 'HASH' && defined($safety->{error}) ? $safety->{error} : 'backup_failed';
         return $finish->(_failure($error), $error, 'running');
@@ -3061,7 +3138,22 @@ sub _backup_directory {
     return (undef, 'unsafe') if !@directory_stat || !S_ISDIR($directory_stat[2])
         || $directory_stat[4] != $self->{expected_owner_uid} || $directory_stat[5] != $account->{gid}
         || ($directory_stat[2] & 0777) != 0750;
+    # Persist both parent entries before any snapshot can be reported durable.
+    return (undef, 'unsafe') if $create
+        && (!$self->_sync_backup_parent($self->{data_root}) || !$self->_sync_backup_parent($root));
     return ($directory, 'ready');
+}
+
+sub _sync_backup_parent {
+    my ($self, $path) = @_;
+    my @named = lstat($path);
+    return 0 if !@named || !S_ISDIR($named[2]) || $named[4] != $self->{expected_owner_uid}
+        || ($named[2] & 0022) != 0;
+    sysopen(my $dir, $path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or return 0;
+    my @st = stat($dir);
+    my $ok = @st && $st[0] == $named[0] && $st[1] == $named[1] && $dir->sync();
+    close($dir) or $ok = 0;
+    return $ok ? 1 : 0;
 }
 
 sub _read_backup_entries {
@@ -4053,7 +4145,7 @@ sub _remove_removed_data_files {
 }
 
 sub _remove_removed_backup_files {
-    my ($self, $username, $gid) = @_;
+    my ($self, $username, $uid, $gid) = @_;
     my $root = File::Spec->catdir($self->{data_root}, '.orm-backups');
     my @root_stat = $self->_removed_lstat($root);
     return 1 if !@root_stat && $! == ENOENT;
@@ -4066,11 +4158,12 @@ sub _remove_removed_backup_files {
         || $directory_stat[4] != $self->{expected_owner_uid}
         || ($directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid});
     return 0 if !$self->_secure_removed_backup_directory($username, $gid);
+    return 0 if $self->_backup_transaction($directory, { name => $username, uid => $uid, gid => $gid })->status() ne 'ready';
     opendir(my $handle, $directory) or return 0;
     my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
     my $closed = closedir($handle);
     return 0 if !$closed || @names > 16;
-    my $pending = 0;
+    my @validated_paths;
     for my $name (@names) {
         my $path = File::Spec->catfile($directory, $name);
         my @stat = $self->_removed_lstat($path);
@@ -4079,22 +4172,24 @@ sub _remove_removed_backup_files {
             ($expected_gid, $mode, $max_size) = ($gid, 0640, $MAX_BACKUP_BYTES);
         } elsif ($name eq 'backup.lock') {
             ($expected_gid, $mode, $max_size) = ($self->{expected_owner_gid}, 0600, 0);
+        } elsif ($name eq '.backup-transaction.json') {
+            ($expected_gid, $mode, $max_size) = ($self->{expected_owner_uid}, 0600, $BACKUP_JOURNAL_BYTES);
         } elsif ($name =~ /\A[.](?:restore|rollback)-[0-9]{1,10}-[0-9a-f]{8}[.]tmp\z/) {
             ($expected_gid, $mode, $max_size) = ($self->{expected_owner_gid}, 0600, $MAX_BACKUP_BYTES);
         } else {
-            $pending = 1;
-            next;
+            return 0;
         }
         if (!@stat || $stat[0] != $directory_stat[0] || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
             || $stat[5] != $expected_gid || $stat[3] != 1 || ($stat[2] & 0777) != $mode
             || ($max_size && ($stat[7] < 1 || $stat[7] > $max_size))
             || (!$max_size && $stat[7] != 0)) {
-            $pending = 1;
-            next;
+            return 0;
         }
-        $pending = 1 if !unlink($path);
+        push @validated_paths, $path;
     }
-    return 0 if $pending;
+    for my $path (@validated_paths) {
+        return 0 if !unlink($path);
+    }
     return rmdir($directory) ? 1 : 0;
 }
 

@@ -2,11 +2,13 @@
 
 Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). This document does not add a queue, worker, WHM action, or scheduled backup. The issue stays open.
 
+The per-account publication journal is described in [backup-transaction.md](backup-transaction.md). It does not supply an operator reconciliation command or an executable fleet job.
+
 ## Decision and current boundary
 
 The root-only `fleet.backup.plan` request returns live, bounded candidate pages. It is useful for a preview, but its offsets can change while accounts are added or removed. It cannot authorize execution or serve as a job's immutable target list. The existing WHM batch creates or restores snapshots for at most two selected running accounts in one synchronous request.
 
-An executable whole-fleet worker must wait for the backup transaction and shared admission rules below. `InstanceManager::_create_backup_locked` currently chooses its snapshot ID inside the operation, publishes the RDB by rename, and then removes older retained snapshots. It does not fsync the stage or backup directory. If the process stops between publication, retention pruning, and the job receipt, the caller cannot prove whether the snapshot was created. It must not retry automatically: another snapshot could be created and an older one pruned. `InstanceManager::backups` also rejects a directory with more than three entries, so a crash after publication can leave the account needing inspection.
+An executable whole-fleet worker must wait for the backup transaction and shared admission rules below. The earlier `InstanceManager::_create_backup_locked` path chose its snapshot ID inside the operation, published by rename, and removed older retained snapshots without stage or directory fsync. The per-account journal slice now allocates the ID before mutation and blocks interrupted attempts. If the process stops between publication, retention pruning, and the job receipt, the caller cannot prove whether the snapshot was created. It must not retry automatically: another snapshot could be created and an older one pruned. `InstanceManager::backups` now reports `backup_recovery_required` for an interrupted transaction; it also rejects an unexplained excess-entry directory.
 
 `FleetInventory::backup_batch` and `Server::_rate_allowed` keep cooldowns in process memory. A separate worker would bypass those windows; a broker restart resets them. Broker requests run synchronously while holding the maintenance admission lock, so sending a large fleet through repeated 60-second broker backup requests would block ordinary broker traffic. A direct worker needs the same maintenance interlock and a shared, durable rate reservation. These are release gates, not assumptions that the current code already satisfies.
 
