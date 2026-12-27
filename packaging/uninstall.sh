@@ -454,8 +454,10 @@ fi
 uninstall_succeeded=1
 transaction_started=0
 if [[ "$uninstall_journal_started" -eq 1 ]]; then
-    orm_uninstall_timer_journal_clear \
-        || orm_die 'uninstall finished but the unresolved timer journal could not be cleared; administrator review is required.'
+    if ! orm_uninstall_timer_journal_clear; then
+        keep_backup=1
+        orm_die 'uninstall finished but the unresolved timer journal could not be cleared; administrator review is required.'
+    fi
 fi
 podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \

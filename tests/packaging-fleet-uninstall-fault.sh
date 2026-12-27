@@ -20,7 +20,7 @@ configure_case() {
     export TEST_CALLS="$TEST_ROOT/calls"
     export TEST_SYSTEMCTL_STATE="$TEST_ROOT/systemctl"
     export TEST_PLUGIN_STATE="$TEST_ROOT/plugin"
-    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0
+    export TEST_FAIL_RELOAD=0 TEST_DRAIN=0 TEST_KILL_AFTER_TIMER_STOP=0 TEST_KILL_AFTER_PLUGIN=0 TEST_FAIL_JOURNAL_CLEAR=0
     export TEST_FLEET_JOBS="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs"
     export TMPDIR="$TEST_ROOT/tmp"
     export ORM_CPANEL_ROOT="$TEST_ROOT/cpanel" ORM_CPanel_THEME=jupiter
@@ -215,6 +215,11 @@ orm_require_root_and_platform() {
 }
 eval "$(declare -f orm_no_retained_update_transaction | sed '1s/orm_no_retained_update_transaction/orm_no_retained_update_transaction_real/')"
 orm_no_retained_update_transaction() { orm_no_retained_update_transaction_real "$TEST_ROOT"; }
+eval "$(declare -f orm_uninstall_timer_journal_clear | sed '1s/orm_uninstall_timer_journal_clear/orm_uninstall_timer_journal_clear_real/')"
+orm_uninstall_timer_journal_clear() {
+    [[ "${TEST_FAIL_JOURNAL_CLEAR:-0}" != 1 ]] || return 1
+    orm_uninstall_timer_journal_clear_real
+}
 orm_fleet_backup_uninstall_ready() {
     "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
         my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
@@ -346,6 +351,17 @@ if bash "$TEST_ROOT/run-recovery.sh" >"$TEST_ROOT/recovery-out" 2>&1; then
     printf 'Timer-only recovery accepted interrupted package mutation.\n' >&2; exit 1
 fi
 grep -q 'timer-only recovery is unsafe' "$TEST_ROOT/recovery-out"
+
+configure_case journal-clear-failure
+job_state complete
+if TEST_FAIL_JOURNAL_CLEAR=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Injected journal-clear failure was ignored.\n' >&2; exit 1
+fi
+grep -q 'administrator review is required' "$TEST_ROOT/out"
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-timer-journal" ]]
+[[ -n "$(find "$TEST_ROOT/tmp" -mindepth 1 -maxdepth 1 -type d -name 'orm-uninstall.*' -print -quit)" ]] || {
+    printf 'Uninstall discarded its recovery backup after journal-clear failure.\n' >&2; exit 1
+}
 
 configure_case success
 job_state complete
