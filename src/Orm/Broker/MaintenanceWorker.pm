@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Errno qw(EAGAIN EWOULDBLOCK EINTR);
 use Fcntl qw(FD_CLOEXEC F_GETFD F_GETFL F_SETFD F_SETFL O_NONBLOCK);
+use IO::Select;
 use JSON::PP ();
 use POSIX qw(WNOHANG);
 use Socket qw(AF_UNIX SOCK_STREAM);
@@ -23,6 +24,15 @@ sub spawn {
     my ($class, $factory, $admit) = @_;
     # No caller may construct a scan worker without a shared update fence.
     return undef if $^O ne 'linux' || ref($factory) ne 'CODE' || ref($admit) ne 'CODE';
+    return _spawn_private_worker($class, sub { _child_main($_[0], $factory, $admit) });
+}
+
+# Shared process-group bootstrap for the scan worker and the audit-only worker.
+# No client descriptor is inherited by a released child, including the listener
+# when the audit worker is pre-spawned after broker bind.
+sub _spawn_private_worker {
+    my ($class, $child_main) = @_;
+    return undef if $^O ne 'linux' || ref($child_main) ne 'CODE';
     socketpair(my $parent, my $child, AF_UNIX, SOCK_STREAM, 0) or return undef;
     my ($gate_reader, $gate_writer);
     if (!pipe($gate_reader, $gate_writer)) {
@@ -51,7 +61,12 @@ sub spawn {
     if ($pid == 0) {
         close($parent);
         close($gate_writer);
+        POSIX::_exit(1) if !_close_inherited_fds(fileno($child), fileno($gate_reader));
         POSIX::setpgid(0, 0) == 0 or POSIX::_exit(1);
+        # Tell the parent that even a timer-driven respawn with connected
+        # clients has closed every inherited listener/client descriptor.
+        my $ready = syswrite($child, 'R');
+        POSIX::_exit(1) if !defined($ready) || $ready != 1;
         # A failed parent-side group confirmation can only kill an idle child.
         # Never construct an inventory or spawn a CLI until the parent releases
         # this gate after it has a safe process-group target for timeouts.
@@ -61,13 +76,22 @@ sub spawn {
             while !defined($got) && $! == EINTR;
         POSIX::_exit(1) if !defined($got) || $got != 1 || $release ne 'G';
         close($gate_reader);
-        my $code = eval { _child_main($child, $factory, $admit) } ? 0 : 1;
+        my $code = eval { $child_main->($child) } ? 0 : 1;
         POSIX::_exit($code);
     }
     close($child);
     close($gate_reader);
     my $flags = fcntl($parent, F_GETFL, 0);
     if (!defined($flags) || !fcntl($parent, F_SETFL, $flags | O_NONBLOCK)) {
+        kill 9, $pid;
+        close($parent);
+        close($gate_writer);
+        return bless { pid => $pid, socket => undef, group_confirmed => 0, dead => 1 }, $class;
+    }
+    my $ready = IO::Select->new($parent)->can_read(0.5);
+    my $ready_byte = '';
+    my $ready_length = $ready ? sysread($parent, $ready_byte, 1) : undef;
+    if (!defined($ready_length) || $ready_length != 1 || $ready_byte ne 'R') {
         kill 9, $pid;
         close($parent);
         close($gate_writer);
@@ -166,10 +190,10 @@ sub _child_main {
 }
 
 sub _close_inherited_fds {
-    my ($keep) = @_;
+    my %keep = map { $_ => 1 } @_;
     opendir(my $directory, '/proc/self/fd') or return 0;
     my $directory_fd = fileno($directory);
-    my @fds = grep { /\A[0-9]+\z/ && $_ > 2 && $_ != $keep
+    my @fds = grep { /\A[0-9]+\z/ && $_ > 2 && !$keep{$_}
         && $_ != $directory_fd } readdir($directory);
     closedir($directory) or return 0;
     for my $fd (@fds) {
