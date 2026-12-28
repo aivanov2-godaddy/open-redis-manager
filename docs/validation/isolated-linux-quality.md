@@ -74,7 +74,9 @@ Clone as root into a Linux-native path such as `/opt/orm-qa` with normal
 root-owned, world-readable source modes. Use a full clone rather than a linked
 Git worktree. The runner verifies that its directory chain and tracked files
 cannot be written by the guest's unprivileged `nobody` account. PHP syntax and
-contracts run under that account with a private temporary home in `/run`;
+contracts and the complete source suite run under that account with private
+temporary homes in `/run`. The source suite uses a guest-local Git config that
+trusts only the exact root-owned checkout and a private pre-commit cache;
 the packaging and broker fixtures run as root only after the guest preflight.
 
 For a current-`main` baseline, clone and check out the exact reviewed main
@@ -100,6 +102,8 @@ Install Python 3.12, `pre-commit==4.7.0`, Perl with `IO::Socket::SSL`, `prove`,
 Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `ps`/`pgrep`,
 `mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
 8.4, and 8.5 with their test dependencies.
+Install the source-suite tools on system paths executable by `nobody`; its
+private pre-commit cache may need to fetch hook environments on the first run.
 The unversioned `php` command must be
 8.1 to match the former Quality job. Confirm Docker's daemon and socket live
 **inside this guest**; Docker Desktop integration or a bind-mounted/remote

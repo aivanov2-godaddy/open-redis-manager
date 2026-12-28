@@ -507,16 +507,17 @@ def require_unprivileged_source() -> tuple[int, int]:
     try:
         account = pwd.getpwnam("nobody")
     except KeyError as exc:
-        raise GateError("guest-only nobody user is required for PHP compatibility") from exc
+        raise GateError("guest-only nobody user is required for source and PHP checks") from exc
     if account.pw_uid == 0 or account.pw_gid == 0:
-        raise GateError("guest-only PHP test user unexpectedly has root identity")
+        raise GateError("guest-only test user unexpectedly has root identity")
     for directory in (ROOT, *ROOT.parents):
         info = directory.lstat()
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
                 or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o001):
             raise GateError("source directory is not root-owned, read-only, and searchable by guest test user")
     git_dir = (ROOT / ".git").lstat()
-    if not stat.S_ISDIR(git_dir.st_mode) or git_dir.st_uid != 0 or stat.S_IMODE(git_dir.st_mode) & 0o022:
+    if (not stat.S_ISDIR(git_dir.st_mode) or git_dir.st_uid != 0
+            or stat.S_IMODE(git_dir.st_mode) & 0o022 or not stat.S_IMODE(git_dir.st_mode) & 0o001):
         raise GateError("an in-tree root-owned read-only Git directory is required")
     checked_directories = {ROOT}
     for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
@@ -536,6 +537,45 @@ def require_unprivileged_source() -> tuple[int, int]:
                 or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o004):
             raise GateError("tracked source is not root-owned and read-only to guest test user")
     return account.pw_uid, account.pw_gid
+
+
+def source_suite_unprivileged() -> None:
+    uid, gid = require_unprivileged_source()
+    fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
+    try:
+        # Git refuses a root-owned checkout when called by nobody. Trust only
+        # this exact, verified read-only checkout in a guest-local HOME. No
+        # system or persistent user Git configuration is changed.
+        config = fixture / ".gitconfig"
+        try:
+            subprocess.run(
+                ["git", "config", "--file", str(config), "--add", "safe.directory", str(ROOT)],
+                cwd=ROOT, env=safe_environment(), check=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise GateError("guest-local Git source trust setup failed") from exc
+        config.chown(uid, gid)
+        config.chmod(0o600)
+        fixture.chown(uid, gid)
+        fixture.chmod(0o700)
+        env = safe_environment({
+            "HOME": str(fixture),
+            "TMPDIR": str(fixture),
+            "XDG_CACHE_HOME": str(fixture / "cache"),
+            "PRE_COMMIT_HOME": str(fixture / "pre-commit"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+        })
+        command("local source suite", [sys.executable, "scripts/check-source.py"],
+                timeout=1200, uid=uid, gid=gid, env=env)
+    finally:
+        if fixture.parent != Path("/run") or not fixture.name.startswith("orm-quality-source."):
+            raise GateError("unprivileged source fixture escaped reviewed /run scope")
+        info = fixture.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
+            raise GateError("unprivileged source fixture changed type or owner")
+        shutil.rmtree(fixture)
 
 
 def php_compatibility(php_bins: dict[str, str]) -> None:
@@ -715,7 +755,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     check_local_docker(mounts)
     print(f"SOURCE HEAD {head} TREE {tree} GUEST {guest}; raw logs stay private")
     CURRENT_GROUP = "source"
-    command("local source suite", [sys.executable, "scripts/check-source.py"], timeout=1200)
+    source_suite_unprivileged()
     CURRENT_GROUP = "php"
     php_compatibility(php_bins)
     CURRENT_GROUP = "perl"
