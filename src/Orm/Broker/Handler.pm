@@ -352,7 +352,7 @@ sub handle_frame {
                 $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             } else {
                 my $batch_response = eval {
-                    $fleet_inventory->backup_batch($action, $request->{targets}, $request->{rate_limited_targets})
+                    $fleet_inventory->backup_batch($action, $request->{targets})
                 };
                 $response = ref($batch_response) eq 'HASH' ? $batch_response
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };

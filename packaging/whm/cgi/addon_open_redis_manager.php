@@ -758,8 +758,10 @@ if ($fleetBackupRequest) {
             'backup_not_found' => 'The selected snapshot is no longer retained for this account.',
             'backup_failed' => 'The snapshot could not be created.',
             'backup_invalid' => 'The snapshot did not pass validation and was not applied.',
+            'backup_validation_unavailable' => 'The installed RDB validator is unavailable; no new snapshot was kept.',
             'backup_in_progress' => 'A backup or restore is already running for this account.',
             'backup_retention_failed' => 'The snapshot operation could not safely finish retention cleanup.',
+            'backup_recovery_required' => 'A previous backup was interrupted. Ask your hosting provider to review the backup transaction before retrying.',
             'backup_storage_unavailable' => 'Backup storage is unavailable or failed its security checks.',
             'restore_validation_unavailable' => 'The installed RDB validator is unavailable; no restore was applied.',
             'restore_failed' => 'The restore failed; ORM attempted to keep the cache available.',
@@ -867,6 +869,7 @@ if ($fleetMigrationRequest) {
         $migrationMessages = [
             'account_unavailable' => 'The selected cPanel account could not be verified.',
             'backend_unavailable' => 'Valkey is not installed or available on this server.',
+            'backup_recovery_required' => 'A previous backup was interrupted. Ask your hosting provider to review the backup transaction before retrying.',
             'backup_storage_unavailable' => 'Snapshot storage is unavailable or failed its security checks.',
             'migration_failed' => 'The switch did not complete; ORM restored Redis from the safety snapshot.',
             'migration_pause_failed' => 'ORM could not pause Redis writes; no migration was started.',

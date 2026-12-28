@@ -65,6 +65,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     our @CONTROL_CALLS;
     our %CONTROL_STATES;
     our @BACKUP_CALLS;
+    our $BACKUP_CREATE_ERROR;
     our %BACKUPS;
     our @MIGRATION_CALLS;
     our @MIGRATION_PREFLIGHT_CALLS;
@@ -81,7 +82,25 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     our @RECOVERY_CONFIG_RESET_CALLS;
     our %RECOVERY_OWNERSHIP;
     our @RECOVERY_OWNERSHIP_FIX_CALLS;
-    sub new { return bless {}, $_[0]; }
+    sub new { my ($class, %args) = @_; return bless \%args, $class; }
+    sub reserve_backup_batch {
+        my ($self, $accounts) = @_;
+        my $now = $self->{rate_clock}->();
+        return { status => 'rate_limited' } if defined($self->{batch_at}) && $now - $self->{batch_at} < 5;
+        $self->{batch_at} = $now;
+        my (%tokens, %limited);
+        for my $account (@{$accounts}) {
+            my $name = $account->{name};
+            if (defined($self->{account_at}->{$name}) && $now - $self->{account_at}->{$name} < 60) {
+                $limited{$name} = 1;
+            } else {
+                $self->{account_at}->{$name} = $now;
+                $tokens{$name} = bless {}, 'Local::BatchToken';
+            }
+        }
+        return { status => 'ok', tokens => \%tokens, limited => \%limited };
+    }
+    sub release_backup_reservation { return 1; }
     sub status {
         my ($self, $account) = @_;
         push @STATUS_CALLS, $account->{name};
@@ -246,6 +265,7 @@ plan skip_all => 'fleet inventory filesystem permission tests require Linux mode
     sub create_backup {
         my ($self, $account) = @_;
         push @BACKUP_CALLS, ['create', $account->{name}];
+        return { success => 0, error => $BACKUP_CREATE_ERROR } if defined($BACKUP_CREATE_ERROR);
         return { success => 1, backup => { id => 'snapshot-1794760000-a1b2c3d4.rdb', created_at => 1794760000, size_bytes => 4096 } };
     }
     sub restore_backup {
@@ -822,6 +842,10 @@ ok($backup_page->{entries}[0]->{backups_available}
 my $create_response = $inventory->backup('acct01', 'backup.create');
 ok($create_response->{success} && $create_response->{backup}->{id} eq $backup_id,
     'create a snapshot for the resolved account');
+$Local::FleetManager::BACKUP_CREATE_ERROR = 'backup_validation_unavailable';
+is($inventory->backup('acct01', 'backup.create')->{error}, 'backup_validation_unavailable',
+    'preserve a missing-checker outcome for the selected root fleet account');
+undef $Local::FleetManager::BACKUP_CREATE_ERROR;
 is_deeply($Local::FleetManager::BACKUP_CALLS[-1], ['create', 'acct01'],
     'never pass a caller-selected account path to backup creation');
 my $restore_response = $inventory->backup('acct01', 'backup.restore', $backup_id);
@@ -904,7 +928,7 @@ like($rootBackup, qr/"success":true/, 'allow root to request an account snapshot
 my $batchNow = 2000;
 my $batchInventory = Orm::Broker::FleetInventory->new(
     instance_root => $instance_root, expected_owner_uid => $<,
-    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(),
+    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(rate_clock => sub { $batchNow }),
     lookup_name => sub { $_[0] =~ /\Aacct([0-9]{2})\z/ ? { uid => 10000 + $1 } : undef },
     clock => sub { $batchNow }, audit => sub { push @audit, [@_]; },
 );
@@ -935,13 +959,14 @@ is_deeply([@audit[-2, -1]], [
 my $rateNow = 3000;
 my $rateBatchInventory = Orm::Broker::FleetInventory->new(
     instance_root => $instance_root, expected_owner_uid => $<,
-    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(),
+    resolver => Local::FleetResolver->new(), instance_manager => Local::FleetManager->new(
+        rate_clock => sub { $rateNow }, account_at => { acct01 => $rateNow }),
     lookup_name => sub { $_[0] =~ /\Aacct([0-9]{2})\z/ ? { uid => 10000 + $1 } : undef },
     clock => sub { $rateNow }, audit => sub { push @audit, [@_]; },
 );
 my $isolatedRateResult = $rateBatchInventory->backup_batch('create', [
     { username => 'acct01' }, { username => 'acct02' },
-], { acct01 => 1 });
+]);
 ok($isolatedRateResult->{partial} && $isolatedRateResult->{results}[0]->{error} eq 'rate_limited'
     && $isolatedRateResult->{results}[1]->{success}, 'isolate per-account rate limiting inside a batch');
 my $globalRateResult = $batchInventory->backup_batch('create', [{ username => 'acct02' }]);
