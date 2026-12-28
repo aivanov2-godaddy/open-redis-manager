@@ -675,7 +675,7 @@ mark_checkpoint 'normal applies and hook registration'
 # A pre-removal-hook v3 installation receives the hook files through a signed
 # candidate-source apply, but its cPanel hook registry remains unchanged until
 # the operator runs the exact signed release's installer separately.
-mark_checkpoint 'registering account-removal hook after signed update'
+mark_checkpoint 'pre-hook fixture setup'
 prepare_installation "$target_root" "$manifest"
 setup_hook_registration_mock "$target_root"
 hook_registry="$target_root/.orm-test/hooks"
@@ -698,6 +698,7 @@ done
 awk -F'|' '$1 != "account_remove_hook" && $1 != "account_remove_hook_bin"' "$manifest" >"$manifest.next"
 mv -- "$manifest.next" "$manifest"
 chmod 0600 "$manifest"
+mark_checkpoint 'pre-hook signed file apply'
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" \
     "$installed_version" "$manifest" "$target_root" >"$test_root/pre-hook-update.out"
 for hook_key in account_remove_hook account_remove_hook_bin; do
@@ -720,6 +721,7 @@ tar -xOf "$artifact" "orm-$release_version/packaging/lib.sh" \
 chmod 0711 "$target_root/etc/orm-instances" "$target_root/var/lib/orm-instances"
 signed_manifest_digest="$(sha256sum -- "$manifest" | awk '{print $1}')"
 write_post_update_installer_runner
+mark_checkpoint 'post-update installer hook registration'
 bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer.out"
 [[ "$(wc -l <"$hook_registry")" -eq 2 \
     && "$(grep -Fxc "$registry_before_update" "$hook_registry")" -eq 1 \
@@ -733,6 +735,7 @@ bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer.ou
     exit 1
 }
 registry_after_install="$(cat -- "$hook_registry")"
+mark_checkpoint 'post-update installer idempotence'
 bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer-repeat.out"
 [[ "$(cat -- "$hook_registry")" == "$registry_after_install" \
     && "$(cat -- "$hook_actions")" == 'add|Accounts::Remove' \
@@ -743,6 +746,7 @@ bash "$test_root/post-update-installer.sh" >"$test_root/post-update-installer-re
 
 # An exact root-owned candidate file omitted from an older v3 manifest is
 # explicitly adopted. Apply records it without replacing the existing inode.
+mark_checkpoint 'candidate adoption fixture setup'
 prepare_installation "$target_root" "$manifest" 'application_discovery'
 adopt_target="$(awk -F'|' '$1 == "application_discovery" { print $3 }' "$repo_root/packaging/release-install-map.txt")"
 adopt_file="$target_root$adopt_target"
@@ -752,6 +756,7 @@ if grep -q '^application_discovery|' "$manifest"; then
     printf 'adoption fixture unexpectedly included the managed-file record.\n' >&2
     exit 1
 fi
+mark_checkpoint 'candidate adoption signed apply'
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/adopt-apply.out"
 grep -Fqx "application_discovery|644|$adopt_digest_before|$adopt_target" "$manifest" \
     && [[ "$(stat -c '%i' "$adopt_file")" == "$adopt_inode_before" \
@@ -762,11 +767,13 @@ grep -Fqx "application_discovery|644|$adopt_digest_before|$adopt_target" "$manif
 
 # A CRLF-only candidate difference is reviewed, backed up, and replaced with
 # the exact signed LF file.
+mark_checkpoint 'CRLF normalization fixture setup'
 prepare_installation "$target_root" "$manifest" 'application_discovery'
 normalize_target="$target_root$adopt_target"
 perl -pe 's/\r?\n/\r\n/g' "$normalize_target" >"$normalize_target.next"
 mv -- "$normalize_target.next" "$normalize_target"
 chmod 644 "$normalize_target"
+mark_checkpoint 'CRLF normalization signed apply'
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/normalize-apply.out"
 cmp -s "$release_root/$(awk -F'|' '$1 == "application_discovery" { print $2 }' "$repo_root/packaging/release-install-map.txt")" "$normalize_target" \
     && grep -Fqx "application_discovery|644|$(sha256sum "$normalize_target" | awk '{print $1}')|$adopt_target" "$manifest" || {
@@ -775,10 +782,22 @@ cmp -s "$release_root/$(awk -F'|' '$1 == "application_discovery" { print $2 }' "
 }
 
 # A clean fixture applies and advances the v3 manifest without touching service data.
+mark_checkpoint 'clean signed apply fixture setup'
 prepare_installation "$target_root" "$manifest"
 audit_file="$target_root/var/cpanel/orm/updates/update-audit.jsonl"
-mkdir -p "$(dirname -- "$audit_file")"
-printf '{"actor":"root","artifactSha256":"%064d","event":"release.update","fromVersion":"0.1.0-dev","outcome":"success","timestamp":"2026-01-01T00:00:00Z","toVersion":"0.2.0"}\n' 0 >"$audit_file"
+audit_root="$(dirname -- "$audit_file")"
+[[ ! -e "$audit_root" && ! -L "$audit_root" ]] || {
+    printf 'clean apply fixture unexpectedly contains persistent updater state.\n' >&2
+    exit 1
+}
+mkdir -m 0700 -- "$audit_root"
+(umask 077; printf '{"actor":"root","artifactSha256":"%064d","event":"release.update","fromVersion":"0.1.0-dev","outcome":"success","timestamp":"2026-01-01T00:00:00Z","toVersion":"0.2.0"}\n' 0 >"$audit_file")
+[[ "$(stat -c '%u:%g:%a' -- "$audit_root")" == 0:0:700 \
+    && "$(stat -c '%u:%g:%a' -- "$audit_file")" == 0:0:600 ]] || {
+    printf 'clean apply fixture did not secure its synthetic updater state.\n' >&2
+    exit 1
+}
+mark_checkpoint 'clean signed apply with existing audit record'
 bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" >"$test_root/apply.out"
 [[ "$(orm_install_manifest_version "$manifest")" == "$release_version" ]] || {
     printf 'successful apply did not advance the installed manifest version.\n' >&2
