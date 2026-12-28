@@ -30,6 +30,15 @@ chmod 0600, $maintenance_lock_path or die "could not secure maintenance lock fix
 my @maintenance_directory_stat = stat($maintenance_dir);
 my $maintenance_uid = $<;
 my $maintenance_gid = $maintenance_directory_stat[5];
+{
+    package Local::PermitBackupRate;
+    sub new { return bless {}, $_[0]; }
+    sub reserve {
+        my ($self, $accounts) = @_;
+        return { status => 'ok', tokens => { map { $_->{name} => bless({}, 'Local::PermitBackupRateToken') } @{$accounts} }, limited => {} };
+    }
+    sub consume { return 1; }
+}
 my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
     $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
 );
@@ -738,6 +747,8 @@ my $manager = Orm::Broker::InstanceManager->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
     expected_owner_uid => $<,
+    backup_rate_ledger => Local::PermitBackupRate->new(),
+    backup_admission_call => sub { open(my $admission, '<', $maintenance_lock_path); return $admission },
     restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
     binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },
@@ -2975,6 +2986,17 @@ ok(Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 30, 1, 1, 60, '
 ok(!Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 89, 1, 1, 60, 'fleet.recovery.repair:acct01'),
     'rate-limit repeated recovery repairs within sixty seconds');
 my %backup_rates;
+my %backup_spam_rates;
+my $spam_bucket = Orm::Broker::Server::_rate_bucket_for(
+    { operation => 'backup.create', username => 'ormtest' }, 1);
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100, 1, 0, 1, $spam_bucket),
+    'admit the first account backup to the durable ledger');
+for (1 .. 20) {
+    ok(!Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100.1, 1, 0, 1, $spam_bucket),
+        'cheap peer guard rejects repeated backup submissions before ledger access');
+}
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 101, 1, 0, 1, $spam_bucket),
+    'peer guard readmits after its short window; durable ledger still enforces global cooldown');
 ok(Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 100, 1, 0, 60, 60),
     'allow one account backup operation in its sixty-second window');
 ok(!Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 101, 1, 0, 60, 60),

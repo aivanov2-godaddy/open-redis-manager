@@ -37,6 +37,7 @@ broker_account_resolver|src/Orm/Broker/AccountResolver.pm|/usr/local/cpanel/3rdp
 broker_backend_policy|src/Orm/Broker/BackendPolicy.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm|644
 broker_backup_recovery|src/Orm/Broker/BackupRecovery.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm|644
 broker_backup_transaction|src/Orm/Broker/BackupTransaction.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm|644
+broker_backup_rate_ledger|src/Orm/Broker/BackupRateLedger.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm|644
 broker_handler|src/Orm/Broker/Handler.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm|644
 broker_instance_manager|src/Orm/Broker/InstanceManager.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm|644
 broker_fleet_inventory|src/Orm/Broker/FleetInventory.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm|644
