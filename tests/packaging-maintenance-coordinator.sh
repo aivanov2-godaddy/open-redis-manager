@@ -116,6 +116,7 @@ chmod 0600 "$state/maintenance.lock"
 : >"$root/run/lock/orm-lifecycle.lock"
 chmod 0600 "$root/run/lock/orm-lifecycle.lock"
 printf 'active\n' >"$root/timer-state"
+printf 'active\n' >"$root/fleet-timer-state"
 printf 'inactive\n' >"$root/broker-state"
 
 cat >"$root/check-start-fence.pl" <<'PL'
@@ -229,6 +230,7 @@ case "$1" in
         ;;
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
+        printf 'orm-fleet-backup-step.timer enabled\n'
         printf 'orm-metrics-collect@.timer static -\n'
         printf 'orm-metrics-collect@fixture.timer disabled\n'
         ;;
@@ -240,6 +242,8 @@ case "$1" in
             else
                 printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
             fi
+            fleet_state="$(cat -- "$root/fleet-timer-state")"
+            printf 'orm-fleet-backup-step.timer loaded %s waiting ORM fleet backup\n' "$fleet_state"
         elif [[ "$args" == *"--type=service,timer "* ]]; then
             broker="$(cat -- "$root/broker-state")"
             if [[ "$broker" == active ]]; then
@@ -253,6 +257,8 @@ case "$1" in
             else
                 printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
             fi
+            fleet_state="$(cat -- "$root/fleet-timer-state")"
+            printf 'orm-fleet-backup-step.timer loaded %s waiting ORM fleet backup\n' "$fleet_state"
         elif [[ "$args" == *"orm-release-apply-"* ]]; then
             if [[ -f "$root/active-apply-unit" ]]; then
                 unit="$(cat -- "$root/active-apply-unit")"
@@ -290,6 +296,20 @@ case "$1" in
             else
                 printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
             fi
+            if [[ -e "$root/fleet-oneshot-started" ]]; then
+                polls="$(cat -- "$root/fleet-oneshot-polls")"
+                polls=$((polls + 1))
+                printf '%s\n' "$polls" >"$root/fleet-oneshot-polls"
+                if (( polls < 2 )); then
+                    printf 'orm-fleet-backup-step.service loaded active running ORM fleet backup\n'
+                else
+                    rm -- "$root/fleet-oneshot-started"
+                    : >"$root/fleet-oneshot-drained"
+                    printf 'orm-fleet-backup-step.service loaded inactive dead ORM fleet backup\n'
+                fi
+            else
+                printf 'orm-fleet-backup-step.service loaded inactive dead ORM fleet backup\n'
+            fi
         else
             exit 2
         fi
@@ -308,10 +328,22 @@ case "$1" in
                 state="$(cat -- "$root/timer-state")"
                 if [[ "$state" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
                 ;;
+            orm-fleet-backup-step.timer)
+                state="$(cat -- "$root/fleet-timer-state")"
+                if [[ "$state" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
+                ;;
             *) exit 2 ;;
         esac
         ;;
     stop|start)
+        if [[ "${2:-}" == orm-fleet-backup-step.timer ]]; then
+            printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/fleet-timer-state"
+            if [[ "$1" == stop && -e "$root/delayed-one-shot" ]]; then
+                : >"$root/fleet-oneshot-started"
+                printf '0\n' >"$root/fleet-oneshot-polls"
+            fi
+            exit 0
+        fi
         if [[ "${2:-}" == orm-provider-events.timer ]]; then
             printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/timer-state"
             if [[ "$1" == stop && -e "$root/delayed-one-shot" ]]; then
@@ -422,10 +454,15 @@ run_coordinator "$job_one"
 [[ "$(read_journal_phase)" == complete ]]
 [[ ! -e "$state/maintenance.json" ]]
 [[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
 [[ -e "$root/oneshot-drained" && "$(cat -- "$root/oneshot-polls")" -ge 2 ]]
+[[ -e "$root/fleet-oneshot-drained" && "$(cat -- "$root/fleet-oneshot-polls")" -ge 2 ]]
 rm -- "$root/delayed-one-shot" "$root/oneshot-drained" "$root/oneshot-polls"
+rm -- "$root/fleet-oneshot-drained" "$root/fleet-oneshot-polls"
 [[ "$(grep -c '^stop orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 [[ "$(grep -c '^start orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^stop orm-fleet-backup-step.timer$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^start orm-fleet-backup-step.timer$' "$root/systemctl.calls")" == 1 ]]
 ! grep -Eq '^(stop|start) orm-broker\.service$' "$root/systemctl.calls"
 
 # Status verification must accept only a matching, complete maintenance result.

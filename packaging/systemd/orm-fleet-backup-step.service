@@ -1,0 +1,34 @@
+[Unit]
+Description=Advance one audited Open Redis Manager fleet backup stage
+After=local-fs.target
+ConditionPathExists=/var/cpanel/orm/fleet-backup-jobs/queue.lock
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/perl /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl
+TimeoutStartSec=300s
+RuntimeMaxSec=300s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ReadWritePaths=/var/cpanel/orm /var/lib/orm-instances /var/lib/orm-backup-rate
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=32
+LimitNOFILE=128

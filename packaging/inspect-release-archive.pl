@@ -230,6 +230,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-preflight.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-target.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher
     /usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
@@ -237,14 +238,18 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupPreflightWorker.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupTargetWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PeerCredentials.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Protocol.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Server.pm
@@ -264,6 +269,8 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /etc/systemd/system/orm-metrics-collect@.timer
     /etc/systemd/system/orm-podman-metrics.service
     /etc/systemd/system/orm-podman-metrics.timer
+    /etc/systemd/system/orm-fleet-backup-step.service
+    /etc/systemd/system/orm-fleet-backup-step.timer
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/ProviderPolicyStore.php
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/ProviderPolicy.pm
     /usr/local/cpanel/3rdparty/orm/VERSION
