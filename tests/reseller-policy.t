@@ -153,6 +153,7 @@ is_deeply($summary->{resellers}->[0], {
     owner => 'reseller1', account_count => 2, active_instances => 1, memory_mib => 48,
     max_instances => 2, max_memory_mib => 64,
 }, 'return only bounded reseller totals and configured quotas');
+$owners{'acct-new'} = 'reseller1';
 my $quota_denial = $manager->dispatch('instance.provision', {
     name => 'acct-new', uid => $test_uid, gid => $gid, owner => 'reseller1', plan => 'starter',
 });

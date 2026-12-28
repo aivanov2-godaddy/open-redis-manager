@@ -263,6 +263,24 @@ for state in queued unknown unsafe; do
     assert_preserved
 done
 
+configure_case admission-occupied
+job_state complete
+before_digest="$(digest_tree)"
+orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT"
+exec {held_admission_fd}<>"$ORM_UPDATE_STATE_ROOT/maintenance.lock"
+flock -s "$held_admission_fd"
+if bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall crossed an occupied worker-admission fence.\n' >&2; exit 1
+fi
+exec {held_admission_fd}>&-
+grep -q 'could not hold exclusive broker-maintenance admission' "$TEST_ROOT/out"
+[[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == enabled ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
+! grep -q '^uninstall-plugin$' "$TEST_CALLS" 2>/dev/null
+! grep -q '^stop orm-broker.service$' "$TEST_CALLS" 2>/dev/null
+assert_preserved
+
 for timer in enabled enabled-runtime disabled; do
     configure_case "rollback-$timer"
     job_state complete
@@ -276,7 +294,9 @@ for timer in enabled enabled-runtime disabled; do
     }
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == "$timer" ]]
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
-    [[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" == 2 ]]
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" -ge 3 ]] || {
+        printf 'The fleet step was not rechecked under exclusive admission.\n' >&2; exit 1;
+    }
     [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
     grep -q '^uninstall-plugin$' "$TEST_CALLS"
     grep -q '^install-plugin$' "$TEST_CALLS"
@@ -294,7 +314,9 @@ TEST_DRAIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1
 [[ ! -e "$TEST_PLUGIN_STATE" && ! -e "$ORM_INSTALL_MANIFEST" ]]
 [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
 [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == disabled ]]
-[[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" == 2 ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" -ge 3 ]] || {
+    printf 'The fleet step was not rechecked under exclusive admission.\n' >&2; exit 1;
+}
 while IFS='|' read -r key source target mode; do
     [[ ! -e "$target" && ! -L "$target" ]] || { printf 'Uninstall retained %s.\n' "$key" >&2; exit 1; }
 done < <(orm_package_file_map)

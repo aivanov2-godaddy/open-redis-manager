@@ -495,6 +495,7 @@ orm_package_file_map() {
         broker_backend_policy "$ORM_REPO_ROOT/src/Orm/Broker/BackendPolicy.pm" "$ORM_BROKER_LIB/BackendPolicy.pm" 644 \
         broker_backup_recovery "$ORM_REPO_ROOT/src/Orm/Broker/BackupRecovery.pm" "$ORM_BROKER_LIB/BackupRecovery.pm" 644 \
         broker_backup_transaction "$ORM_REPO_ROOT/src/Orm/Broker/BackupTransaction.pm" "$ORM_BROKER_LIB/BackupTransaction.pm" 644 \
+        broker_auto_backend_resolver "$ORM_REPO_ROOT/src/Orm/Broker/AutoBackendResolver.pm" "$ORM_BROKER_LIB/AutoBackendResolver.pm" 644 \
         broker_backup_rate_ledger "$ORM_REPO_ROOT/src/Orm/Broker/BackupRateLedger.pm" "$ORM_BROKER_LIB/BackupRateLedger.pm" 644 \
         broker_fleet_backup_job_store "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" "$ORM_BROKER_LIB/FleetBackupJobStore.pm" 644 \
         broker_fleet_backup_name_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupNameWorker.pm" "$ORM_BROKER_LIB/FleetBackupNameWorker.pm" 644 \
@@ -504,6 +505,8 @@ orm_package_file_map() {
         broker_handler "$ORM_REPO_ROOT/src/Orm/Broker/Handler.pm" "$ORM_BROKER_LIB/Handler.pm" 644 \
         broker_instance_manager "$ORM_REPO_ROOT/src/Orm/Broker/InstanceManager.pm" "$ORM_BROKER_LIB/InstanceManager.pm" 644 \
         broker_fleet_inventory "$ORM_REPO_ROOT/src/Orm/Broker/FleetInventory.pm" "$ORM_BROKER_LIB/FleetInventory.pm" 644 \
+        broker_maintenance_worker "$ORM_REPO_ROOT/src/Orm/Broker/MaintenanceWorker.pm" "$ORM_BROKER_LIB/MaintenanceWorker.pm" 644 \
+        broker_maintenance_denial_audit "$ORM_REPO_ROOT/src/Orm/Broker/MaintenanceDenialAudit.pm" "$ORM_BROKER_LIB/MaintenanceDenialAudit.pm" 644 \
         broker_peer_credentials "$ORM_REPO_ROOT/src/Orm/Broker/PeerCredentials.pm" "$ORM_BROKER_LIB/PeerCredentials.pm" 644 \
         broker_protocol "$ORM_REPO_ROOT/src/Orm/Broker/Protocol.pm" "$ORM_BROKER_LIB/Protocol.pm" 644 \
         broker_server "$ORM_REPO_ROOT/src/Orm/Broker/Server.pm" "$ORM_BROKER_LIB/Server.pm" 644 \
@@ -800,8 +803,11 @@ orm_release_install_map_is_compatible() {
     approved_additions+=(
         'broker_backup_recovery|src/Orm/Broker/BackupRecovery.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm|644'
         'broker_backup_transaction|src/Orm/Broker/BackupTransaction.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm|644'
-        'broker_backup_rate_ledger|src/Orm/Broker/BackupRateLedger.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm|644'
+        'broker_auto_backend_resolver|src/Orm/Broker/AutoBackendResolver.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm|644'
+        'broker_maintenance_worker|src/Orm/Broker/MaintenanceWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm|644'
+        'broker_maintenance_denial_audit|src/Orm/Broker/MaintenanceDenialAudit.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm|644'
         'backup_recovery_cli|bin/orm-backup-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl|755'
+        'broker_backup_rate_ledger|src/Orm/Broker/BackupRateLedger.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm|644'
         'broker_fleet_backup_job_store|src/Orm/Broker/FleetBackupJobStore.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm|644'
         'fleet_backup_names_bin|bin/orm-fleet-backup-names.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl|755'
         'broker_fleet_backup_name_worker|src/Orm/Broker/FleetBackupNameWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm|644'
@@ -901,6 +907,67 @@ orm_prepare_maintenance_admission() {
     metadata="$(stat -c '%u:%g:%a:%h:%s' -- "$lock_path" 2>/dev/null)" || return 1
     [[ "$metadata" == '0:0:600:1:0' ]] || return 1
     [[ ! -e "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" ]]
+}
+
+# Lifecycle lock must already be held. Keep this descriptor open until exit so
+# broker submissions cannot race a direct signed apply or recovery Store audit.
+orm_acquire_direct_maintenance_admission() {
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened
+    [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
+    life_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
+    [[ "$life_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] || return 1
+    life_named="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK" 2>/dev/null)" || return 1
+    life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$life_fd" 2>/dev/null)" || return 1
+    orm_lifecycle_lock_identity_is_safe "$life_named" "$life_opened" || return 1
+    flock -x -n "$life_fd" || return 1
+    orm_prepare_maintenance_admission "$state_root" || return 1
+    path="$state_root/maintenance.lock"
+    exec {fd}<>"$path" || return 1
+    named="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$$/fd/$fd" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    if [[ -L "$path" || "$named" != "$opened" || "$named" != *':0:0:600:1:0' ]] \
+        || ! flock -x -n "$fd"; then
+        exec {fd}>&-
+        return 1
+    fi
+    [[ ! -e "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json"
+        && ! -L "$path" && "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == "$opened" ]] \
+        || { exec {fd}>&-; return 1; }
+    ORM_DIRECT_MAINTENANCE_ADMISSION_FD="$fd"
+}
+
+# A retained signed transaction may be rolled back while maintenance is
+# recovery-required. Unlike direct admission, this requires an existing marker
+# and never creates or removes maintenance state. Keep the descriptor open
+# through the complete file rollback.
+orm_acquire_retained_recovery_admission() {
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened owner_pid="$BASHPID"
+    [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
+    life_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
+    [[ "$life_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] || return 1
+    life_named="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK" 2>/dev/null)" || return 1
+    life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$owner_pid/fd/$life_fd" 2>/dev/null)" || return 1
+    orm_lifecycle_lock_identity_is_safe "$life_named" "$life_opened" || return 1
+    flock -x -n "$life_fd" || return 1
+    orm_safe_root_owned_parent_chain "$state_root" || return 1
+    [[ -d "$state_root" && ! -L "$state_root" \
+        && "$(stat -c '%u:%g:%a' -- "$state_root" 2>/dev/null)" == 0:0:700 ]] || return 1
+    [[ -f "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" ]] || return 1
+    path="$state_root/maintenance.lock"
+    [[ -f "$path" && ! -L "$path" \
+        && "$(stat -c '%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == '0:0:600:1:0' ]] || return 1
+    exec {fd}<>"$path" || return 1
+    named="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$owner_pid/fd/$fd" 2>/dev/null)" || { exec {fd}>&-; return 1; }
+    if [[ -L "$path" || "$named" != "$opened" || "$named" != *':0:0:600:1:0' ]] \
+        || ! flock -x -n "$fd"; then
+        exec {fd}>&-
+        return 1
+    fi
+    [[ -f "$state_root/maintenance.json" && ! -L "$state_root/maintenance.json" \
+        && ! -L "$path" && "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == "$opened" ]] \
+        || { exec {fd}>&-; return 1; }
+    ORM_RETAINED_RECOVERY_ADMISSION_FD="$fd"
 }
 
 orm_validate_legacy_managed_v1_instance_roots() {
@@ -1630,9 +1697,10 @@ orm_stop_unit_if_active() {
 
 orm_fleet_backup_uninstall_ready() {
     "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
-        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new()->uninstall_readiness();
+        my %options = @ARGV ? (directory => $ARGV[0]) : ();
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(%options)->uninstall_readiness();
         exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
-    '
+    ' "$@"
 }
 
 # A fleet step may already be running when its timer is stopped. Never kill a
@@ -1648,6 +1716,109 @@ orm_wait_for_fleet_backup_step_idle() {
         esac
     done
     return 1
+}
+
+# The signed updater has no durable fleet-timer state in its recovery journal.
+# Direct package replacement requires an already disabled timer and no
+# unresolved fleet job. The coordinated caller may accept a stopped enabled
+# timer only inside an owned maintenance window. This never changes systemd.
+_orm_fleet_backup_package_mutation_ready_at() {
+    local timer_present=0 service_present=0 module_present=0 path identity
+    local timer_enabled timer_active service_enabled service_active
+    local store_root="$1" allow_stopped_enabled="${2:-0}"
+    [[ "$allow_stopped_enabled" == 0 || "$allow_stopped_enabled" == 1 ]] || return 1
+    for path in "$ORM_FLEET_BACKUP_STEP_TIMER" "$ORM_FLEET_BACKUP_STEP_SERVICE"; do
+        orm_safe_root_owned_parent_chain "$path" || return 1
+        if [[ -e "$path" || -L "$path" ]]; then
+            [[ -f "$path" && ! -L "$path" ]] || return 1
+            identity="$(stat -c '%u:%a:%h' -- "$path" 2>/dev/null)" || return 1
+            [[ "$identity" == 0:644:1 ]] || return 1
+            if [[ "$path" == "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then timer_present=1; else service_present=1; fi
+        fi
+    done
+    [[ "$timer_present" == "$service_present" ]] || return 1
+    timer_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)"
+    timer_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)"
+    service_enabled="$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service 2>/dev/null || true)"
+    service_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)"
+    if (( timer_present )); then
+        [[ ( "$timer_enabled" == disabled \
+            || ( "$allow_stopped_enabled" == 1 \
+                && ( "$timer_enabled" == enabled || "$timer_enabled" == enabled-runtime ) ) ) \
+            && "$timer_active" == inactive
+            && "$service_enabled" == static && "$service_active" == inactive ]] || return 1
+    else
+        [[ "$timer_enabled" == not-found && ( "$timer_active" == not-found || "$timer_active" == inactive )
+            && "$service_enabled" == not-found && ( "$service_active" == not-found || "$service_active" == inactive ) ]] || return 1
+    fi
+    path="$ORM_3RDPARTY/lib/Orm/Broker/FleetBackupJobStore.pm"
+    if [[ -e "$path" || -L "$path" ]]; then
+        [[ -f "$path" && ! -L "$path" ]] || return 1
+        orm_safe_root_owned_parent_chain "$path" || return 1
+        [[ "$(stat -c '%u:%a:%h' -- "$path" 2>/dev/null)" == 0:644:1 ]] || return 1
+        module_present=1
+    fi
+    if (( timer_present && ! module_present )); then return 1; fi
+    # Preserved job data without its reader cannot be proved idle.
+    if (( ! module_present )) && [[ -e "$store_root" || -L "$store_root" ]]; then return 1; fi
+    if (( module_present )); then orm_fleet_backup_uninstall_ready "$store_root" || return 1; fi
+    orm_maintenance_systemd_idle || return 1
+    # A timer or one-shot may have changed while the Store audit ran.
+    [[ "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_enabled"
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == "$timer_active"
+        && "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service 2>/dev/null || true)" == "$service_enabled"
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)" == "$service_active" ]]
+}
+
+orm_fleet_backup_package_mutation_ready() {
+    _orm_fleet_backup_package_mutation_ready_at /var/cpanel/orm/fleet-backup-jobs
+}
+
+orm_fleet_timer_enablement_digest() {
+    "$ORM_SYSTEMCTL" list-unit-files --type=timer --no-legend --no-pager 'orm-*' \
+        | "$ORM_PERL" -MDigest::SHA=sha256_hex -e '
+            use strict;
+            use warnings;
+            my @records;
+            my %seen;
+            my $size = 0;
+            while (my $line = <STDIN>) {
+                $size += length($line);
+                die "timer inventory too large\n" if $size > 65536;
+                next if $line =~ /\A\s*\z/;
+                my ($unit, $state) = split /\s+/, $line;
+                die "invalid timer inventory\n"
+                    if !defined($state) || $seen{$unit}++
+                    || $unit !~ /\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]*\.timer)\z/
+                    || $state !~ /\A(?:enabled|enabled-runtime|disabled|static|indirect|generated|transient|linked|masked|masked-runtime|alias)\z/;
+                push @records, "$unit $state";
+            }
+            print sha256_hex(join("\n", sort @records) . "\n"), "\n";
+        '
+}
+
+# Only a live, exactly bound maintenance coordinator may replace package files
+# while a previously enabled fleet timer is stopped. Direct apply, upgrade,
+# and recovery keep the disabled-timer policy above. Validate ownership before
+# and after the Store/systemd audit so a stale marker cannot grant this path.
+_orm_fleet_backup_coordinated_package_mutation_ready_at() {
+    [[ $# -eq 6 ]] || return 1
+    local store_root="$1" job_id="$2" installed="$3" candidate="$4" artifact="$5" plan="$6"
+    local journal_tool="$ORM_3RDPARTY/bin/orm-maintenance-journal.pl"
+    local enablement_digest
+    [[ "$job_id" =~ ^[a-f0-9]{32}$ \
+        && "$artifact" =~ ^[a-f0-9]{64}$ && "$plan" =~ ^[a-f0-9]{64}$ ]] || return 1
+    enablement_digest="$(orm_fleet_timer_enablement_digest)" || return 1
+    "$ORM_PERL" "$journal_tool" validate-apply "$job_id" "$installed" "$candidate" "$artifact" "$plan" "$enablement_digest" \
+        || return 1
+    _orm_fleet_backup_package_mutation_ready_at "$store_root" 1 || return 1
+    enablement_digest="$(orm_fleet_timer_enablement_digest)" || return 1
+    "$ORM_PERL" "$journal_tool" validate-apply "$job_id" "$installed" "$candidate" "$artifact" "$plan" "$enablement_digest"
+}
+
+orm_fleet_backup_coordinated_package_mutation_ready() {
+    _orm_fleet_backup_coordinated_package_mutation_ready_at \
+        /var/cpanel/orm/fleet-backup-jobs "$@"
 }
 
 orm_restore_systemd_unit_state() {
