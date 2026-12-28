@@ -17,6 +17,7 @@ use Socket qw(SOCK_STREAM);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Orm::Broker::BackendPolicy;
 use Orm::Broker::BackupTransaction;
+use Orm::Broker::AutoBackendResolver;
 use Orm::Broker::BackupRateLedger;
 use Orm::Broker::ProviderPolicy;
 use Sys::Syslog qw(:standard :macros);
@@ -42,11 +43,13 @@ my $FLEET_METRICS_FRESH_SECONDS = 15 * 60;
 my $MAX_SECURITY_METRICS_AGE_SECONDS = 26 * 60 * 60;
 my $MAX_SECURITY_METRICS_BYTES = 2048;
 my $MAX_FLEET_SUMMARY_ACCOUNTS = 10_000;
+my $MAX_MAINTENANCE_PAGE_ACCOUNTS = 16;
 my $MAX_FLEET_STATE_OUTPUT_BYTES = 262144;
 my $MAX_METRICS_HISTORY_SAMPLES = 2160;
 my $MAX_METRICS_HISTORY_BYTES = 1048576;
 my $MAX_PING_LATENCY_US = 250_000;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
+my $MAX_BACKUP_DIRECTORY_ENTRIES = 32;
 my $MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 my $BACKUP_TIMEOUT_SECONDS = 60;
 my $BACKUP_JOURNAL_BYTES = 4096;
@@ -79,6 +82,7 @@ sub new {
         etc_root => $args{etc_root} // '/etc/orm-instances',
         data_root => $args{data_root} // '/var/lib/orm-instances',
         policy => $args{policy} // Orm::Broker::BackendPolicy->new(),
+        auto_backend_resolver => $args{auto_backend_resolver} // Orm::Broker::AutoBackendResolver->new(),
         provider_policy => $args{provider_policy} // Orm::Broker::ProviderPolicy->new(),
         resolver => $args{resolver},
         quota_lock_path => $args{quota_lock_path}
@@ -90,6 +94,7 @@ sub new {
         systemctl_call => $args{systemctl_call},
         process_uid_check => $args{process_uid_check},
         removed_lstat_call => $args{removed_lstat_call},
+        removed_readdir_call => $args{removed_readdir_call},
         systemctl_states_call => $args{systemctl_states_call},
         binary_paths => $args{binary_paths} // \%SERVER_BINARIES,
         binary_probe => $args{binary_probe},
@@ -107,6 +112,8 @@ sub new {
         config_get => $args{config_get},
         config_set => $args{config_set},
         auth_probe => $args{auth_probe},
+        transport_auth_probe => $args{transport_auth_probe},
+        transport_socket_probe => $args{transport_socket_probe},
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
@@ -452,6 +459,7 @@ sub fleet_usage {
         || !_is_integer($manifest->{settings}->{maxclients})
         || $manifest->{settings}->{maxclients} < 1;
 
+    my $configGeneration = $self->_config_generation($account, $manifest);
     my $usage = {
         connected_clients => undef,
         client_limit => 0 + $manifest->{settings}->{maxclients},
@@ -473,7 +481,93 @@ sub fleet_usage {
     $usage->{sampled_at} = 0 + $sample->{sampled_at};
     $usage->{state} = $sample->{sampled_at} >= $now - $FLEET_METRICS_FRESH_SECONDS
         ? 'fresh' : 'stale';
+    my $processGeneration = $self->_process_generation($account);
+    my $configGenerationAfter = $self->_config_generation($account, $manifest);
+    $usage->{generation} = defined($configGeneration) && defined($configGenerationAfter)
+        && defined($processGeneration) && defined($sample->{config_generation})
+        && defined($sample->{process_generation})
+        ? ($configGeneration eq $configGenerationAfter
+            && $configGeneration eq $sample->{config_generation}
+            && $processGeneration eq $sample->{process_generation} ? 'verified' : 'changed')
+        : 'unknown';
     return $usage;
+}
+
+# A fleet page reads trusted manifests, one batched service state, and protected
+# snapshots. It does not open a Redis socket or change a service, even when a
+# stored sample has expired.
+sub maintenance_rows {
+    my ($self, $accounts) = @_;
+    return undef if ref($accounts) ne 'ARRAY' || @{$accounts} > $MAX_MAINTENANCE_PAGE_ACCOUNTS;
+    my (%seen, @prepared, @names);
+    for my $account (@{$accounts}) {
+        return undef if !_valid_account($account) || $seen{$account->{name}}++;
+        my $manifest = $self->_read_maintenance_manifest($account);
+        push @prepared, { account => $account, manifest => $manifest };
+        push @names, $account->{name} if ref($manifest) eq 'HASH';
+    }
+    my $raw_states = @names ? $self->_fleet_systemctl_states(\@names) : {};
+    my $now = time;
+    my @rows;
+    for my $item (@prepared) {
+        my $name = $item->{account}->{name};
+        my $manifest = $item->{manifest};
+        if (ref($manifest) ne 'HASH') {
+            push @rows, { username => $name, backend => 'unknown', state => 'unavailable',
+                metrics_coverage => 'unknown', finding => 'manifest_unavailable' };
+            next;
+        }
+        my $raw = ref($raw_states) eq 'HASH' ? $raw_states->{$name} : undef;
+        my $state = defined($raw) ? _normalize_fleet_state($raw) : 'unavailable';
+        my $coverage = 'unknown';
+        if ($state eq 'running') {
+            my $sample = $self->_read_metrics_snapshot($item->{account}, 1);
+            if (ref($sample) eq 'HASH' && $sample->{sampled_at} <= $now) {
+                $coverage = $sample->{sampled_at} >= $now - $FLEET_METRICS_FRESH_SECONDS
+                    ? 'fresh' : 'stale';
+            }
+        }
+        my $finding = $state eq 'unavailable' ? 'service_unavailable'
+            : $state eq 'failed' ? 'service_failed'
+            : $state eq 'stopped' ? 'service_stopped'
+            : $state eq 'starting' || $state eq 'stopping' ? 'service_transitioning'
+            : $coverage eq 'stale' ? 'metrics_stale'
+            : $coverage eq 'unknown' ? 'metrics_unavailable' : 'service_running';
+        push @rows, { username => $name, backend => $manifest->{backend}, state => $state,
+            metrics_coverage => $coverage, finding => $finding };
+    }
+    return \@rows;
+}
+
+# Validate the root-owned manifest without opening redis.conf, which may contain
+# AUTH material. Return only the backend needed by the fixed maintenance row.
+sub _read_maintenance_manifest {
+    my ($self, $account) = @_;
+    return undef if !$self->_trusted_directory($self->{etc_root});
+    my $directory = $self->_account_config_dir($account->{name});
+    my @dir_stat = lstat($directory);
+    return undef if !@dir_stat || !S_ISDIR($dir_stat[2])
+        || $dir_stat[4] != $self->{expected_owner_uid}
+        || $dir_stat[5] != $account->{gid} || ($dir_stat[2] & 0027) != 0;
+    my $path = $self->_manifest_path($account->{name});
+    return undef if !sysopen(my $handle, $path, O_RDONLY | O_NOFOLLOW);
+    my @stat = stat($handle);
+    if (!@stat || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
+        || $stat[5] != $account->{gid} || $stat[3] != 1
+        || ($stat[2] & 0037) != 0 || $stat[7] > 4096) {
+        close($handle);
+        return undef;
+    }
+    my $json = '';
+    my $read = read($handle, $json, 4097);
+    my $closed = close($handle);
+    return undef if !defined($read) || !$closed || length($json) > 4096;
+    my $manifest = eval { JSON::PP->new->decode($json) };
+    return undef if !validate_instance_manifest(
+        $manifest, $account->{name}, $account->{uid}, $account->{gid},
+        $self->{etc_root}, $self->{data_root}
+    );
+    return { backend => $manifest->{backend} };
 }
 
 sub _unknown_fleet_usage {
@@ -562,6 +656,119 @@ sub auth_status {
         success => JSON::PP::true,
         version => 1,
     };
+}
+
+# A root-only WHM inspection. Saved configuration and live observations are
+# deliberately separate: a valid redis.conf does not prove a running process
+# still uses those settings, and neither result proves host firewall policy.
+sub transport_status {
+    my ($self, $account) = @_;
+    return _failure('invalid_request') if !_valid_account($account);
+    my $status = $self->status($account);
+    return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
+    return _failure('not_configured') if defined($status->{state}) && !ref($status->{state})
+        && $status->{state} eq 'not_configured';
+    return _failure('instance_unavailable') if !defined($status->{state}) || ref($status->{state})
+        || $status->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
+    my $manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($manifest) ne 'HASH';
+    my ($auth_valid, $secret) = $self->_read_auth_secret($account, $manifest);
+    return _failure('configuration_unavailable') if !$auth_valid;
+    my $saved_auth = defined($secret) ? 'enabled' : 'disabled';
+    my $sampled_at = time;
+    my %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown');
+    if ($status->{state} eq 'running') {
+        my $socket_posture = $self->_transport_socket_posture($account, $manifest->{socket});
+        if ($socket_posture eq 'verified') {
+            my $port = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'port');
+            $live{plaintext_port} = $1 eq '0' ? 'disabled' : 'unexpected'
+                if defined($port) && $port =~ /\Aport\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/
+                    && $1 <= 65535;
+            my $socket = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'unixsocket');
+            if (defined($socket) && $socket =~ /\Aunixsocket\r?\n([^\r\n]{1,255})\r?\n\z/) {
+                $live{socket} = $1 eq $manifest->{socket} ? 'configured' : 'unexpected';
+            }
+            $live{auth} = $self->_transport_unauthenticated_ping($manifest->{socket});
+            $live{socket} = 'responding' if $live{socket} eq 'configured' && $live{auth} ne 'unknown';
+        } elsif ($socket_posture eq 'unexpected') {
+            $live{socket} = 'unexpected';
+        }
+    }
+    my $after = $self->status($account);
+    return _failure('instance_unavailable') if ref($after) ne 'HASH' || !$after->{success}
+        || !defined($after->{state}) || ref($after->{state})
+        || $after->{state} !~ /\A(?:running|stopped|starting|stopping|failed)\z/;
+    my $current_manifest = $self->_read_manifest($account);
+    return _failure('instance_unavailable') if ref($current_manifest) ne 'HASH';
+    my ($current_auth_valid, $current_secret) = $self->_read_auth_secret($account, $current_manifest);
+    return _failure('configuration_unavailable') if !$current_auth_valid;
+    return _failure('instance_unavailable') if JSON::PP->new->canonical(1)->encode($manifest)
+        ne JSON::PP->new->canonical(1)->encode($current_manifest)
+        || defined($secret) != defined($current_secret)
+        || (defined($secret) && $secret ne $current_secret);
+    %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown')
+        if $status->{state} ne 'running' || $after->{state} ne 'running';
+    $status = $after;
+    return {
+        backend => $manifest->{backend},
+        config_auth => $saved_auth,
+        config_socket => 'private_unix',
+        config_plaintext_port => 'disabled',
+        live_auth => $live{auth},
+        live_socket => $live{socket},
+        live_plaintext_port => $live{plaintext_port},
+        sampled_at => $sampled_at,
+        service_state => $status->{state},
+        success => JSON::PP::true, version => 1,
+    };
+}
+
+sub _transport_socket_posture {
+    my ($self, $account, $socket) = @_;
+    if (ref($self->{transport_socket_probe}) eq 'CODE') {
+        my $posture = eval { $self->{transport_socket_probe}->($account, $socket) };
+        return defined($posture) && !ref($posture) && $posture =~ /\A(?:verified|unexpected)\z/
+            ? $posture : 'unknown';
+    }
+    return 'unknown' if !_valid_account($account) || !defined($socket) || ref($socket)
+        || $socket ne File::Spec->catfile($self->_account_data_dir($account->{name}), 'redis.sock');
+    my @stat = lstat($socket);
+    return 'unknown' if !@stat;
+    return S_ISSOCK($stat[2]) && $stat[4] == $account->{uid} && $stat[5] == $account->{gid}
+        && ($stat[2] & 0777) == 0700 ? 'verified' : 'unexpected';
+}
+
+sub _transport_unauthenticated_ping {
+    my ($self, $socket) = @_;
+    if (ref($self->{transport_auth_probe}) eq 'CODE') {
+        my $mode = eval { $self->{transport_auth_probe}->($socket) };
+        return defined($mode) && !ref($mode) && $mode =~ /\A(?:enabled|disabled)\z/
+            ? $mode : 'unknown';
+    }
+    return 'unknown' if !defined($socket) || ref($socket)
+        || $socket !~ m{\A\Q$self->{data_root}\E/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
+    my ($client, $reply, $mode) = (undef, '', 'unknown');
+    eval {
+        local $SIG{ALRM} = sub { die "transport probe timeout\n" };
+        local $SIG{PIPE} = 'IGNORE';
+        alarm(2);
+        $client = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $socket);
+        die "transport socket unavailable\n" if !$client;
+        binmode($client);
+        $client->autoflush(1);
+        die "transport ping write failed\n" if !print {$client} _redis_resp_command('PING');
+        while (length($reply) < 128 && $reply !~ /\r\n\z/) {
+            my $read = sysread($client, my $byte, 1);
+            die "transport reply unavailable\n" if !defined($read) || $read != 1;
+            $reply .= $byte;
+        }
+        $mode = 'disabled' if $reply eq "+PONG\r\n";
+        $mode = 'enabled' if $reply =~ /\A-NOAUTH(?: [^\r\n]{0,96})?\r\n\z/;
+        alarm(0);
+    };
+    alarm(0);
+    close($client) if $client;
+    return $mode;
 }
 
 sub rotate_auth {
@@ -1019,7 +1226,7 @@ sub auto_provision {
     if (!$created->{success}) {
         return {
             error => defined($created->{error}) && !ref($created->{error})
-                && $created->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|storage_unavailable|service_failed)\z/
+                && $created->{error} =~ /\A(?:provider_policy_denied|provider_policy_unavailable|backend_policy_required|backend_unavailable|backend_auto_(?:unsupported|unknown|missing|incomplete|ambiguous)|storage_unavailable|service_failed)\z/
                 ? $created->{error} : 'operation_failed',
             outcome => 'failed',
             success => JSON::PP::false,
@@ -1174,8 +1381,23 @@ sub _provision_locked {
         || -e $self->_account_data_dir($account->{name})
         || -l $self->_account_data_dir($account->{name});
 
-    my $backend = $self->{policy}->selected_backend();
-    return _failure('backend_policy_required') if !defined($backend);
+    my $mode = $self->{policy}->can('selected_mode')
+        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+    return _failure('backend_policy_required') if !defined($mode);
+    my $backend = $mode;
+    if ($mode eq 'auto') {
+        # Re-read trusted host evidence after the quota lock, immediately before
+        # the new manifest and data tree are created. No existing manifest is
+        # rewritten by a policy change.
+        my $resolution = eval { $self->{auto_backend_resolver}->resolve() };
+        my $status = ref($resolution) eq 'HASH' ? ($resolution->{status} // '') : '';
+        return _failure('backend_auto_' . $status)
+            if $status =~ /\A(?:unsupported|unknown|missing|incomplete|ambiguous)\z/;
+        return _failure('backend_auto_unknown') if $status ne 'ready'
+            || ($resolution->{backend} // '') !~ /\A(?:redis|valkey)\z/;
+        $backend = $resolution->{backend};
+    }
+    return _failure('backend_policy_required') if $backend !~ /\A(?:redis|valkey)\z/;
     my $binary = $self->_available_binary($backend);
     return _failure('backend_unavailable') if !defined($binary);
     my $settings = _preset_settings($preset);
@@ -2072,15 +2294,94 @@ sub _redis_cli_command {
 }
 
 sub configure {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     my $lock = $self->_acquire_instance_lock($account);
     return _failure('operation_in_progress') if !defined($lock);
     my $current_account = $self->_current_configure_account($account);
     my $response = defined($current_account)
-        ? $self->_configure_locked($current_account, $settings)
+        ? $self->_configure_locked($current_account, $settings, $expected_revision)
         : _failure('account_unavailable');
     close($lock);
     return $response;
+}
+
+sub configure_with_revision {
+    my ($self, $account, $settings, $expected_revision) = @_;
+    return _failure('invalid_request') if !defined($expected_revision)
+        || ref($expected_revision) || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+    return $self->configure($account, $settings, $expected_revision);
+}
+
+sub settings_preview {
+    my ($self, $account) = @_;
+    my $lock = $self->_acquire_instance_lock($account);
+    return _failure('operation_in_progress') if !defined($lock);
+    my $current_account = $self->_current_configure_account($account);
+    my $response;
+    if (!defined($current_account)) {
+        $response = _failure('account_unavailable');
+    } else {
+        my $manifest = $self->_read_manifest($current_account);
+        if (!defined($manifest)) {
+            $response = _failure('instance_unavailable');
+        } else {
+            my ($active, $state) = $self->_systemctl('is-active', $self->_unit_name($account->{name}));
+            my $snapshot = ($active || $state eq 'inactive' || $state eq 'failed')
+                ? $self->_settings_snapshot($current_account, $manifest, $state) : undef;
+            $response = defined($snapshot) ? $snapshot : _failure('instance_unavailable');
+        }
+    }
+    close($lock);
+    return $response;
+}
+
+sub _settings_snapshot {
+    my ($self, $account, $manifest, $state) = @_;
+    return undef if ref($account) ne 'HASH' || ref($manifest) ne 'HASH'
+        || !_valid_settings($manifest->{settings})
+        || !defined($state) || $state !~ /\A(?:active|inactive|failed)\z/;
+    my $live_settings;
+    if ($state eq 'active') {
+        $live_settings = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
+        return undef if !_same_settings($live_settings, $manifest->{settings});
+    }
+    my $effective = $self->{provider_policy}->effective_for($account);
+    return undef if ref($effective) ne 'HASH'
+        || !_is_integer($effective->{max_memory_mib})
+        || $effective->{max_memory_mib} < 8 || $effective->{max_memory_mib} > 64
+        || !_is_integer($effective->{max_clients})
+        || $effective->{max_clients} < 10 || $effective->{max_clients} > 100
+        || !defined($effective->{mode}) || $effective->{mode} !~ /\A(?:report-only|warn|enforce)\z/
+        || !defined($effective->{package_name}) || $effective->{package_name} !~ /\A[a-zA-Z0-9_.-]{1,64}\z/
+        || !defined($effective->{package_source}) || $effective->{package_source} !~ /\A(?:package|default)\z/
+        || !JSON::PP::is_bool($effective->{enabled});
+    my $revision_source = {
+        account => { map { $_ => $account->{$_} } qw(name uid gid plan owner) },
+        manifest => $manifest,
+        live_settings => $live_settings,
+        state => $state,
+        limits => {
+            enabled => $effective->{enabled} ? 1 : 0,
+            package_name => $effective->{package_name},
+            package_source => $effective->{package_source},
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients},
+            mode => $effective->{mode},
+        },
+    };
+    my $revision = sha256_hex(JSON::PP->new->canonical(1)->encode($revision_source));
+    return {
+        success => JSON::PP::true, version => 1,
+        backend => $manifest->{backend}, preset => $manifest->{preset},
+        state => $state eq 'active' ? 'running' : $state eq 'inactive' ? 'stopped' : 'failed',
+        config => { %{$manifest->{settings}} },
+        limits => {
+            enabled => $effective->{enabled} ? JSON::PP::true : JSON::PP::false,
+            max_memory_mib => 0 + $effective->{max_memory_mib},
+            max_clients => 0 + $effective->{max_clients}, mode => $effective->{mode},
+        },
+        revision => $revision,
+    };
 }
 
 sub _current_configure_account {
@@ -2103,7 +2404,7 @@ sub _current_configure_account {
 }
 
 sub _configure_locked {
-    my ($self, $account, $settings) = @_;
+    my ($self, $account, $settings, $expected_revision) = @_;
     return _failure('invalid_request') if !_valid_settings($settings);
     my $manifest = $self->_read_manifest($account);
     return _failure('not_configured') if !$manifest;
@@ -2111,10 +2412,22 @@ sub _configure_locked {
     return _failure('instance_unavailable') if !$active && $state ne 'inactive' && $state ne 'failed';
     return _failure('instance_unavailable') if $state eq 'activating' || $state eq 'reloading' || $state eq 'deactivating';
 
+    if (defined($expected_revision)) {
+        return _failure('invalid_request') if ref($expected_revision)
+            || $expected_revision !~ /\A[a-f0-9]{64}\z/;
+        my $snapshot = $self->_settings_snapshot($account, $manifest, $state);
+        return _failure('provider_policy_unavailable') if !defined($snapshot);
+        return _failure('stale_request') if $snapshot->{revision} ne $expected_revision;
+        return _failure('provider_policy_denied') if $settings->{memory_mib} > $snapshot->{limits}->{max_memory_mib}
+            || $settings->{maxclients} > $snapshot->{limits}->{max_clients};
+    }
+
     my $runtime_previous;
     if ($state eq 'active') {
         $runtime_previous = $self->_redis_config_get($manifest->{backend}, $manifest->{socket});
         return _failure('configuration_unavailable') if !_valid_settings($runtime_previous);
+        return _failure('stale_request') if defined($expected_revision)
+            && !_same_settings($runtime_previous, $manifest->{settings});
     }
     my $existing_max_clients = $state eq 'active'
         ? $runtime_previous->{maxclients}
@@ -2483,6 +2796,8 @@ sub metrics {
         return _failure(!$active && ($state eq 'inactive' || $state eq 'failed') ? 'not_running' : 'instance_unavailable');
     }
     $self->_ensure_metrics_timer($account);
+    my $configGeneration = $self->_config_generation($account, $manifest);
+    my $processGeneration = $self->_process_generation($account);
 
     my $info;
     if (ref($self->{metrics_probe}) eq 'CODE') {
@@ -2504,7 +2819,15 @@ sub metrics {
     my $sample = { %metrics, sampled_at => time };
     my $ping_latency_us = $self->_ping_latency_us($account, $manifest);
     $sample->{ping_latency_us} = $ping_latency_us if defined($ping_latency_us);
-    my $retained = $self->_write_metrics_snapshot($account, $sample);
+    my $configGenerationAfter = $self->_config_generation($account, $manifest);
+    my $processGenerationAfter = $self->_process_generation($account);
+    my $generation = defined($configGeneration) && defined($configGenerationAfter)
+        && defined($processGeneration) && defined($processGenerationAfter)
+        && $configGeneration eq $configGenerationAfter
+        && $processGeneration eq $processGenerationAfter
+        ? { config_generation => $configGeneration, process_generation => $processGeneration }
+        : undef;
+    my $retained = $self->_write_metrics_snapshot($account, $sample, $generation);
     $self->_write_metrics_history($account, $sample);
     my %securityCounters = (sampled_at => $sample->{sampled_at}, uptime_seconds => $sample->{uptime_seconds});
     for my $field (qw(evicted_keys total_commands_processed acl_access_denied_auth)) {
@@ -2828,9 +3151,9 @@ sub _prove_fleet_backup_retained_locked {
         backup => { id => $planned_id }, version => 1 };
 }
 
-# Scalar readdir with an errno check is intentional. The older shared backup
-# readers use list-context readdir and cannot be trusted as sole proof until
-# their separate fail-closed fix lands. No lock or directory is created here.
+# Scalar readdir with an errno check is intentional. This scan independently
+# checks the exact planned snapshot; the shared backup readers also fail closed
+# on partial directory reads. No lock or directory is created here.
 sub _fleet_retained_names_locked {
     my ($self, $directory, $account, $planned_id) = @_;
     opendir(my $handle, $directory) or return 0;
@@ -2957,10 +3280,10 @@ sub _create_backup_public_locked {
 }
 
 sub _acquire_backup_lock {
-    my ($self, $directory, $existing_only) = @_;
+    my ($self, $directory, $read_only) = @_;
     my $lock_path = File::Spec->catfile($directory, 'backup.lock');
     my $lock;
-    my $flags = $existing_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
+    my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_WRONLY | O_CREAT | O_NOFOLLOW;
     return (undef, 'backup_storage_unavailable') if !sysopen($lock, $lock_path, $flags, 0600);
     my @lock_stat = stat($lock);
     my @path_stat = lstat($lock_path);
@@ -3547,11 +3870,30 @@ sub _sync_backup_parent {
     return $ok ? 1 : 0;
 }
 
+sub _next_backup_directory_entry {
+    my ($self, $handle) = @_;
+    return scalar(readdir($handle));
+}
+
 sub _read_backup_entries {
     my ($self, $directory, $account) = @_;
     return undef if !opendir(my $handle, $directory);
-    my @names = readdir($handle);
-    closedir($handle) or return undef;
+    my @names;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_backup_directory_entry($handle);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($handle);
+            return undef if $read_error || !$closed;
+            last;
+        }
+        push @names, $name;
+        if (@names > $MAX_BACKUP_DIRECTORY_ENTRIES) {
+            closedir($handle);
+            return undef;
+        }
+    }
     my @entries;
     for my $name (@names) {
         next if $name !~ /\Asnapshot-([0-9]{10})-([a-f0-9]{8})[.]rdb\z/;
@@ -3635,14 +3977,16 @@ sub _stale_metrics {
     my ($self, $account) = @_;
     my $sample = $self->_read_metrics_snapshot($account);
     return undef if !$sample;
+    my %public = map { $_ => $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
+    $public{ping_latency_us} = $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
     return {
-        %{$sample}, retained => JSON::PP::true,
+        %public, retained => JSON::PP::true,
         stale => JSON::PP::true, success => JSON::PP::true, version => 1,
     };
 }
 
 sub _write_metrics_snapshot {
-    my ($self, $account, $sample) = @_;
+    my ($self, $account, $sample, $generation) = @_;
     return 0 if ref($sample) ne 'HASH';
     return 0 if !_valid_metrics({ map { $_ => $sample->{$_} } @METRIC_FIELDS });
     return 0 if exists($sample->{ping_latency_us}) && !_valid_ping_latency_us($sample->{ping_latency_us});
@@ -3651,6 +3995,16 @@ sub _write_metrics_snapshot {
     my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'metrics.json');
     my %stored = map { $_ => 0 + $sample->{$_} } (@METRIC_FIELDS, 'sampled_at');
     $stored{ping_latency_us} = 0 + $sample->{ping_latency_us} if exists($sample->{ping_latency_us});
+    if (ref($generation) eq 'HASH'
+        && defined($generation->{config_generation})
+        && !ref($generation->{config_generation})
+        && $generation->{config_generation} =~ /\A[0-9a-f]{64}\z/
+        && defined($generation->{process_generation})
+        && !ref($generation->{process_generation})
+        && $generation->{process_generation} =~ /\A[0-9a-f]{32}\z/) {
+        $stored{config_generation} = $generation->{config_generation};
+        $stored{process_generation} = $generation->{process_generation};
+    }
     my $snapshot = JSON::PP->new->canonical(1)->encode(\%stored) . "\n";
     return $self->_atomic_write($path, $snapshot, 0600, $self->{expected_owner_uid}, $self->{expected_owner_uid});
 }
@@ -3951,7 +4305,7 @@ sub _read_metrics_history_file {
 }
 
 sub _read_metrics_snapshot {
-    my ($self, $account) = @_;
+    my ($self, $account, $preserve_expired) = @_;
     my $directory = $self->_account_config_dir($account->{name});
     my @directory_stat = lstat($directory);
     return undef if !@directory_stat || !S_ISDIR($directory_stat[2])
@@ -3974,6 +4328,15 @@ sub _read_metrics_snapshot {
     return undef if ref($snapshot) ne 'HASH';
     my @expected = (@METRIC_FIELDS, 'sampled_at');
     push @expected, 'ping_latency_us' if exists($snapshot->{ping_latency_us});
+    if (exists($snapshot->{config_generation}) || exists($snapshot->{process_generation})) {
+        return undef if !defined($snapshot->{config_generation})
+            || ref($snapshot->{config_generation})
+            || $snapshot->{config_generation} !~ /\A[0-9a-f]{64}\z/
+            || !defined($snapshot->{process_generation})
+            || ref($snapshot->{process_generation})
+            || $snapshot->{process_generation} !~ /\A[0-9a-f]{32}\z/;
+        push @expected, qw(config_generation process_generation);
+    }
     return undef if join(',', sort keys %{$snapshot}) ne join(',', sort @expected);
     return undef if !_valid_metrics({ map { $_ => $snapshot->{$_} } @METRIC_FIELDS });
     return undef if exists($snapshot->{ping_latency_us}) && !_valid_ping_latency_us($snapshot->{ping_latency_us});
@@ -3981,12 +4344,14 @@ sub _read_metrics_snapshot {
         || $snapshot->{sampled_at} !~ /\A[0-9]{1,10}\z/ || $snapshot->{sampled_at} > time + 300;
     if ($snapshot->{sampled_at} < time - $MAX_METRICS_AGE_SECONDS) {
         # This exact root-owned file is expired and no longer useful.
-        unlink($path);
+        unlink($path) if !$preserve_expired;
         return undef;
     }
     my %result = map { $_ => 0 + $snapshot->{$_} } @METRIC_FIELDS;
     $result{sampled_at} = 0 + $snapshot->{sampled_at};
     $result{ping_latency_us} = 0 + $snapshot->{ping_latency_us} if exists($snapshot->{ping_latency_us});
+    $result{config_generation} = $snapshot->{config_generation} if exists($snapshot->{config_generation});
+    $result{process_generation} = $snapshot->{process_generation} if exists($snapshot->{process_generation});
     return \%result;
 }
 
@@ -4269,6 +4634,57 @@ sub _systemctl {
     return $self->_systemctl_with_timeout(5, @args);
 }
 
+# The service invocation changes on every systemd restart. Query one bounded,
+# read-only property response; a missing/unsupported property withholds WHM scoring.
+sub _process_generation {
+    my ($self, $account) = @_;
+    return undef if !_valid_account($account);
+    my ($ok, $output) = $self->_systemctl_with_timeout(2,
+        'show', '-p', 'ActiveState', '-p', 'InvocationID', $self->_unit_name($account->{name}));
+    return undef if !$ok || !defined($output) || ref($output);
+    my @lines = split(/\r?\n/, $output);
+    return undef if @lines != 2;
+    my %properties;
+    for my $line (@lines) {
+        return undef if $line !~ /\A(ActiveState|InvocationID)=([^\r\n]*)\z/
+            || exists($properties{$1});
+        $properties{$1} = $2;
+    }
+    return undef if ($properties{ActiveState} // '') ne 'active'
+        || ($properties{InvocationID} // '') !~ /\A[0-9a-f]{32}\z/
+        || $properties{InvocationID} eq '0' x 32;
+    return $properties{InvocationID};
+}
+
+# Bind a snapshot to the exact validated config file generation without sending
+# its bytes, AUTH secret, hash, inode, or path to the WHM response.
+sub _config_generation {
+    my ($self, $account, $manifest) = @_;
+    return undef if !_valid_account($account) || ref($manifest) ne 'HASH';
+    my $path = File::Spec->catfile($self->_account_config_dir($account->{name}), 'redis.conf');
+    return undef if ($manifest->{config} // '') ne $path;
+    return undef if !sysopen(my $handle, $path, O_RDONLY | O_NOFOLLOW);
+    my @before = stat($handle);
+    if (!@before || !S_ISREG($before[2]) || $before[4] != $self->{expected_owner_uid}
+        || $before[5] != $account->{gid} || $before[3] != 1
+        || ($before[2] & 0037) != 0 || $before[7] > 16384) {
+        close($handle);
+        return undef;
+    }
+    my $content = '';
+    my $read = read($handle, $content, 16385);
+    my @after = stat($handle);
+    my $closed = close($handle);
+    my @path_stat = lstat($path);
+    return undef if !defined($read) || !$closed || $read != $before[7]
+        || !@after || !@path_stat;
+    for my $field (0, 1, 2, 3, 4, 5, 7, 9, 10) {
+        return undef if $before[$field] != $after[$field]
+            || $before[$field] != $path_stat[$field];
+    }
+    return sha256_hex(join("\0", @before[0, 1, 7, 9, 10], $content));
+}
+
 sub _systemctl_with_timeout {
     my ($self, $timeout, @args) = @_;
     return (0, 'unavailable') if !defined($timeout) || ref($timeout) || $timeout !~ /\A[1-9][0-9]?\z/;
@@ -4503,13 +4919,11 @@ sub _remove_removed_data_files {
     return 0 if !$self->_secure_removed_account_directory($directory, $gid, 0, $uid);
     my @root_stat = $self->_removed_lstat($directory);
     return 0 if !@root_stat;
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 10_000;
+    my $names = $self->_scan_removed_directory($directory, 10_000);
+    return 0 if !defined($names);
     my $pending = 0;
     my $bytes = 0;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         if ($name eq '' || $name eq '..' || $name =~ m{/}) { $pending = 1; next; }
         my $path = File::Spec->catfile($directory, $name);
         my @stat = $self->_removed_lstat($path);
@@ -4550,12 +4964,10 @@ sub _remove_removed_backup_files {
         || ($directory_stat[5] != $gid && $directory_stat[5] != $self->{expected_owner_gid});
     return 0 if !$self->_secure_removed_backup_directory($username, $gid);
     return 0 if $self->_backup_transaction($directory, { name => $username, uid => $uid, gid => $gid })->status() ne 'ready';
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 16;
+    my $names = $self->_scan_removed_directory($directory, 16);
+    return 0 if !defined($names);
     my @validated_paths;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         my $path = File::Spec->catfile($directory, $name);
         my @stat = $self->_removed_lstat($path);
         my ($expected_gid, $mode, $max_size);
@@ -4594,10 +5006,8 @@ sub _remove_removed_config_files {
         || $directory_stat[4] != $self->{expected_owner_uid}
         || $directory_stat[5] != $self->{expected_owner_gid}
         || ($directory_stat[2] & 07777) != 0700;
-    opendir(my $handle, $directory) or return 0;
-    my @names = grep { $_ ne '.' && $_ ne '..' } readdir($handle);
-    my $closed = closedir($handle);
-    return 0 if !$closed || @names > 128;
+    my $names = $self->_scan_removed_directory($directory, 128);
+    return 0 if !defined($names);
     my %known = (
         'manifest.json' => [$gid, 0640, 4096],
         'redis.conf' => [$gid, 0640, 16384],
@@ -4608,7 +5018,7 @@ sub _remove_removed_config_files {
         '.operation.lock' => [$self->{expected_owner_gid}, 0600, 0],
     );
     my @removals;
-    for my $name (@names) {
+    for my $name (@{$names}) {
         my $expected = $known{$name};
         if (!defined($expected) && $name =~ /\A[.]tmp-[0-9]{1,10}-[0-9]{1,10}\z/) {
             $expected = [$self->{expected_owner_gid}, undef, 1_048_576];
@@ -4638,6 +5048,37 @@ sub _remove_removed_config_files {
         return 0 if !unlink($path);
     }
     return rmdir($directory) ? 1 : 0;
+}
+
+sub _next_removed_directory_entry {
+    my ($self, $handle, $directory) = @_;
+    return $self->{removed_readdir_call}->($handle, $directory)
+        if ref($self->{removed_readdir_call}) eq 'CODE';
+    return scalar(readdir($handle));
+}
+
+sub _scan_removed_directory {
+    my ($self, $directory, $limit) = @_;
+    opendir(my $handle, $directory) or return undef;
+    my @names;
+    my $seen = 0;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_removed_directory_entry($handle, $directory);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($handle);
+            return undef if $read_error || !$closed;
+            last;
+        }
+        if (++$seen > $limit + 2) {
+            closedir($handle);
+            return undef;
+        }
+        push @names, $name if $name ne '.' && $name ne '..';
+    }
+    return undef if @names > $limit;
+    return \@names;
 }
 
 sub _removed_lstat {
@@ -4733,7 +5174,7 @@ sub _acquire_reseller_quota_lock {
 }
 
 sub _acquire_instance_lock {
-    my ($self, $account, $existing_only) = @_;
+    my ($self, $account, $read_only) = @_;
     return undef if !_valid_account($account);
     my $directory = $self->_account_config_dir($account->{name});
     my @directory_stat = lstat($directory);
@@ -4742,7 +5183,7 @@ sub _acquire_instance_lock {
         || $directory_stat[5] != $account->{gid} || ($directory_stat[2] & 0027) != 0;
     my $path = File::Spec->catfile($directory, '.operation.lock');
     my $handle;
-    my $flags = $existing_only ? O_RDONLY | O_NOFOLLOW : O_RDWR | O_CREAT | O_NOFOLLOW;
+    my $flags = $read_only ? O_RDONLY | O_NOFOLLOW : O_RDWR | O_CREAT | O_NOFOLLOW;
     return undef if !sysopen($handle, $path, $flags, 0600);
     my @file_stat = stat($handle);
     my @path_stat = lstat($path);
