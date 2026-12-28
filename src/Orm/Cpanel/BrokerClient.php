@@ -465,7 +465,7 @@ final class BrokerClient
             if (!in_array($decoded['error'] ?? null, [
                 'invalid_request', 'not_authorized', 'operation_failed', 'not_configured', 'not_running',
                 'provider_policy_unavailable',
-                'backup_not_found', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress', 'backup_retention_failed',
+                'backup_not_found', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress', 'backup_retention_failed', 'backup_recovery_required',
                 'backup_storage_unavailable', 'restore_validation_unavailable', 'restore_failed',
                 'restore_rollback_failed', 'rate_limited',
             ], true)) {
@@ -491,7 +491,7 @@ final class BrokerClient
                 'configuration_unavailable', 'configuration_failed', 'configuration_storage_unavailable',
                 'configuration_uncertain',
                 'auth_generation_failed', 'auth_rotation_failed', 'auth_disable_failed', 'auth_recovery_required',
-                'backup_failed', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress', 'backup_retention_failed',
+                'backup_failed', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress', 'backup_retention_failed', 'backup_recovery_required',
                 'backup_storage_unavailable',
                 'metrics_history_unavailable',
             ], true)) {
@@ -1570,7 +1570,7 @@ final class BrokerClient
                 if (!is_string($error) || !in_array($error, [
                     'invalid_request', 'not_authorized', 'operation_failed', 'account_unavailable', 'not_configured',
                     'not_running', 'backup_not_found', 'backup_failed', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress',
-                    'backup_retention_failed', 'backup_storage_unavailable', 'restore_validation_unavailable',
+                    'backup_retention_failed', 'backup_recovery_required', 'backup_storage_unavailable', 'restore_validation_unavailable',
                     'restore_failed', 'restore_rollback_failed', 'rate_limited',
                 ], true)) {
                     return null;
@@ -2424,7 +2424,7 @@ final class BrokerClient
         if (!in_array($keys, $allowedKeySets, true)
             || !in_array($decoded['error'] ?? null, [
                 'invalid_request', 'not_authorized', 'operation_failed', 'account_unavailable', 'backend_unavailable',
-                'backup_storage_unavailable', 'migration_failed', 'migration_pause_failed', 'migration_recovery_required',
+                'backup_storage_unavailable', 'backup_recovery_required', 'migration_failed', 'migration_pause_failed', 'migration_recovery_required',
                 'migration_rollback_failed', 'migration_state_unavailable', 'migration_timeout', 'migration_unsupported',
                 'migration_validation_failed', 'migration_validation_unavailable', 'migration_snapshot_failed',
                 'not_configured', 'not_running', 'operation_in_progress', 'rate_limited',
@@ -2605,7 +2605,7 @@ final class BrokerClient
             || !in_array($decoded['error'] ?? null, [
                 'invalid_request', 'not_authorized', 'operation_failed', 'account_unavailable', 'not_configured',
                 'not_running', 'backup_not_found', 'backup_failed', 'backup_invalid', 'backup_validation_unavailable', 'backup_in_progress',
-                'backup_retention_failed', 'backup_storage_unavailable', 'restore_validation_unavailable',
+                'backup_retention_failed', 'backup_recovery_required', 'backup_storage_unavailable', 'restore_validation_unavailable',
                 'restore_failed', 'restore_rollback_failed', 'rate_limited',
             ], true)) {
             return null;

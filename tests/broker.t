@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Errno qw(ENOSPC);
+use Errno qw(EIO ENOSPC);
 use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
@@ -1744,6 +1744,11 @@ is($migration_unit_state, 'active', 'leave the verified Valkey service running')
 my $backup_root_path = "$data_instances/.orm-backups";
 my $account_backup_path = "$backup_root_path/ormtest";
 my $backup_create_frame = JSON::PP->new->canonical(1)->encode({ operation => 'backup.create', version => 1 }) . "\n";
+{
+    local *Orm::Broker::InstanceManager::_sync_backup_parent = sub { return 0; };
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_storage_unavailable',
+        'refuse first snapshot when backup parent directory entries cannot be synced');
+}
 my $created_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $backup_create_frame, $account->{uid}, $resolver, $manager,
 ));
@@ -1778,6 +1783,140 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'retain only the three most recent account snapshots');
 ok(!(grep { $_->{id} eq $created_backup->{backup}->{id} } @{$listed_backups->{backups}}),
     'remove the oldest snapshot only after its replacements complete');
+my @transaction_baseline = map { $_->{id} } @{$listed_backups->{backups}};
+my %transaction_sizes = map { $_->{id} => $_->{size_bytes} } @{$listed_backups->{backups}};
+{
+    my $next = \&Orm::Broker::BackupTransaction::_next_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'partial transaction directory read fails closed instead of hiding journal or stage residue');
+}
+{
+    my $next = \&Orm::Broker::InstanceManager::_next_backup_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_storage_unavailable',
+        'partial snapshot directory read cannot return a truncated backup listing');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'transaction directory scan rejects more than the bounded number of entries');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    ok(!defined($manager->_read_backup_entries($account_backup_path, $account)),
+        'snapshot directory scan rejects excessive entries before returning an empty listing');
+}
+ok($manager->dispatch('backup.list', $account)->{success},
+    'normal backup listing recovers after injected directory read failures');
+my %transaction_bytes;
+for my $id (@transaction_baseline) {
+    open(my $saved, '<', "$account_backup_path/$id") or die "read isolated snapshot: $!";
+    binmode($saved);
+    $transaction_bytes{$id} = do { local $/; <$saved> };
+    close($saved) or die "close isolated snapshot: $!";
+}
+for my $fault_point (qw(stage_fsync publish_rename retire_rename receipt_write)) {
+    my $injected = 0;
+    {
+        local $manager->{backup_fault} = sub {
+            my ($point) = @_;
+            if ($point eq $fault_point) {
+                $injected++;
+                die "isolated backup transaction fault\n";
+            }
+        };
+        my $response = $manager->dispatch('backup.create', $account);
+        ok(!$response->{success} && $injected == 1,
+            "fault at $fault_point interrupts backup without a success receipt");
+    }
+    open(my $fault_journal, '<', "$account_backup_path/.backup-transaction.json")
+        or die "read interrupted backup journal: $!";
+    my $fault_record = JSON::PP->new->decode(do { local $/; <$fault_journal> });
+    close($fault_journal) or die "close interrupted backup journal: $!";
+    ok(!defined($fault_record->{preserve_id}),
+        "fault at $fault_point records an ordinary backup without a restore preserve target");
+    is_deeply($fault_record->{retire}, [$transaction_baseline[-1]],
+        "fault at $fault_point retains the retirement plan written before the backup CLI");
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        "fault at $fault_point exposes read-only recovery state");
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_recovery_required',
+        "fault at $fault_point blocks an automatic second backup");
+    is($manager->dispatch('backup.restore', $account, undef, undef, $transaction_baseline[0])->{error},
+        'backup_recovery_required', "fault at $fault_point blocks restore before data mutation");
+    for my $id (@transaction_baseline) {
+        my $original = "$account_backup_path/$id";
+        my $retired = "$account_backup_path/.retired-$id";
+        my $present = -f $original ? $original : $retired;
+        ok(-f $present && -s $present == $transaction_sizes{$id},
+            "fault at $fault_point preserves old snapshot bytes for $id");
+        rename($retired, $original) or die "restore isolated fixture: $!" if $present eq $retired;
+    }
+    opendir(my $transaction_dir, $account_backup_path) or die "open isolated fixture: $!";
+    my @residue = grep { /\A(?:[.]snapshot-|[.]retired-|[.]backup-txn-|[.]backup-transaction[.]json|snapshot-)/ }
+        readdir($transaction_dir);
+    closedir($transaction_dir) or die "close isolated fixture: $!";
+    my %baseline = map { $_ => 1 } @transaction_baseline;
+    for my $name (@residue) {
+        next if $baseline{$name};
+        unlink("$account_backup_path/$name") or die "clear isolated fixture residue: $!";
+    }
+    my $after_recovery = $manager->dispatch('backup.list', $account);
+    ok($after_recovery->{success} && @{$after_recovery->{backups}} == 3,
+        "isolated fixture reconciliation restores prior backup listing after $fault_point");
+}
+my $orphan_restore = "$account_backup_path/.restore-99999999-deadbeef.tmp";
+open(my $orphan_file, '>', $orphan_restore) or die "create isolated orphan restore stage: $!";
+print {$orphan_file} 'partial restore stage';
+close($orphan_file) or die "close isolated orphan restore stage: $!";
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+    'legacy backup directory with an orphan restore stage requires review');
+unlink($orphan_restore) or die "clear isolated orphan restore stage: $!";
+ok($manager->dispatch('backup.list', $account)->{success},
+    'legacy backup directory without a journal or residue remains readable');
+{
+    local $manager->{backup_fault} = sub {
+        die "isolated final fsync fault\n" if $_[0] eq 'retirement_fsync';
+    };
+    ok(!$manager->dispatch('backup.create', $account)->{success},
+        'interrupted final retirement sync cannot report backup success');
+}
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+    'durable receipt without final clean phase still blocks new work even after retired names disappear');
+open(my $final_journal, '<', "$account_backup_path/.backup-transaction.json")
+    or die "read isolated final journal: $!";
+my $final_record = JSON::PP->new->decode(do { local $/; <$final_journal> });
+close($final_journal) or die "close isolated final journal: $!";
+is($final_record->{phase}, 'complete', 'final fsync fault preserves an inspectable durable receipt');
+for my $id (@transaction_baseline) {
+    next if -f "$account_backup_path/$id";
+    open(my $restore_old, '>', "$account_backup_path/$id") or die "rebuild isolated fixture: $!";
+    binmode($restore_old);
+    print {$restore_old} $transaction_bytes{$id} or die "write isolated fixture: $!";
+    close($restore_old) or die "close isolated fixture: $!";
+    chown($<, $account->{gid}, "$account_backup_path/$id")
+        && chmod(0640, "$account_backup_path/$id") or die "secure isolated fixture: $!";
+}
+unlink("$account_backup_path/$final_record->{backup_id}") or die "remove isolated new snapshot: $!";
+unlink("$account_backup_path/.backup-transaction.json") or die "remove isolated receipt: $!";
+ok($manager->dispatch('backup.list', $account)->{success},
+    'isolated fixture resumes normal listing after explicit reconciliation');
 my $excess_backup_id = sprintf('snapshot-%010d-deadbeef.rdb', time);
 my $excess_backup_path = "$account_backup_path/$excess_backup_id";
 open(my $excess_backup, '>', $excess_backup_path) or die "create excess backup fixture: $!";
@@ -1848,6 +1987,21 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3
     && (grep { $_->{id} eq $restore_id } @{$listed_backups->{backups}})
     && (grep { $_->{id} eq $restored->{safety_backup_id} } @{$listed_backups->{backups}}),
     'retain both the selected snapshot and safety snapshot within the three-backup limit');
+open(my $restore_journal, '<', "$account_backup_path/.backup-transaction.json")
+    or die "read restore transaction journal: $!";
+my $restore_record = JSON::PP->new->decode(do { local $/; <$restore_journal> });
+close($restore_journal) or die "close restore transaction journal: $!";
+is($restore_record->{preserve_id}, $restore_id,
+    'durably identify the selected snapshot that restore must preserve');
+my %restore_retained = map { $_->{id} => 1 } @{$listed_backups->{backups}};
+is_deeply([sort @{$restore_record->{retire}}],
+    [sort grep { !$restore_retained{$_} } @{$restore_record->{baseline}}],
+    'durably record the exact baseline snapshots retired by the restore safety backup');
+my $restore_transaction = $manager->_backup_transaction($account_backup_path, $account);
+is($restore_transaction->_valid_record({ %{$restore_record}, preserve_id => 'snapshot-0000000000-00000000.rdb' }), 0,
+    'reject a journal that preserves a snapshot absent from its baseline');
+is($restore_transaction->_valid_record({ %{$restore_record}, retire => [$restore_id] }), 0,
+    'reject a journal that retires the selected restore snapshot');
 is_deeply($restore_audit[-1], [$account->{uid}, 'ormtest', $restore_id, $restored->{safety_backup_id}, 'success', 'running'],
     'audit restore actor, account, snapshot IDs, result, and service state');
 my $missing_restore = $manager->dispatch('backup.restore', $account, undef, undef, 'snapshot-0000000000-00000000.rdb');
@@ -1889,6 +2043,26 @@ ok($manager->dispatch('backup.create', $account)->{success}, 'create the next sn
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'retain the existing instance snapshot policy captured when it was provisioned');
+{
+    package Local::OneBackupRetentionPolicy;
+    sub effective_for { return { mode => 'enforce', backup_retention => 1 }; }
+}
+my $legacy_one_manifest = { %{$manager->_read_manifest($account)}, version => 1 };
+my $journal_before_one = do {
+    open(my $fh, '<', "$account_backup_path/.backup-transaction.json") or die "read journal fixture: $!";
+    my $bytes = do { local $/; <$fh> };
+    close($fh) or die "close journal fixture: $!";
+    $bytes;
+};
+{
+    local $manager->{provider_policy} = bless {}, 'Local::OneBackupRetentionPolicy';
+    is($manager->_create_backup_locked($account, $legacy_one_manifest, $account_backup_path, $restore_id)->{error},
+        'backup_retention_failed', 'reject a one-snapshot restore policy before any safety backup mutation');
+}
+open(my $after_one, '<', "$account_backup_path/.backup-transaction.json") or die "read journal fixture: $!";
+is(do { local $/; <$after_one> }, $journal_before_one,
+    'one-snapshot preflight leaves the previous durable receipt unchanged');
+close($after_one) or die "close journal fixture: $!";
 unlink($retention_policy_path) or die "remove retention policy fixture: $!";
 my $metrics = $manager->dispatch('instance.metrics', $account);
 ok($metrics->{success}, 'collect current metrics for the running account instance');

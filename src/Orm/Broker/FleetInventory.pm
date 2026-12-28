@@ -220,7 +220,7 @@ sub backup {
     }
 
     my $error = defined($result->{error}) && !ref($result->{error})
-        && $result->{error} =~ /\A(?:invalid_request|operation_failed|not_configured|not_running|backup_not_found|backup_failed|backup_invalid|backup_validation_unavailable|backup_in_progress|backup_retention_failed|backup_storage_unavailable|restore_validation_unavailable|restore_failed|restore_rollback_failed|rate_limited)\z/
+        && $result->{error} =~ /\A(?:invalid_request|operation_failed|not_configured|not_running|backup_not_found|backup_failed|backup_invalid|backup_validation_unavailable|backup_in_progress|backup_retention_failed|backup_recovery_required|backup_storage_unavailable|restore_validation_unavailable|restore_failed|restore_rollback_failed|rate_limited)\z/
         ? $result->{error} : 'operation_failed';
     my $safety_id = _valid_backup_id($result->{safety_backup_id}) ? $result->{safety_backup_id} : undef;
     my $audited = _audit_event($self, 0, $username, $action, $error, 'unavailable');
@@ -819,7 +819,7 @@ sub migrate {
     }
 
     my %allowed_errors = map { $_ => 1 } qw(
-        account_unavailable backend_unavailable backup_storage_unavailable invalid_request
+        account_unavailable backend_unavailable backup_storage_unavailable backup_recovery_required invalid_request
         migration_failed migration_pause_failed migration_recovery_required migration_rollback_failed
         migration_state_unavailable migration_timeout migration_unsupported migration_validation_failed
         migration_validation_unavailable migration_snapshot_failed not_configured not_running
