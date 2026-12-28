@@ -62,7 +62,13 @@ The audit log at `/var/cpanel/orm/updates/update-audit.jsonl` contains fixed met
 
 ## Outer maintenance recovery
 
-The maintenance journal protects the broker/WHM admission barrier and records the original broker and ORM timer states while a maintenance-required release is applied. If the coordinator reports recovery required, do not remove its marker, start the broker, or queue another update manually. First inspect the file transaction state using the steps above. If a `transaction.*` workspace remains, complete its separately verified recovery with `recover-release.sh`; maintenance recovery refuses to proceed while a file transaction remains.
+The maintenance journal protects the broker/WHM admission barrier and records the original broker and ORM timer states while a maintenance-required release is applied. If the coordinator reports recovery required, do not remove its marker, start the broker, or queue another update manually. First inspect the file transaction state using the steps above. If a `transaction.*` workspace remains, maintenance recovery refuses to proceed while it exists. An already recovery-required maintenance journal and marker require the separate `--confirm-maintenance` mode with the exact transaction and update job IDs. This mode binds the retained preview, file actions, installed/candidate versions, artifact digest, and timer enablement inventory to the journal. It requires the broker and fleet worker to be stopped, audits the fleet job store, and holds both exclusive locks through rollback. It leaves the maintenance marker and stopped timers in place for the outer recovery command. Ordinary `--confirm` remains limited to direct updates without a maintenance marker.
+
+```sh
+sudo bash /usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh --confirm-maintenance transaction.ID JOB_ID
+```
+
+The installed journal tool must support this mode and still pass its integrity checks. If partial replacement left the journal tool unavailable or incompatible, recovery fails closed; preserve the workspace and use the exact reviewed source revision or a host snapshot with administrator review. This path remains gated on isolated interruption tests and a disposable cPanel release installation.
 
 After the file transaction is resolved, use the installed root-only command with the exact 32-character update job ID shown by the sanitized WHM job status:
 
