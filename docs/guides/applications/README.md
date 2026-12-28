@@ -1,8 +1,10 @@
 # Application connection guides
 
-These guides show how an application can use an ORM-managed Redis-compatible instance after its cPanel owner has configured the connection. ORM provides service controls and connection values; the application still needs a compatible client and its own Redis integration.
+These guides show how an application can use a Redis-compatible instance shown in ORM after its cPanel owner has configured the connection. ORM displays connection values and available service controls; the application still needs a compatible client and its own Redis integration.
 
-Use the Unix socket path (and port `0` where the client requires one), database, and AUTH state shown in the account's ORM screen. AUTH is optional and off by default; when enabled, use the generated password from the successful cPanel rotation response through the application's protected configuration. Examples use placeholders only. Keep credentials out of source control, URLs, browser storage, and support logs. Confirm the exact keys supported by the application's installed version before deploying.
+For a direct ORM-managed instance, use the Unix socket path (and port `0` where the client requires one), database, and AUTH state shown in the account's ORM screen. Direct-instance AUTH is optional and off by default; when enabled, use the one-time password from a successful cPanel rotation response through the application's protected configuration.
+
+For an existing cPanel EA Podman Redis or Valkey container, ORM provides socket and database templates but does not assess the container's AUTH setting or display its password. Verify AUTH with the account or container owner and configure a required password in the application's protected settings. An ORM PING result does not verify the application's connection configuration. Examples use placeholders only. Keep credentials out of source control, URLs, browser storage, and support logs. Confirm the exact keys supported by the application's installed version before deploying.
 
 ## Guides
 

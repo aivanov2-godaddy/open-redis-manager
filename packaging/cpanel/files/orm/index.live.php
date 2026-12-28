@@ -410,9 +410,11 @@ $errorMessages = [
     'storage_unavailable' => 'The cache could not be initialized because its private storage is unavailable.',
     'backup_failed' => 'The snapshot transfer did not complete. No new backup was kept.',
     'backup_invalid' => 'The generated snapshot did not pass validation and was discarded.',
+    'backup_validation_unavailable' => 'The installed Redis-compatible RDB checker is unavailable. No new snapshot was kept; contact your hosting provider.',
     'backup_in_progress' => 'A backup is already running for this cache. Wait before starting another.',
     'backup_retention_failed' => 'The new snapshot was saved, but ORM could not remove older backups. Contact your hosting provider.',
-    'backup_storage_unavailable' => 'Backup storage is unavailable or failed security checks. Contact your hosting provider.',
+    'backup_recovery_required' => 'A previous backup was interrupted. Ask your hosting provider to review the backup transaction before retrying.',
+            'backup_storage_unavailable' => 'Backup storage is unavailable or failed security checks. Contact your hosting provider.',
     'backup_not_found' => 'That snapshot is no longer available. Refresh the page and choose a listed snapshot.',
     'restore_validation_unavailable' => 'The installed Redis-compatible RDB checker is unavailable. No restore was applied; contact your hosting provider.',
     'restore_failed' => 'The restore did not complete. ORM attempted to keep the cache available and retained a safety snapshot; check the current status before trying again.',
@@ -797,6 +799,7 @@ try {
                       <h4><?= htmlspecialchars(ucfirst($podmanCache['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> · cPanel container <?= htmlspecialchars($podmanCache['container'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h4>
                       <p><strong>Status:</strong> <?= htmlspecialchars(ucfirst(str_replace('-', ' ', $podmanCache['status'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?= $podmanCache['version'] !== null ? ' · version ' . htmlspecialchars($podmanCache['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') : '' ?></p>
                       <p><strong>Private socket:</strong> <code><?= htmlspecialchars($podmanCache['socket_path'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></p>
+                      <p class="orm-note"><strong>Container AUTH is not assessed.</strong> These examples are socket and database templates. Verify this container's AUTH settings with the account owner. If it requires a password, configure that credential in each application's protected settings. ORM does not display a container password, and a PING result does not verify application connection settings.</p>
                       <?php if ($podmanCache['status'] === 'socket-missing'): ?>
                         <p class="orm-note">The container is installed for this account, but its socket is absent. Start it before using the connection examples.</p>
                       <?php elseif ($podmanCache['status'] === 'reachable'): ?>
