@@ -15,6 +15,8 @@ use Orm::Broker::Handler;
 use Orm::Broker::PeerCredentials;
 use Orm::Broker::InstanceManager;
 use Orm::Broker::FleetInventory;
+use Orm::Broker::MaintenanceWorker;
+use Orm::Broker::MaintenanceDenialAudit;
 use Orm::Broker::ProviderPolicy;
 use Orm::Broker::ProviderEventConfig;
 use Orm::Broker::ProviderEventQueue;
@@ -25,6 +27,7 @@ my $MAX_CLIENTS = 64;
 my $CLIENT_TIMEOUT_SECONDS = 5;
 my $IDENTITY_RATE_LIMIT_PER_SECOND = 16;
 my $MUTATION_RATE_LIMIT_PER_SECOND = 2;
+my $MAINTENANCE_REQUEST_DEADLINE_SECONDS = 12;
 
 sub run {
     my ($class, %args) = @_;
@@ -98,10 +101,63 @@ sub run {
     my %clients;
     my %rates;
     my $last_rate_prune = clock_gettime(CLOCK_MONOTONIC);
+    my ($maintenance_worker, $maintenance_pending, $maintenance_state);
+    my $denial_budget = Orm::Broker::MaintenanceDenialAudit->new();
+    # Spawn before serving any client. A failed or dead audit worker never
+    # changes a rejection response; retries run only on an idle event-loop
+    # tick after cooldown, never in the denied request path.
+    my $denial_worker = Orm::Broker::MaintenanceDenialAudit->spawn(sub {
+        return _acquire_maintenance_admission(
+            $maintenance_lock_path, $maintenance_marker_path, 0, 0
+        );
+    });
+    my $denial_pending;
+    my $denial_next_spawn = clock_gettime(CLOCK_MONOTONIC) + 60;
 
     while (1) {
         my $now = clock_gettime(CLOCK_MONOTONIC);
+        if ($denial_pending && $now >= $denial_pending->{deadline}) {
+            $selector->remove($denial_worker->{socket}) if defined($denial_worker->{socket});
+            $denial_worker->stop();
+            $denial_pending = undef;
+            $denial_budget->cooldown($now);
+            $denial_next_spawn = $now + 60;
+        }
+        if ($denial_worker && !$denial_pending && $denial_worker->reap()) {
+            $denial_worker = undef;
+            $denial_budget->cooldown($now);
+            $denial_next_spawn = $now + 60;
+        }
+        if (!$denial_worker && !$denial_pending && !$maintenance_pending
+            && $now >= $denial_next_spawn) {
+            # The worker proves all inherited FDs closed before its gate is
+            # released, including clients held open across this idle tick.
+            $denial_worker = Orm::Broker::MaintenanceDenialAudit->spawn(sub {
+                return _acquire_maintenance_admission(
+                    $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                );
+            });
+            $denial_next_spawn = clock_gettime(CLOCK_MONOTONIC) + 60;
+        }
+        if ($maintenance_pending && $now >= $maintenance_pending->{deadline}) {
+            $selector->remove($maintenance_worker->{socket}) if defined($maintenance_worker->{socket});
+            $maintenance_worker->stop();
+            _maintenance_failed($selector, \%clients, $maintenance_pending);
+            $maintenance_pending = undef;
+            $maintenance_state = undef;
+        }
+        if ($maintenance_worker && !$maintenance_pending && $maintenance_worker->reap()) {
+            $maintenance_worker = undef;
+            $maintenance_state = undef;
+        }
+        if ($denial_worker && !$denial_pending && !$maintenance_pending
+            && $denial_budget->root_pending($now)) {
+            _queue_maintenance_denial_audit($selector, $denial_budget,
+                $denial_worker, \$denial_pending, \$denial_next_spawn,
+                0, 'R', $now);
+        }
         for my $fd (keys %clients) {
+            next if $maintenance_pending && $fd == $maintenance_pending->{fd};
             if ($now - $clients{$fd}->{accepted_at} > $CLIENT_TIMEOUT_SECONDS) {
                 _close_client($selector, \%clients, $fd);
             }
@@ -109,6 +165,51 @@ sub run {
 
         my @readable = $selector->can_read(0.1);
         for my $ready (@readable) {
+            next if !defined(fileno($ready));
+            if ($denial_pending && defined($denial_worker->{socket})
+                && fileno($ready) == fileno($denial_worker->{socket})) {
+                my ($status, $reply) = $denial_worker->read_reply();
+                next if $status eq 'pending';
+                $selector->remove($denial_worker->{socket});
+                if ($status ne 'ready' || $reply !~ /\A[AF]\n\z/
+                    || clock_gettime(CLOCK_MONOTONIC) >= $denial_pending->{deadline}
+                    || !$denial_worker->acknowledge_reply()) {
+                    $denial_worker->stop();
+                    $denial_budget->cooldown(clock_gettime(CLOCK_MONOTONIC));
+                    $denial_next_spawn = clock_gettime(CLOCK_MONOTONIC) + 60;
+                }
+                $denial_pending = undef;
+                next;
+            }
+            if ($maintenance_pending && defined($maintenance_worker->{socket})
+                && fileno($ready) == fileno($maintenance_worker->{socket})) {
+                my ($status, $reply) = $maintenance_worker->read_reply();
+                next if $status eq 'pending';
+                my $validated = $status eq 'ready' && clock_gettime(CLOCK_MONOTONIC) < $maintenance_pending->{deadline}
+                    ? Orm::Broker::MaintenanceWorker->validate_reply(
+                        $reply, $maintenance_pending->{request}, $maintenance_state)
+                    : undef;
+                $selector->remove($maintenance_worker->{socket});
+                if (!$validated) {
+                    $maintenance_worker->stop();
+                    _maintenance_failed($selector, \%clients, $maintenance_pending);
+                    $maintenance_state = undef;
+                } else {
+                    $maintenance_state = $validated->{state};
+                    _write_and_close_encoded($selector, \%clients,
+                        $maintenance_pending->{fd}, $validated->{raw});
+                    # The child retains shared update admission until the
+                    # parent has handled the client reply. A failed ACK
+                    # retires its private cursor and releases the lock by
+                    # killing the confirmed worker group.
+                    if ($validated->{retire} || !$maintenance_worker->acknowledge_reply()) {
+                        $maintenance_worker->stop();
+                        $maintenance_state = undef;
+                    }
+                }
+                $maintenance_pending = undef;
+                next;
+            }
             if (fileno($ready) == fileno($server)) {
                 my $client = $server->accept();
                 next if !$client;
@@ -157,14 +258,32 @@ sub run {
                     });
                     next;
                 }
-                my $admission_lock = _acquire_maintenance_admission(
-                    $maintenance_lock_path, $maintenance_marker_path, 0, 0
-                );
-                if (!defined($admission_lock)) {
-                    _close_client($selector, \%clients, $fd);
+                # Other handlers may block in NSS or systemd. While a page is
+                # pending, serve only bounded rejection frames so the parent's
+                # monotonic worker deadline remains authoritative.
+                if ($maintenance_pending) {
+                    _write_and_close($selector, \%clients, $fd, {
+                        error => 'operation_in_progress', success => JSON::PP::false, version => 1,
+                    });
                     next;
                 }
                 my $peer_uid = $clients{$fd}->{uid};
+                my $maintenance_request = $request->{operation}
+                    =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/;
+                my $root_maintenance = $peer_uid == 0 && $maintenance_request;
+                my $maintenance_deadline = $root_maintenance
+                    ? clock_gettime(CLOCK_MONOTONIC) + $MAINTENANCE_REQUEST_DEADLINE_SECONDS
+                    : undef;
+                # Fleet pages acquire admission in their bounded child;
+                # denied maintenance audits do so in the private audit child.
+                # Other operations keep the existing parent-side fence.
+                my $admission_lock = $maintenance_request ? undef : _acquire_maintenance_admission(
+                    $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                );
+                if (!$maintenance_request && !defined($admission_lock)) {
+                    _close_client($selector, \%clients, $fd);
+                    next;
+                }
                 my $limit = $request->{operation} eq 'identity'
                     ? $IDENTITY_RATE_LIMIT_PER_SECOND
                     : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.backup.plan' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
@@ -210,12 +329,18 @@ sub run {
                 my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.maintenance\.(?:start|next|cancel)|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.transport\.status|fleet\.settings\.(?:preview|apply)|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
                 if (!_rate_allowed(\%rates, $peer_uid, $now, $limit, $root_read, $rate_window, $rate_bucket)) {
+                    if ($maintenance_request) {
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'rate_limited', success => JSON::PP::false, version => 1,
+                        });
+                        _queue_maintenance_denial_audit($selector, $denial_budget,
+                            $denial_worker, \$denial_pending, \$denial_next_spawn,
+                            $peer_uid, 'R', clock_gettime(CLOCK_MONOTONIC));
+                        next;
+                    }
                     if ($request->{operation} eq 'fleet.diagnostics') {
                         my $action = 'diagnostics.' . $request->{command_class};
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, $action) }
-                            if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
-                    } elsif ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
-                        eval { $fleet_inventory->audit_rate_limited($peer_uid, 'global', 'maintenance.scan') }
                             if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_rate_limited') };
                     } elsif ($request->{operation} eq 'fleet.support_export') {
                         eval { $fleet_inventory->audit_rate_limited($peer_uid, $request->{username}, 'diagnostics.export') }
@@ -245,7 +370,16 @@ sub run {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'rate_limited', success => JSON::PP::false, version => 1,
                     });
-                    close($admission_lock);
+                    close($admission_lock) if defined($admission_lock);
+                    next;
+                }
+                if ($maintenance_request && !$root_maintenance) {
+                    _write_and_close($selector, \%clients, $fd, {
+                        error => 'not_authorized', success => JSON::PP::false, version => 1,
+                    });
+                    _queue_maintenance_denial_audit($selector, $denial_budget,
+                        $denial_worker, \$denial_pending, \$denial_next_spawn,
+                        $peer_uid, 'D', clock_gettime(CLOCK_MONOTONIC));
                     next;
                 }
                 if ($request->{operation} =~ /\Afleet\.backup\.batch\./) {
@@ -256,6 +390,48 @@ sub run {
                             if !_rate_allowed(\%rates, $peer_uid, $now, 1, $root_read, 60, $bucket);
                     }
                     $request->{rate_limited_targets} = \%rate_limited;
+                }
+                if ($root_maintenance) {
+                    if (clock_gettime(CLOCK_MONOTONIC) >= $maintenance_deadline) {
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'operation_failed', success => JSON::PP::false, version => 1,
+                        });
+                        next;
+                    }
+                    if (!$maintenance_worker) {
+                        $maintenance_worker = Orm::Broker::MaintenanceWorker->spawn(sub {
+                            my $worker_resolver = Orm::Broker::AccountResolver->new(account_root => $account_root);
+                            my $worker_policy = Orm::Broker::ProviderPolicy->new();
+                            my $worker_manager = Orm::Broker::InstanceManager->new(
+                                resolver => $worker_resolver, provider_policy => $worker_policy,
+                                quota_lock_path => "$runtime_dir/reseller-quota.lock",
+                            );
+                            return Orm::Broker::FleetInventory->new(
+                                resolver => $worker_resolver, instance_manager => $worker_manager,
+                                provider_policy => $worker_policy,
+                            );
+                        }, sub {
+                            return _acquire_maintenance_admission(
+                                $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                            );
+                        });
+                    }
+                    if (!$maintenance_worker || $maintenance_worker->{dead}
+                        || clock_gettime(CLOCK_MONOTONIC) >= $maintenance_deadline
+                        || !$maintenance_worker->send_request($frame)) {
+                        $maintenance_worker->stop() if $maintenance_worker;
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'operation_failed', success => JSON::PP::false, version => 1,
+                        });
+                        $maintenance_state = undef;
+                        next;
+                    }
+                    $selector->remove($clients{$fd}->{socket});
+                    $selector->add($maintenance_worker->{socket});
+                    $maintenance_pending = {
+                        fd => $fd, request => $request, deadline => $maintenance_deadline,
+                    };
+                    next;
                 }
                 my $response = Orm::Broker::Handler->handle_frame(
                     $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
@@ -478,6 +654,27 @@ sub _rate_allowed {
     return 1;
 }
 
+sub _queue_maintenance_denial_audit {
+    my ($selector, $budget, $worker, $pending, $next_spawn, $uid, $kind, $now) = @_;
+    $budget->reserve_root($now) if $uid == 0 && $kind eq 'R';
+    my $queued = $uid == 0
+        ? $budget->queue_root($worker, $now, $$pending)
+        : $budget->queue($worker, $uid, $kind, $now, $$pending);
+    if ($queued == 1) {
+        if ($selector->add($worker->{socket})) {
+            $$pending = { deadline => clock_gettime(CLOCK_MONOTONIC)
+                + $MAINTENANCE_REQUEST_DEADLINE_SECONDS };
+            return;
+        }
+        $queued = -1;
+    }
+    if ($queued < 0 && $worker) {
+        $worker->stop();
+        $budget->cooldown($now);
+        $$next_spawn = $now + 60;
+    }
+}
+
 sub _rate_bucket_for {
     my ($request, $fallback_bucket) = @_;
     return $fallback_bucket if ref($request) ne 'HASH';
@@ -527,6 +724,7 @@ sub _write_and_close {
 sub _write_and_close_encoded {
     my ($selector, $clients, $fd, $response) = @_;
     if (defined($response) && exists($clients->{$fd})) {
+        local $SIG{PIPE} = 'IGNORE';
         my $socket = $clients->{$fd}->{socket};
         my $written = syswrite($socket, $response);
         if (defined($written) && $written < length($response)) {
@@ -540,6 +738,13 @@ sub _write_and_close_encoded {
         }
     }
     _close_client($selector, $clients, $fd);
+}
+
+sub _maintenance_failed {
+    my ($selector, $clients, $pending) = @_;
+    _write_and_close($selector, $clients, $pending->{fd}, {
+        error => 'operation_failed', success => JSON::PP::false, version => 1,
+    });
 }
 
 sub _close_client {

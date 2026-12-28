@@ -109,10 +109,17 @@ is_deeply($audit[0], [0, 'global', 'maintenance.scan', 'started', 'unavailable']
     'start audit has fixed metadata and no account name');
 is(scalar @Local::MaintenanceRows::BATCHES, 1, 'one manager call per page');
 is(scalar @{$Local::MaintenanceRows::BATCHES[0]}, 16, 'manager batch is capped');
+my $lost_start = $inventory->maintenance_start();
+is_deeply($lost_start, $start, 'retrying a lost Start replays the first page');
+is(scalar @Local::MaintenanceRows::BATCHES, 1, 'replayed Start does not rescan accounts');
 
-my $wrong = $inventory->maintenance_next('f' x 32);
+my $wrong = $inventory->maintenance_next('f' x 32, $start->{scanned});
 is($wrong->{error}, 'job_unavailable', 'another job ID cannot advance this scan');
-my $end = $inventory->maintenance_next($start->{job_id});
+my $future = $inventory->maintenance_next($start->{job_id}, $start->{scanned} + 1);
+is($future->{error}, 'invalid_request', 'future cursor cannot advance the scan');
+unlike(JSON::PP->new->encode($future), qr/acct0[1-9]/,
+    'a rejected cursor discloses no candidate rows');
+my $end = $inventory->maintenance_next($start->{job_id}, $start->{scanned});
 is($end->{scanned}, 20, 'second page finishes the bounded inventory');
 is($end->{counts}->{identity_unavailable}, 4, 'reused, missing, and symlinked accounts remain unknown');
 is_deeply($end->{entries}, [], 'unverified identities do not appear in account rows');
@@ -120,25 +127,52 @@ unlike(JSON::PP->new->encode($end), qr/link01/, 'symlink candidate name is never
 is($end->{coverage}, 'partial', 'completed scan with evidence gaps remains partial');
 is_deeply($audit[-1], [0, 'global', 'maintenance.scan', 'partial', 'unavailable'],
     'completion audit contains only fixed outcome');
+my $completed_audits = scalar @audit;
+is_deeply($inventory->maintenance_next($start->{job_id}, $start->{scanned}), $end,
+    'retrying a lost final page returns the exact page');
+is(scalar @audit, $completed_audits, 'final-page replay does not repeat the audit');
+is($inventory->maintenance_next($start->{job_id}, 0)->{error}, 'invalid_request',
+    'stale cursor cannot skip to a later page');
 
 my $restart = $inventory->maintenance_start();
 isnt($restart->{job_id}, $start->{job_id}, 'finished scan yields a fresh job');
 my $resumed = $inventory->maintenance_start();
-is($resumed->{job_id}, $restart->{job_id}, 'concurrent start resumes rather than replaces active job');
+is_deeply($resumed, $restart, 'concurrent first-page Start replays without advancement');
 my $cancel = $inventory->maintenance_cancel($restart->{job_id});
 ok($cancel->{cancelled}, 'cancel clears only the in-memory job');
-is($inventory->maintenance_next($restart->{job_id})->{error}, 'job_unavailable',
+is($inventory->maintenance_next($restart->{job_id}, $restart->{scanned})->{error}, 'job_unavailable',
     'cancelled job cannot be reused');
 
 my $expiring = $inventory->maintenance_start();
 $clock += 3601;
-is($inventory->maintenance_next($expiring->{job_id})->{error}, 'job_expired',
+is($inventory->maintenance_next($expiring->{job_id}, $expiring->{scanned})->{error}, 'job_expired',
     'expired job fails closed');
 $clock = 1000;
 my $changing = $inventory->maintenance_start();
 make_path("$root/new_candidate", { mode => 0700 });
-is($inventory->maintenance_next($changing->{job_id})->{error}, 'inventory_changed',
+is($inventory->maintenance_next($changing->{job_id}, 0)->{error}, 'inventory_changed',
     'changed protected inventory invalidates the job');
+my $changing_start = $inventory->maintenance_start();
+make_path("$root/another_candidate", { mode => 0700 });
+is($inventory->maintenance_start()->{error}, 'inventory_changed',
+    'cached Start page is not replayed after inventory fingerprint changes');
+
+my $advance_id = 100;
+my $many = Orm::Broker::FleetInventory->new(
+    instance_root => $root, expected_owner_uid => $<,
+    read_names => sub { map { sprintf('missing%02d', $_) } 1 .. 33 },
+    maintenance_id => sub { sprintf('%032x', $advance_id++) },
+    audit => sub { 1 },
+);
+my $first_many = $many->maintenance_start();
+my $second_many = $many->maintenance_next($first_many->{job_id}, $first_many->{scanned});
+is($second_many->{scanned}, 32, 'second page advances the job only with its cursor');
+my $fresh_many = $many->maintenance_start();
+isnt($fresh_many->{job_id}, $first_many->{job_id},
+    'Start after another page begins a fresh scan rather than skipping earlier rows');
+is($fresh_many->{scanned}, 16, 'fresh scan begins at its first page');
+is($many->maintenance_next($first_many->{job_id}, $first_many->{scanned})->{error},
+    'job_unavailable', 'old job cannot advance after a fresh Start');
 
 my $complete = Orm::Broker::FleetInventory->new(
     instance_root => $root, expected_owner_uid => $<,
@@ -216,12 +250,20 @@ ok(!defined($manager->maintenance_rows([@accounts, @accounts, @accounts, @accoun
     'instance manager rejects more than 16 accounts');
 
 my $start_frame = "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n";
-my $next_frame = "{\"job_id\":\"" . ('a' x 32) . "\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n";
+my $next_frame = "{\"after_scanned\":17,\"job_id\":\"" . ('a' x 32)
+    . "\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n";
 is(parse_request($start_frame)->{operation}, 'fleet.maintenance.start', 'fixed start frame parses');
 is(parse_request($next_frame)->{job_id}, 'a' x 32, 'fixed resume frame parses');
+is(parse_request($next_frame)->{after_scanned}, 17, 'resume binds a canonical page cursor');
+ok(!parse_request("{\"job_id\":\"" . ('a' x 32)
+    . "\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n"),
+    'cursorless legacy Next is rejected');
+ok(!parse_request("{\"after_scanned\":017,\"job_id\":\"" . ('a' x 32)
+    . "\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n"),
+    'noncanonical leading-zero cursor is rejected');
 ok(!parse_request("{\"operation\":\"fleet.maintenance.start\",\"username\":\"acct01\",\"version\":1}\n"),
     'account-targeted start frame is rejected');
-ok(!parse_request("{\"job_id\":\"../bad\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n"),
+ok(!parse_request("{\"after_scanned\":17,\"job_id\":\"../bad\",\"operation\":\"fleet.maintenance.next\",\"version\":1}\n"),
     'malformed job ID is rejected');
 like(Orm::Broker::Handler->handle_frame($start_frame, 10001, undef, undef, $inventory),
     qr/"error":"not_authorized"/, 'non-root peer cannot start a scan');

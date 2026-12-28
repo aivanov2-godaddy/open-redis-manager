@@ -653,7 +653,15 @@ sub maintenance_start {
         || $now !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $now > 9_999_999_999;
     my $job = $self->{maintenance_job};
     if (ref($job) eq 'HASH' && !$job->{finished} && $now <= $job->{expires_at}) {
-        return $self->_maintenance_step(); # Resume the same job; never start a second one.
+        if (!$self->_maintenance_inventory_unchanged($job)) {
+            $self->{maintenance_job} = undef;
+            return _failure('inventory_changed');
+        }
+        # A lost first response can be retried without advancing the private
+        # cursor. Once another page was requested, Start begins a fresh scan
+        # below instead of silently omitting those earlier rows.
+        return $job->{last_response}
+            if defined($job->{last_response}) && $job->{last_before} == 0;
     }
     my ($names, $invalid, $fingerprint) = $self->_maintenance_inventory();
     return _failure('inventory_unavailable') if ref($names) ne 'ARRAY';
@@ -677,9 +685,12 @@ sub maintenance_start {
 }
 
 sub maintenance_next {
-    my ($self, $id) = @_;
+    my ($self, $id, $after_scanned) = @_;
     return _failure('invalid_request') if !defined($id) || ref($id)
-        || $id !~ /\A[a-f0-9]{32}\z/;
+        || $id !~ /\A[a-f0-9]{32}\z/
+        || !defined($after_scanned) || ref($after_scanned)
+        || $after_scanned !~ /\A(?:0|[1-9][0-9]{0,4})\z/
+        || $after_scanned > $MAX_METADATA_ENTRIES;
     my $job = $self->{maintenance_job};
     return _failure('job_unavailable') if ref($job) ne 'HASH' || $job->{id} ne $id;
     my $now = eval { $self->{maintenance_clock}->() };
@@ -688,6 +699,18 @@ sub maintenance_next {
         $self->{maintenance_job} = undef;
         return _failure('job_expired');
     }
+    if (!$self->_maintenance_inventory_unchanged($job)) {
+        $self->{maintenance_job} = undef;
+        return _failure('inventory_changed');
+    }
+    my $last = $job->{last_response};
+    return _failure('job_unavailable') if ref($last) ne 'HASH';
+    # The first page is retried with Start. Only a prior Next has a cursor
+    # that can replay the last page.
+    return $last if $job->{last_before} > 0
+        && $after_scanned == $job->{last_before};
+    return _failure('invalid_request') if $after_scanned != $last->{scanned};
+    return _failure('job_unavailable') if !$last->{remaining};
     return $self->_maintenance_step();
 }
 
@@ -790,13 +813,11 @@ sub _maintenance_step {
     my ($self) = @_;
     my $job = $self->{maintenance_job};
     return _failure('job_unavailable') if ref($job) ne 'HASH';
-    my @root = Time::HiRes::lstat($self->{instance_root});
-    if (!@root || !S_ISDIR($root[2]) || $root[4] != $self->{expected_owner_uid}
-        || ($root[2] & 0022) != 0
-        || join(',', @root[0, 1, 3, 7, 9, 10]) ne join(',', @{$job->{fingerprint}})) {
+    if (!$self->_maintenance_inventory_unchanged($job)) {
         $self->{maintenance_job} = undef;
         return _failure('inventory_changed');
     }
+    my $before_scanned = defined($job->{last_response}) ? $job->{processed} : 0;
     my $deadline = Time::HiRes::time() + $MAINTENANCE_WORK_BUDGET_SECONDS;
     my (@selected, @accounts, %unknown);
     while ($job->{index} < @{$job->{names}} && @selected < $MAINTENANCE_PAGE_SIZE) {
@@ -852,15 +873,31 @@ sub _maintenance_step {
     my $coverage = $remaining > 0 || $incomplete ? 'partial' : 'complete';
     if (!$remaining && !$job->{finished}) {
         my $audited = _audit_event($self, 0, 'global', 'maintenance.scan', $coverage, 'unavailable');
-        return _failure('audit_unavailable') if !$audited;
+        if (!$audited) {
+            # A failed final-page audit must not leave an advanced cursor whose
+            # unreturned rows could be skipped by the next request.
+            $self->{maintenance_job} = undef;
+            return _failure('audit_unavailable');
+        }
         $job->{finished} = 1;
     }
-    return {
+    my $response = {
         success => JSON::PP::true, version => 1, job_id => $job->{id},
         coverage => $coverage, scanned => $job->{processed}, total => $job->{total},
         remaining => $remaining, counts => { %{$job->{counts}} }, entries => \@rows,
         audit_logged => JSON::PP::true,
     };
+    $job->{last_before} = $before_scanned;
+    $job->{last_response} = $response;
+    return $response;
+}
+
+sub _maintenance_inventory_unchanged {
+    my ($self, $job) = @_;
+    my @root = Time::HiRes::lstat($self->{instance_root});
+    return @root && S_ISDIR($root[2])
+        && $root[4] == $self->{expected_owner_uid} && ($root[2] & 0022) == 0
+        && join(',', @root[0, 1, 3, 7, 9, 10]) eq join(',', @{$job->{fingerprint}});
 }
 
 sub recovery_scan {

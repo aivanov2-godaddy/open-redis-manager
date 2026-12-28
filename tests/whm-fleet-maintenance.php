@@ -43,10 +43,44 @@ $client = new \Orm\Cpanel\BrokerClient(static function (string $request) use (&$
 $assert($client->requestFleetMaintenance('start') === $valid, 'accept a strict bounded result');
 $assert($requests[0] === "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n",
     'send only the fixed start operation');
-$assert($client->requestFleetMaintenance('next', $jobId) === $valid, 'resume is bound to the returned job ID');
-$assert(str_contains($requests[1], '"operation":"fleet.maintenance.next"'), 'send only the fixed next operation');
-$assert($client->requestFleetMaintenance('next', '../bad') === null, 'reject a malformed job ID before the socket');
+$nextValid = $valid;
+$nextValid['scanned'] = 2;
+$nextValid['total'] = 2;
+$nextValid['counts']['service_running'] = 2;
+$nextValid['entries'][0]['username'] = 'fixture2';
+$reply = $wire($nextValid);
+$assert($client->requestFleetMaintenance('next', $jobId, 1) === $nextValid,
+    'resume is bound to the returned job ID and previous scanned count');
+$assert($requests[1] === '{"after_scanned":1,"job_id":"' . $jobId
+    . '","operation":"fleet.maintenance.next","version":1}' . "\n",
+    'send only the fixed next operation and canonical cursor');
+$assert($client->requestFleetMaintenance('next', $jobId) === null,
+    'reject cursorless Next before the socket');
+$assert($client->requestFleetMaintenance('next', '../bad', 1) === null,
+    'reject a malformed job ID before the socket');
+$assert($client->requestFleetMaintenance('next', $jobId, 10001) === null,
+    'reject an out-of-range cursor before the socket');
+$assert($client->requestFleetMaintenance('start', null, 1) === null,
+    'Start cannot carry a cursor');
 $assert(count($requests) === 2, 'invalid input never reaches the broker');
+$oversizedPage = $nextValid;
+$oversizedPage['scanned'] = 18;
+$oversizedPage['total'] = 18;
+$oversizedPage['counts']['service_running'] = 18;
+$reply = $wire($oversizedPage);
+$assert($client->requestFleetMaintenance('next', $jobId, 0) === null,
+    'reject a page more than 16 candidates ahead of the requested cursor');
+$reply = $wire($nextValid);
+$assert($client->requestFleetMaintenance('next', $jobId, 2) === null,
+    'reject a Next response without cursor progress');
+$extraRow = $nextValid;
+array_unshift($extraRow['entries'], [
+    'username' => 'fixture1', 'backend' => 'redis', 'state' => 'running',
+    'metrics_coverage' => 'fresh', 'finding' => 'service_running',
+]);
+$reply = $wire($extraRow);
+$assert($client->requestFleetMaintenance('next', $jobId, 1) === null,
+    'reject more visible rows than the page cursor advanced');
 
 $changed = $valid;
 $changed['coverage'] = 'partial';

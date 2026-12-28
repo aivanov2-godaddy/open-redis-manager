@@ -167,8 +167,8 @@ sub handle_frame {
         }
         if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
             if ($peer_uid != 0) {
-                eval { $fleet_inventory->audit_denial($peer_uid, 'global', 'maintenance.scan') }
-                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                # The broker handles this fixed denial and its best-effort
+                # audit in a separate private worker before reaching here.
                 $response = _not_authorized();
             } elsif (!defined($fleet_inventory)) {
                 $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
@@ -176,7 +176,9 @@ sub handle_frame {
                 my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
                     : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
                     : 'maintenance_cancel';
-                my $result = eval { $fleet_inventory->$method($request->{job_id}) };
+                my @args = $request->{operation} eq 'fleet.maintenance.next'
+                    ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
+                my $result = eval { $fleet_inventory->$method(@args) };
                 $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }

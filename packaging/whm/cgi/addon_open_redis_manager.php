@@ -110,9 +110,14 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     header('Referrer-Policy: no-referrer');
     header('X-Content-Type-Options: nosniff');
     $jobId = $_POST['maintenance_job_id'] ?? null;
+    $afterScanned = $_POST['maintenance_after_scanned'] ?? null;
+    $cursor = is_string($afterScanned)
+        && preg_match('/\A(?:0|[1-9][0-9]{0,4})\z/', $afterScanned) === 1
+        && (int) $afterScanned <= 10000 ? (int) $afterScanned : null;
     $verb = substr($fleetMaintenanceAction, strlen('fleet.maintenance.'));
     $result = $fleetClient->requestFleetMaintenance(
-        $verb, $verb === 'start' ? null : (is_string($jobId) ? $jobId : null)
+        $verb, $verb === 'start' ? null : (is_string($jobId) ? $jobId : null),
+        $verb === 'next' ? $cursor : null
     );
     if ($result === null) {
         $fleetMaintenanceMessage = ['type' => 'error', 'text' =>
@@ -1581,10 +1586,10 @@ WHM::header('Open Redis Manager', 0, 0);
         </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-maintenance-title">
           <h3 id="orm-fleet-maintenance-title">Fleet maintenance scan</h3>
-          <p>Read-only review of verified ORM-managed direct Redis and Valkey instances. Each request checks at most 16 inventory candidates, their current cPanel identity and ORM manifest, one bounded service-state batch, and stored metrics. It does not open Redis sockets, inspect account data, or manage EA Podman containers. Running with a fresh snapshot does not prove service health.</p>
+          <p>Read-only review of verified ORM-managed direct Redis and Valkey instances. Start enumerates at most 10,000 protected inventory entries; each page then checks at most 16 valid candidate names, their current cPanel identity and ORM manifest, one bounded service-state batch, and stored metrics. Malformed inventory names are counted without disclosure. It does not open Redis sockets, inspect account data, or manage EA Podman containers. Running with a fresh snapshot does not prove service health.</p>
           <form method="post" class="orm-fleet-actions">
             <input type="hidden" name="orm_action" value="fleet.maintenance.start">
-            <button type="submit">Start or resume maintenance scan</button>
+            <button type="submit">Start maintenance scan</button>
           </form>
           <?php if ($fleetMaintenanceMessage !== null): ?><p role="<?= $fleetMaintenanceMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetMaintenanceMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
           <?php if ($fleetMaintenance !== null): ?>
@@ -1637,6 +1642,7 @@ WHM::header('Open Redis Manager', 0, 0);
                 <form method="post">
                   <input type="hidden" name="orm_action" value="fleet.maintenance.next">
                   <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <input type="hidden" name="maintenance_after_scanned" value="<?= $fleetMaintenance['scanned'] ?>">
                   <button type="submit">Scan next page</button>
                 </form>
                 <form method="post">

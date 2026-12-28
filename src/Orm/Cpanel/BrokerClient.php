@@ -1743,17 +1743,22 @@ final class BrokerClient
     }
 
     /** @return array<string,mixed>|null Strict root-only, bounded fleet maintenance result. */
-    public function requestFleetMaintenance(string $action, ?string $jobId = null): ?array
+    public function requestFleetMaintenance(string $action, ?string $jobId = null, ?int $afterScanned = null): ?array
     {
         if (!in_array($action, ['start', 'next', 'cancel'], true)
             || ($action === 'start' && $jobId !== null)
             || ($action !== 'start' && (!is_string($jobId)
-                || preg_match('/\A[a-f0-9]{32}\z/', $jobId) !== 1))) {
+                || preg_match('/\A[a-f0-9]{32}\z/', $jobId) !== 1))
+            || ($action === 'next' && ($afterScanned === null || $afterScanned < 0 || $afterScanned > 10000))
+            || ($action !== 'next' && $afterScanned !== null)) {
             return null;
         }
         $request = json_encode($action === 'start'
             ? ['operation' => 'fleet.maintenance.start', 'version' => 1]
-            : ['job_id' => $jobId, 'operation' => 'fleet.maintenance.' . $action, 'version' => 1],
+            : ($action === 'next'
+                ? ['after_scanned' => $afterScanned, 'job_id' => $jobId,
+                    'operation' => 'fleet.maintenance.next', 'version' => 1]
+                : ['job_id' => $jobId, 'operation' => 'fleet.maintenance.cancel', 'version' => 1]),
             JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
         $response = $this->exchange === null
             ? $this->exchangeWithLocalBroker($request, 35)
@@ -1802,6 +1807,11 @@ final class BrokerClient
             || count($decoded['entries']) > 16
             || count($decoded['entries']) > $decoded['scanned']
             || !is_array($decoded['counts'] ?? null)) {
+            return null;
+        }
+        if ($action === 'next' && ($decoded['scanned'] <= $afterScanned
+            || $decoded['scanned'] - $afterScanned > 16
+            || count($decoded['entries']) > $decoded['scanned'] - $afterScanned)) {
             return null;
         }
         $countFields = [
