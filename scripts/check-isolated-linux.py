@@ -118,7 +118,6 @@ SHELL_FIXTURES = (
     "tests/packaging-release-verification.sh",
     "tests/packaging-release-build.sh",
     "tests/packaging-release-archive.sh",
-    "tests/packaging-release-apply.sh",
     "tests/packaging-release-apply-job.sh",
     "tests/packaging-upgrade.sh",
     "tests/packaging-stale-updates.sh",
@@ -134,6 +133,11 @@ SHELL_FIXTURES = (
 # has a named result. Together the groups exercise every fixture case; this
 # does not claim that their no-argument aggregate path ran.
 GROUPED_SHELL_FIXTURES = (
+    # The full release-apply aggregate exceeded 1200s under QEMU TCG before
+    # it finished the pre-hook cases. These five independent groups cover its
+    # entire scenario body and report the exact stage that stalls.
+    ("tests/packaging-release-apply.sh",
+     ("compatibility", "normal", "signals", "recovery", "appconfig"), 1800),
     ("tests/packaging-fleet-uninstall-fault.sh",
      ("readiness", "rollback", "interruption", "completion"), 900),
     ("tests/packaging-uninstall-durable-fault.sh",
@@ -212,6 +216,18 @@ class GateError(RuntimeError):
     """A preflight, fixture, or verification gate failed."""
 
 
+def timeout_checkpoint(output: str | bytes) -> str:
+    """Expose only a fixture-authored stage label, never its raw output."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    matches = re.findall(
+        r"(?m)^release apply fixture \[(?:all|compatibility|normal|signals|recovery|appconfig)\] "
+        r"(?:checkpoint:|terminated at checkpoint:) ([A-Za-z0-9 -]{1,100})$",
+        output,
+    )
+    return f" at checkpoint '{matches[-1]}'" if matches else ""
+
+
 def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
     # Avoid inherited Git repository/config overrides in nested Git calls.
     # Removing environment values changes no repository or user config file.
@@ -224,7 +240,7 @@ def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
 def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None,
             announce: bool = True, forbid_tap_skip: bool = False,
             uid: int | None = None, gid: int | None = None,
-            cwd: Path | None = None) -> str:
+            cwd: Path | None = None, term_grace: int = 0) -> str:
     """Run a fixed argv in a new process group; never interpolate shell input."""
     try:
         process = subprocess.Popen(
@@ -243,18 +259,37 @@ def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, s
         try:
             output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            # Kill the whole group before reaping the leader. A fixture child
-            # can outlive its parent and keep the output pipe open; a TERM
-            # grace period would leave an uncooperative child running.
+            # The release-apply fixture needs a bounded TERM window to finish
+            # rollback before its parent removes the disposable fixture tree.
+            # All other commands retain immediate group KILL on timeout.
+            timeout_output = exc.output or ""
+            if term_grace:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    timeout_output, _ = process.communicate(timeout=term_grace)
+                    raise GateError(
+                        f"{label}: timed out after {timeout}s{timeout_checkpoint(timeout_output)}; "
+                        "discard the disposable guest"
+                    ) from exc
+                except subprocess.TimeoutExpired as term_exc:
+                    timeout_output = term_exc.output or timeout_output
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             try:
-                process.communicate(timeout=5)
+                timeout_output, _ = process.communicate(timeout=5)
             except subprocess.TimeoutExpired:
-                raise GateError(f"{label}: timed out and group did not drain; discard the disposable guest") from exc
-            raise GateError(f"{label}: timed out; discard the disposable guest") from exc
+                raise GateError(
+                    f"{label}: timed out{timeout_checkpoint(timeout_output)} and group did not drain; "
+                    "discard the disposable guest"
+                ) from exc
+            raise GateError(
+                f"{label}: timed out{timeout_checkpoint(timeout_output)}; discard the disposable guest"
+            ) from exc
     except OSError as exc:
         raise GateError(f"{label}: command unavailable") from exc
     if process.returncode != 0:
@@ -745,7 +780,8 @@ def shell_fixtures() -> None:
             raise GateError(f"reviewed grouped shell fixture missing: {path}")
         for group in groups:
             command(f"shell fixture {path} group {group}",
-                    ["bash", path, "--group", group], timeout=timeout, env=env)
+                    ["bash", path, "--group", group], timeout=timeout, env=env,
+                    term_grace=120 if path == "tests/packaging-release-apply.sh" else 0)
 
 
 def supplemental_cases() -> None:

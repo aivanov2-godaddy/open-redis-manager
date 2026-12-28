@@ -2,6 +2,12 @@
 set -Eeuo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { printf 'release apply tests must run as root.\n' >&2; exit 1; }
+case "$#:${1:-}:${2:-}" in
+    0::) scenario_group=all ;;
+    2:--group:compatibility|2:--group:normal|2:--group:signals|2:--group:recovery|2:--group:appconfig)
+        scenario_group="$2" ;;
+    *) printf 'usage: %s [--group compatibility|normal|signals|recovery|appconfig]\n' "$0" >&2; exit 2 ;;
+esac
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/orm-release-apply-test.XXXXXXXX")"
@@ -11,23 +17,97 @@ export ORM_LIFECYCLE_LOCK
 helper_root="$(mktemp -d "${HOME:-/root}/.orm-release-apply-helpers.XXXXXXXX")"
 chmod 0700 "$helper_root"
 checkpoint='test initialization'
+apply_pid=''
+isolated_group_uncertain=0
+mark_checkpoint() {
+    checkpoint="$1"
+    printf 'release apply fixture [%s] checkpoint: %s\n' "$scenario_group" "$checkpoint" >&2
+}
 remove_owned_fixture() {
-    local path="$1" parent="$2" prefix="$3" resolved_parent resolved_path
+    local path="$1" parent="$2" prefix="$3" resolved_parent resolved_path leaf suffix mounts mount_target
     [[ -d "$path" && ! -L "$path" && "$(stat -c '%u:%a' -- "$path")" == 0:700 ]] || return 1
     resolved_parent="$(realpath -e -- "$parent")" || return 1
     resolved_path="$(realpath -e -- "$path")" || return 1
-    [[ "$resolved_path" == "$resolved_parent/$prefix"* ]] || return 1
-    rm -rf -- "$path"
+    leaf="${resolved_path##*/}"
+    suffix="${leaf#"$prefix"}"
+    [[ "${resolved_path%/*}" == "$resolved_parent" && "$leaf" == "$prefix"* \
+        && "$suffix" =~ ^[[:alnum:]]{8}$ ]] || return 1
+    mounts="$(findmnt -rn -o TARGET)" || return 1
+    while IFS= read -r mount_target; do
+        [[ "$mount_target" != "$resolved_path" && "$mount_target" != "$resolved_path/"* ]] || return 1
+    done <<<"$mounts"
+    rm -rf --one-file-system -- "$path"
+}
+group_has_live_processes() {
+    local group="$1" stat_file stat_line stat_rest state parent group_id rest pid
+    for stat_file in /proc/[0-9]*/stat; do
+        [[ -r "$stat_file" ]] || continue
+        IFS= read -r stat_line <"$stat_file" || continue
+        stat_rest="${stat_line##*) }"
+        read -r state parent group_id rest <<<"$stat_rest"
+        pid="${stat_file%/stat}"
+        pid="${pid##*/}"
+        [[ "$group_id" != "$group" || "$pid" == "$$" || "$pid" == "$PPID" \
+            || "$state" == Z || "$state" == X ]] || return 0
+    done
+    return 1
+}
+drain_isolated_apply() {
+    local group="$apply_pid" attempt actual_group
+    [[ -n "$group" ]] || return 0
+    actual_group="$(ps -o pgid= -p "$group" | tr -d '[:space:]')"
+    if [[ -n "$actual_group" && "$actual_group" != "$group" ]]; then return 1; fi
+    if [[ -n "$actual_group" ]]; then kill -TERM -- "-$group" 2>/dev/null || true; fi
+    for ((attempt = 0; attempt < 300; attempt += 1)); do
+        group_has_live_processes "$group" || { wait "$group" 2>/dev/null || true; apply_pid=''; return 0; }
+        sleep 0.1
+    done
+    kill -KILL -- "-$group" 2>/dev/null || true
+    for ((attempt = 0; attempt < 50; attempt += 1)); do
+        group_has_live_processes "$group" || { wait "$group" 2>/dev/null || true; apply_pid=''; return 0; }
+        sleep 0.1
+    done
+    return 1
+}
+on_term() {
+    printf 'release apply fixture [%s] terminated at checkpoint: %s\n' "$scenario_group" "$checkpoint" >&2
+    exit 143
 }
 cleanup_test() {
     local status=$?
+    local fixture_group attempt cleanup_ok=1
+    trap - EXIT
+    trap '' TERM
     if [[ "$status" -ne 0 ]]; then printf 'release apply fixture failed during: %s\n' "$checkpoint" >&2; fi
+    if ! drain_isolated_apply; then
+        printf 'retained release apply fixtures because the isolated updater did not drain.\n' >&2
+        exit 1
+    fi
+    if [[ "$isolated_group_uncertain" -ne 0 ]]; then
+        printf 'retained release apply fixtures because an isolated descendant was not reaped.\n' >&2
+        exit 1
+    fi
+    fixture_group="$(ps -o pgid= -p "$$" | tr -d '[:space:]')"
+    [[ "$fixture_group" =~ ^[1-9][0-9]*$ ]] || {
+        printf 'retained release apply fixtures because the process group was not verified.\n' >&2
+        exit 1
+    }
+    for ((attempt = 0; attempt < 600; attempt += 1)); do
+        group_has_live_processes "$fixture_group" || break
+        sleep 0.1
+    done
+    if group_has_live_processes "$fixture_group"; then
+        printf 'retained release apply fixtures because update descendants did not drain.\n' >&2
+        exit 1
+    fi
     remove_owned_fixture "$test_root" "${TMPDIR:-/tmp}" orm-release-apply-test. \
-        || printf 'retained release apply fixture because its cleanup boundary was not verified.\n' >&2
+        || { printf 'retained release apply fixture because its cleanup boundary was not verified.\n' >&2; cleanup_ok=0; }
     remove_owned_fixture "$helper_root" "${HOME:-/root}" .orm-release-apply-helpers. \
-        || printf 'retained release apply helper because its cleanup boundary was not verified.\n' >&2
+        || { printf 'retained release apply helper because its cleanup boundary was not verified.\n' >&2; cleanup_ok=0; }
+    [[ "$cleanup_ok" -eq 1 ]] || exit 1
 }
 trap cleanup_test EXIT
+trap on_term TERM
 key_dir="$test_root/trusted-keys"
 private_key="$test_root/private.pem"
 metadata="$test_root/release.metadata"
@@ -422,6 +502,8 @@ second_target="$(awk -F'|' '$1 == "whm_cgi" { print $3 }' "$repo_root/packaging/
 broker_target="$(awk -F'|' '$1 == "broker_handler" { print $3 }' "$repo_root/packaging/release-install-map.txt")"
 version_target="$(awk -F'|' '$1 == "release_version" { print $3 }' "$repo_root/packaging/release-install-map.txt")"
 
+if [[ "$scenario_group" == all || "$scenario_group" == compatibility ]]; then
+mark_checkpoint 'package compatibility and rejected applies'
 # The updater may accept only the known application-discovery row and exact future EA Podman paths.
 old_install_map="$test_root/installed-release-install-map.txt"
 new_install_map="$repo_root/packaging/release-install-map.txt"
@@ -586,10 +668,14 @@ grep -q "^$add_key|" "$manifest" && [[ -f "$add_file" ]] || {
     exit 1
 }
 
+fi
+
+if [[ "$scenario_group" == all || "$scenario_group" == normal ]]; then
+mark_checkpoint 'normal applies and hook registration'
 # A pre-removal-hook v3 installation receives the hook files through a signed
 # candidate-source apply, but its cPanel hook registry remains unchanged until
 # the operator runs the exact signed release's installer separately.
-checkpoint='registering account-removal hook after signed update'
+mark_checkpoint 'registering account-removal hook after signed update'
 prepare_installation "$target_root" "$manifest"
 setup_hook_registration_mock "$target_root"
 hook_registry="$target_root/.orm-test/hooks"
@@ -746,6 +832,10 @@ perl -MJSON::PP -e '
 # A handled termination immediately after either atomic rename must still
 # include that rename in rollback. The mv wrapper signals its parent only
 # after the real rename succeeded, before apply resumes its next command.
+fi
+
+if [[ "$scenario_group" == all || "$scenario_group" == signals ]]; then
+mark_checkpoint 'signal rollback and target conflicts'
 signal_bin="$helper_root/signal-bin"
 mkdir -m 0700 "$signal_bin"
 real_mv="$(command -v mv)"
@@ -809,7 +899,7 @@ fi
 }
 rm -- "$signal_bin/tar"
 for signal_kind in before_file file manifest; do
-    checkpoint="verifying handled termination after $signal_kind rename"
+    mark_checkpoint "verifying handled termination after $signal_kind rename"
     prepare_installation "$target_root" "$manifest"
     # Fixture-only old/new mode difference exercises rollback before rename.
     if [[ "$signal_kind" == before_file ]]; then
@@ -871,6 +961,10 @@ for conflict_kind in conflict_file conflict_manifest; do
     }
 done
 
+fi
+
+if [[ "$scenario_group" == all || "$scenario_group" == recovery ]]; then
+mark_checkpoint 'interrupted update and recovery'
 # SIGKILL the updater after an atomic file replacement but before its next
 # journal checkpoint. The transaction must remain recoverable and retries must
 # not treat the partial installation as a completed release.
@@ -904,7 +998,7 @@ manifest_before_interrupt="$(sha256sum "$manifest" | awk '{print $1}')"
 adopt_file="$target_root$(awk -F'|' '$1 == "application_discovery" { print $3 }' "$repo_root/packaging/release-install-map.txt")"
 adopt_digest_before_interrupt="$(sha256sum "$adopt_file" | awk '{print $1}')"
 original_install_tree="$(tree_snapshot "$target_root")"
-checkpoint='waiting for interrupted updater'
+mark_checkpoint 'waiting for interrupted updater'
 env -i PATH="$crash_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REAL_MV="$real_mv" TEST_CRASH_MARKER="$marker" \
     TEST_CRASH_WRAPPER_PID="$wrapper_pid_file" setsid bash "$repo_root/packaging/apply-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
@@ -932,7 +1026,18 @@ set +e
 wait "$apply_pid"
 interruption_status=$?
 set -e
-checkpoint='validating retained interruption state'
+finished_apply_group="$apply_pid"
+apply_pid=''
+for ((attempt = 0; attempt < 50; attempt += 1)); do
+    group_has_live_processes "$finished_apply_group" || break
+    sleep 0.1
+done
+if group_has_live_processes "$finished_apply_group"; then
+    isolated_group_uncertain=1
+    printf 'interrupted updater descendants did not exit after group termination.\n' >&2
+    exit 1
+fi
+mark_checkpoint 'validating retained interruption state'
 [[ "$interruption_status" -ne 0 ]] || {
     printf 'the interrupted release process unexpectedly reported success.\n' >&2
     exit 1
@@ -971,7 +1076,7 @@ if grep -q '"outcome":"success"' "$target_root/var/cpanel/orm/updates/update-aud
     printf 'process interruption recorded a successful update outcome.\n' >&2
     exit 1
 fi
-checkpoint='verifying interrupted retry refusal'
+mark_checkpoint 'verifying interrupted retry refusal'
 before_retry="$(tree_snapshot "$target_root")"
 if bash "$repo_root/packaging/apply-release.sh" "$metadata" "$signature" "$artifact" "$key_dir" \
     "$installed_version" "$manifest" "$target_root" >"$test_root/interrupted-retry.out" 2>&1; then
@@ -990,7 +1095,7 @@ grep -q 'failed integrity validation\|unfinished updater transaction' "$test_roo
 
 # Recovery requires an exact preview and explicit transaction ID. The hard-kill
 # point is between atomic replacement and its journal checkpoint.
-checkpoint='inspecting complete-phase candidate without mutation'
+mark_checkpoint 'inspecting complete-phase candidate without mutation'
 complete_root="$test_root/complete-inspection"
 cp -a -- "$target_root" "$complete_root"
 complete_workspace="$complete_root/var/cpanel/orm/updates/$(basename -- "$interrupted_workspace")"
@@ -1035,7 +1140,7 @@ fi
 # Model a helper replacement in a copy of the real interrupted transaction.
 # The apply fixture intentionally refuses native changes requiring maintenance,
 # so the extra action and matching prior manifest/backup are synthetic.
-checkpoint='recovering a mixed native-helper update with a completed native job'
+mark_checkpoint 'recovering a mixed native-helper update with a completed native job'
 mixed_root="$test_root/mixed-native-recovery"
 cp -a -- "$target_root" "$mixed_root"
 mixed_workspace="$mixed_root/var/cpanel/orm/updates/$(basename -- "$interrupted_workspace")"
@@ -1080,7 +1185,7 @@ bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$mixed_
 }
 orm_native_install_is_idle "$mixed_root" || { printf 'restored native state is not idle.\n' >&2; exit 1; }
 
-checkpoint='previewing interrupted release recovery'
+mark_checkpoint 'previewing interrupted release recovery'
 if ! bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery-preview.out" 2>&1; then
     cat "$test_root/recovery-preview.out" >&2
     exit 1
@@ -1091,7 +1196,7 @@ grep -q 'No files changed' "$test_root/recovery-preview.out" || {
     exit 1
 }
 printf 'operator edit\n' >"$target_root$first_target"
-checkpoint='refusing recovery for an unexpected target digest'
+mark_checkpoint 'refusing recovery for an unexpected target digest'
 unknown_target_snapshot="$(tree_snapshot "$target_root")"
 if bash "$repo_root/packaging/recover-release.sh" --preview "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery-conflict.out" 2>&1; then
     printf 'recovery accepted a target with an unknown digest.\n' >&2
@@ -1104,7 +1209,7 @@ fi
 first_source="$(awk -F'|' -v target="$first_target" '$3 == target { print $2 }' "$repo_root/packaging/release-install-map.txt")"
 cp -- "$release_root/$first_source" "$target_root$first_target"
 chmod 644 "$target_root$first_target"
-checkpoint='confirming and verifying release recovery'
+mark_checkpoint 'confirming and verifying release recovery'
 if ! bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery.out" 2>&1; then
     cat "$test_root/recovery.out" >&2
     exit 1
@@ -1147,6 +1252,10 @@ fi
     exit 1
 }
 
+fi
+
+if [[ "$scenario_group" == all || "$scenario_group" == appconfig ]]; then
+mark_checkpoint 'AppConfig apply and rollback'
 # AppConfig changes use cPanel's registration utilities and survive both
 # ordinary failures and a process death in the unregister/register gap.
 appconfig_version='0.3.0'
@@ -1178,7 +1287,7 @@ chmod 0600 "$appconfig_signature"
 appconfig_target="$target_root/var/cpanel/apps/open_redis_manager.conf"
 registered_marker="$target_root/.orm-test/registered"
 
-checkpoint='applying a changed WHM AppConfig'
+mark_checkpoint 'applying a changed WHM AppConfig'
 prepare_installation "$target_root" "$manifest"
 if ! bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
     "$appconfig_artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
@@ -1204,7 +1313,7 @@ fi
 
 # A target change after the locked preview is observed by the AppConfig
 # utility check and must fail closed without replacing the concurrent bytes.
-checkpoint='rejecting a concurrent WHM AppConfig target change'
+mark_checkpoint 'rejecting a concurrent WHM AppConfig target change'
 prepare_installation "$target_root" "$manifest"
 before_concurrent_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
 before_concurrent_tree="$(tree_snapshot "$target_root")"
@@ -1232,7 +1341,7 @@ fi
 for failure in fail-unregister-once fail-unregister-after-once fail-register-once \
     fail-register-after-once fail-restart-once fail-restart-after-once \
     registration-indeterminate-after-unregister-once; do
-    checkpoint="rolling back AppConfig $failure"
+    mark_checkpoint "rolling back AppConfig $failure"
     prepare_installation "$target_root" "$manifest"
     before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
     before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
@@ -1259,7 +1368,7 @@ for failure in fail-unregister-once fail-unregister-after-once fail-register-onc
     }
 done
 
-checkpoint='retaining candidate AppConfig when ordinary rollback fails'
+mark_checkpoint 'retaining candidate AppConfig when ordinary rollback fails'
 prepare_installation "$target_root" "$manifest"
 before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
 before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
@@ -1332,7 +1441,7 @@ rm -f -- "$target_root/.orm-test/restart-count"
     exit 1
 }
 
-checkpoint='rejecting indeterminate AppConfig registration'
+mark_checkpoint 'rejecting indeterminate AppConfig registration'
 prepare_installation "$target_root" "$manifest"
 before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
 before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
@@ -1351,7 +1460,7 @@ fi
     exit 1
 }
 
-checkpoint='recovering an interrupted AppConfig registration'
+mark_checkpoint 'recovering an interrupted AppConfig registration'
 prepare_installation "$target_root" "$manifest"
 : >"$target_root/.orm-test/kill-after-unregister-once"
 if bash "$repo_root/packaging/apply-release.sh" "$appconfig_metadata" "$appconfig_signature" \
@@ -1389,7 +1498,7 @@ unset ORM_TEST_REQUIRE_RESTORED_TARGET ORM_TEST_REQUIRE_RESTORED_CONTENT
     exit 1
 }
 
-checkpoint='recovering an interrupted AppConfig registration after register'
+mark_checkpoint 'recovering an interrupted AppConfig registration after register'
 prepare_installation "$target_root" "$manifest"
 before_manifest="$(sha256sum "$manifest" | awk '{print $1}')"
 before_appconfig="$(sha256sum "$appconfig_target" | awk '{print $1}')"
@@ -1443,4 +1552,6 @@ unset ORM_TEST_REQUIRE_RESTORED_TARGET ORM_TEST_REQUIRE_RESTORED_CONTENT
     exit 1
 }
 
-printf 'Signed release apply, rollback, interruption, and recovery checks passed.\n'
+fi
+
+printf 'Signed release apply %s checks passed.\n' "$scenario_group"
