@@ -1,45 +1,34 @@
 # Node.js
 
-The `redis` npm package supports a Redis-compatible endpoint. Install dependencies through the application's normal package workflow and keep the secret in an environment variable.
+ORM connection details provide an account-private Unix socket for direct and EA Podman Redis/Valkey instances. Copy the socket path shown in your cPanel account into the application's protected `ORM_REDIS_SOCKET` environment setting. The application must run with permission to access that socket. This integration has no TCP endpoint.
+
+Install the `redis` npm package through the application's normal package workflow:
 
 ```js
 import { createClient } from 'redis';
 
+const socketPath = process.env.ORM_REDIS_SOCKET;
+if (!socketPath) {
+  throw new Error('ORM_REDIS_SOCKET is required');
+}
+
 const client = createClient({
-  socket: {
-    host: process.env.ORM_REDIS_HOST ?? '127.0.0.1',
-    port: Number(process.env.ORM_REDIS_PORT),
-  },
-  password: process.env.ORM_REDIS_PASSWORD,
+  socket: { path: socketPath },
   database: Number(process.env.ORM_REDIS_DATABASE ?? 0),
+  ...(process.env.ORM_REDIS_PASSWORD
+    ? { password: process.env.ORM_REDIS_PASSWORD }
+    : {}),
 });
 
 client.on('error', (error) => {
-  // Send a redacted error class/message to application logging.
   console.error('Redis connection error', error.name);
 });
 
 await client.connect();
-await client.set('example:key', 'value', { EX: 60 });
-const value = await client.get('example:key');
+await client.ping();
 await client.quit();
 ```
 
-Ensure the application's runtime supports ES modules or adapt the import to its module format. Do not log configuration objects that contain the password.
+For an ORM-managed direct instance, set `ORM_REDIS_PASSWORD` only if its cPanel connection details report AUTH configured. For a cPanel-owned EA Podman container, ORM does not determine the container's AUTH state; verify its configuration separately and set the password if required. Keep any password in protected application settings and do not log client configuration or connection URLs. Ensure the application's runtime supports ES modules, or adapt the import to its module format.
 
-See the [node-redis client configuration guide](https://github.com/redis/node-redis/blob/master/docs/client-configuration.md) for supported connection options.
-
-## Connect to an ORM-managed instance
-
-The ORM cPanel page shows the socket path for your provisioned instance. Pass it as the `socket.path` option:
-
-```js
-import { createClient } from 'redis';
-
-const client = createClient({
-  socket: { path: '/var/lib/orm-instances/<your-cpanel-account>/redis.sock' },
-});
-await client.connect();
-```
-
-ORM-managed instances use a private Unix socket and do not expose TCP. AUTH is off by default. If the account owner enables it, add `password: process.env.ORM_REDIS_PASSWORD` and provide that variable through the application's protected environment settings. This example has not yet been validated across cPanel Node.js runtime configurations.
+See the [node-redis client configuration guide](https://github.com/redis/node-redis/blob/master/docs/client-configuration.md) for client options. This example has not yet been validated across cPanel Node.js runtime configurations.
