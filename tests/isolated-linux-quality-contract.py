@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import runpy
+import re
 import subprocess
 from pathlib import Path
 
@@ -66,9 +67,16 @@ def main() -> None:
     units = list(state["SYSTEMD_UNITS"])
     complete_inventory("systemd", units, tracked("packaging/systemd/*"))
     unit_source = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in units)
-    for source, installed_name in state["STAGED_BINARIES"]:
+    staged = list(state["STAGED_BINARIES"])
+    for source, installed_name in staged:
         if not (ROOT / source).is_file() or f"/3rdparty/orm/bin/{installed_name}" not in unit_source:
             raise SystemExit(f"staged unit executable needs review: {source}")
+    required = set(re.findall(
+        r"(?m)^ExecStart=.*?/usr/local/cpanel/3rdparty/orm/bin/([\w.-]+)", unit_source
+    ))
+    unstaged = required - {installed_name for _, installed_name in staged}
+    if unstaged:
+        raise SystemExit(f"unit executables missing guest staging: {sorted(unstaged)}")
     print(
         f"PASS isolated Linux runner inventory: {len(all_perl)} Perl fixtures, "
         f"{len(all_shell) - len(excluded_shell)} guest shell fixtures, "

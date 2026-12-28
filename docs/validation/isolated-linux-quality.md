@@ -137,9 +137,9 @@ assertions. Any failure means the gate has **not** passed. Keep raw logs private
 discard the guest after failure, and rerun from a fresh disposable guest.
 
 The shell fixtures use synthetic roots but can write temporary paths under
-`/run` and, for systemd verification, stage four reviewed executables under a
+`/run` and, for systemd verification, stage six reviewed executables under a
 fake `/usr/local/cpanel` inside the guest. The runner refuses any pre-existing
-cPanel directory and removes only those four files it staged. This is why a
+cPanel directory and removes only those six files it staged. This is why a
 shared host is outside the gate.
 
 Publish only a [redacted result record](isolated-linux-quality-record-template.md)

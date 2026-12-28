@@ -185,6 +185,7 @@ SYSTEMD_UNITS = (
     "packaging/systemd/orm-podman-metrics.timer",
 )
 STAGED_BINARIES = (
+    ("bin/orm-broker.pl", "orm-broker.pl"),
     ("bin/orm-instance-launcher.pl", "orm-instance-launcher"),
     ("bin/orm-fleet-backup-step.pl", "orm-fleet-backup-step.pl"),
     ("bin/orm-metrics-collect.pl", "orm-metrics-collect.pl"),
