@@ -2,6 +2,11 @@
 
 `tests/cpanel-live-smoke.py` checks the installed cPanel entry point on a disposable cPanel & WHM host. It uses WHM's temporary single-sign-on session, requires the page's displayed LiveAPI account to exactly match the selected SSO account, and repeats read-only requests with each identity query parameter (`user`, `username`, and `account`) set independently. By default, the spoof target is `root`; the authenticated identity must remain bound to the SSO account. It performs no Redis/Valkey operation.
 
+On a host containing unrelated accounts, use the
+[shared-host account-only plan](shared-host-scope.md) and select only verified
+disposable fixtures. This script checks the displayed account identity; it
+does not independently verify fixture ownership or installed-source hashes.
+
 Run as root on a test host with exactly one cPanel account:
 
 ```sh
@@ -30,7 +35,7 @@ python3 tests/cpanel-live-smoke.py --user example --require-podman-cache
 
 The check requires an installed ORM cPanel entry point, an active `orm-broker.service`, valid HTTPS for the temporary session URL, and WHM API access to `create_user_session`. It reads the session URL and account name only in memory and prints only a pass/fail result. The query-spoof probe is a read-only GET. The optional Podman assertion exercises the account page's existing read-only socket probe. cPanel expires unused temporary sessions; the smoke test does not save credentials, tokens, hostnames, account names, page content, or session URLs.
 
-For a newly created, unconfigured disposable cPanel account with verified empty Podman inventory, run `python3 tests/cpanel-live-smoke.py --user USER --require-first-run-setup`. This mode GETs the backend-choice page and both fixed `orm_setup=native` and `orm_setup=podman` views. It requires the exact authenticated account identity on all three pages before reporting success. It prints only pass/fail status, does not retain response bodies or account details, and does not submit a mutation or run the displayed installation command.
+For a newly created, unconfigured disposable cPanel account with verified empty Podman inventory, run `python3 tests/cpanel-live-smoke.py --user USER --require-first-run-setup`. This mode GETs the backend-choice page and both fixed `orm_setup=native` and `orm_setup=podman` views. It requires the exact authenticated account identity on all three pages before reporting success. It prints only pass/fail status, does not retain response bodies or account details, and does not submit a mutation or run the displayed installation command. When an explicit `--spoof-account` is supplied, first-run mode also sends three read-only identity-query GETs to that verified fixture target; without the flag, first-run mode does not run query-spoof checks.
 
 After installing one of the fixed packages using the account-scoped command displayed by the wizard, run the `--require-podman-cache` mode. It confirms that the account's new socket is reachable and that the first-run choice is suppressed, without submitting a lifecycle mutation.
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read-only live check for an installed ORM cPanel entry point.
 
-Run as root on a disposable cPanel & WHM host. The SSO URL and account name
-stay in memory and are never printed or written to disk.
+Run as root on a disposable cPanel & WHM host. On a shared host, follow the
+restricted account-only plan in docs/validation/shared-host-scope.md. This
+script does not attest fixture ownership or installed-source hashes. The SSO
+URL and account name stay in memory and are never printed or written to disk.
 """
 
 from __future__ import annotations
@@ -182,7 +184,13 @@ def run(
         _, _, landing_url = read_page(opener, login_url)
         target_url = plugin_url(landing_url)
         status, body, _ = read_page(opener, target_url)
-        if not require_first_run_setup:
+        if "could not be verified by the local ORM broker" in body:
+            print("The cPanel page loaded, but the broker identity check failed.")
+            return 1
+        if status != 200 or not page_has_verified_account(body, account):
+            print(f"The ORM cPanel page did not verify the requested account identity (HTTP {status}).")
+            return 1
+        if not require_first_run_setup or spoof_accounts:
             parts = urllib.parse.urlsplit(target_url)
             for spoof_account in validate_spoof_accounts(spoof_accounts, account):
                 for parameter in ("user", "username", "account"):
@@ -198,12 +206,6 @@ def run(
         print(f"Live cPanel smoke test failed ({type(error).__name__}).")
         return 1
 
-    if "could not be verified by the local ORM broker" in body:
-        print("The cPanel page loaded, but the broker identity check failed.")
-        return 1
-    if status != 200 or not page_has_verified_account(body, account):
-        print(f"The ORM cPanel page did not verify the requested account identity (HTTP {status}).")
-        return 1
     if require_podman_cache and not page_has_reachable_podman_cache(body):
         print("The cPanel identity check passed, but no reachable Podman cache was shown.")
         return 1
@@ -240,7 +242,10 @@ def run(
         except Exception as error:
             print(f"Live cPanel setup-route check failed ({type(error).__name__}).")
             return 1
-        print("Live cPanel first-run choices and native/Podman setup views passed (GET only).")
+        if spoof_accounts:
+            print("Live cPanel first-run choices, native/Podman setup views, and query-spoof checks passed (GET only).")
+        else:
+            print("Live cPanel first-run choices and native/Podman setup views passed (GET only).")
         return 0
     if require_podman_cache:
         print("Live cPanel account identity, query-spoof, Podman cache, and first-run transition checks passed.")

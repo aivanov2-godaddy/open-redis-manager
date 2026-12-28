@@ -177,6 +177,66 @@ with (
 check(smoke_result == 0, "GET the default, native, and Podman first-run pages")
 check(read_page.call_count == 4, "read the authenticated landing and three first-run setup pages")
 
+with (
+    patch.object(SMOKE.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE, "select_account", return_value="tester"),
+    patch.object(SMOKE, "create_session_url", return_value="https://example.invalid/cpsess123/login"),
+    patch.object(
+        SMOKE,
+        "read_page",
+        side_effect=[
+            (200, "", landing_url),
+            (200, verified_page + first_run_page, page_url),
+            *((200, verified_page + first_run_page, page_url) for _ in range(3)),
+            (200, verified_page + native_setup_page, SMOKE.setup_route_url(page_url, "native")),
+            (200, verified_page + podman_setup_page, SMOKE.setup_route_url(page_url, "podman")),
+        ],
+    ) as read_page,
+    redirect_stdout(io.StringIO()),
+):
+    smoke_result = SMOKE.run(None, require_first_run_setup=True, spoof_accounts=["other"])
+check(smoke_result == 0, "first-run mode also probes an explicitly named identity target")
+check(read_page.call_count == 7, "first-run spoof mode reads landing, page, three spoof targets, and two setup views")
+for call, parameter in zip(read_page.call_args_list[2:5], ("user", "username", "account")):
+    check(parse_qs(urlsplit(call.args[1]).query) == {parameter: ["other"]}, "first-run mode probes each identity parameter")
+
+with (
+    patch.object(SMOKE.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE, "select_account", return_value="tester"),
+    patch.object(SMOKE, "create_session_url", return_value="https://example.invalid/cpsess123/login"),
+    patch.object(
+        SMOKE,
+        "read_page",
+        side_effect=[
+            (200, "", landing_url),
+            (200, verified_page + first_run_page, page_url),
+            (200, "<p>Verified cPanel account: <code>other</code></p>", page_url),
+        ],
+    ) as read_page,
+    redirect_stdout(io.StringIO()),
+):
+    smoke_result = SMOKE.run(None, require_first_run_setup=True, spoof_accounts=["other"])
+check(smoke_result == 1, "first-run mode rejects identity change in a spoofed GET")
+check(read_page.call_count == 3, "first-run spoof denial stops before setup views")
+
+with (
+    patch.object(SMOKE.os, "geteuid", return_value=0, create=True),
+    patch.object(SMOKE, "select_account", return_value="tester"),
+    patch.object(SMOKE, "create_session_url", return_value="https://example.invalid/cpsess123/login"),
+    patch.object(
+        SMOKE,
+        "read_page",
+        side_effect=[
+            (200, "", landing_url),
+            (200, "<p>Verified cPanel account: <code>other</code></p>", page_url),
+        ],
+    ) as read_page,
+    redirect_stdout(io.StringIO()),
+):
+    smoke_result = SMOKE.run(None, require_first_run_setup=True, spoof_accounts=["other"])
+check(smoke_result == 1, "first-run mode rejects an invalid initial account identity")
+check(read_page.call_count == 2, "invalid initial page prevents spoof and setup requests")
+
 for missing_identity_mode in ("native", "podman"):
     for wrong_identity in ("", "<p>Verified cPanel account: <code>other</code></p>"):
         native_identity = wrong_identity if missing_identity_mode == "native" else verified_page

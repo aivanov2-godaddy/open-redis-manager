@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Errno qw(ENOSPC);
+use Errno qw(EIO ENOSPC);
 use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
@@ -31,6 +31,15 @@ chmod 0600, $maintenance_lock_path or die "could not secure maintenance lock fix
 my @maintenance_directory_stat = stat($maintenance_dir);
 my $maintenance_uid = $<;
 my $maintenance_gid = $maintenance_directory_stat[5];
+{
+    package Local::PermitBackupRate;
+    sub new { return bless {}, $_[0]; }
+    sub reserve {
+        my ($self, $accounts) = @_;
+        return { status => 'ok', tokens => { map { $_->{name} => bless({}, 'Local::PermitBackupRateToken') } @{$accounts} }, limited => {} };
+    }
+    sub consume { return 1; }
+}
 my $admission = Orm::Broker::Server::_acquire_maintenance_admission(
     $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
 );
@@ -191,6 +200,22 @@ is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v2' }, 1)
     'share the rate limit between legacy and versioned fleet summaries');
 is(parse_request('{"operation":"fleet.summary.v3","version":1}' . "\n")->{operation},
     'fleet.summary.v3', 'accept the v3 summary request');
+my $fleet_settings_preview_frame = '{"operation":"fleet.settings.preview","username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_preview_frame)->{username}, 'ormtest',
+    'accept a root settings preview for one named account');
+my $fleet_settings_revision = 'a' x 64;
+my $fleet_settings_apply_frame = '{"confirmed":true,"maxclients":50,"maxmemory_policy":"allkeys-lru","memory_mib":48,"operation":"fleet.settings.apply","revision":"'
+    . $fleet_settings_revision . '","timeout":0,"username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_apply_frame)->{memory_mib}, 48,
+    'accept only a confirmed bounded settings change with a snapshot revision');
+ok(!parse_request($fleet_settings_apply_frame =~ s/"confirmed":true/"confirmed":false/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"memory_mib":48/"memory_mib":65/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"maxclients":50/"maxclients":101/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"revision":"[a-f0-9]{64}"/"revision":"stale"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"username":"ormtest"/"username":"..\/root"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"timeout":0/"timeout":301/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"version":1/"extra":1,"version":1/r),
+    'reject unconfirmed, unsafe, over-cap, and noncanonical WHM setting frames');
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v3' }, 1),
     Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1), 'share the v3 summary rate limit');
 my $auto_provision_frame = '{"operation":"fleet.auto_provision","username":"ormauto","version":1}' . "\n";
@@ -669,6 +694,7 @@ my @metrics_calls;
 my @latency_calls;
 my $latency_probe_result = 1250;
 my @systemctl_calls;
+my $invocation_id = 'a' x 32;
 my @config_calls;
 my $fail_config_once;
 my $fail_config_always;
@@ -739,6 +765,8 @@ my $manager = Orm::Broker::InstanceManager->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
     expected_owner_uid => $<,
+    backup_rate_ledger => Local::PermitBackupRate->new(),
+    backup_admission_call => sub { open(my $admission, '<', $maintenance_lock_path); return $admission },
     restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
     binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },
@@ -834,6 +862,10 @@ my $manager = Orm::Broker::InstanceManager->new(
         if ($args[0] eq 'is-active') {
             return ($timer_state eq 'active', $timer_state) if ($args[1] // '') =~ /\.timer\z/;
             return ($unit_state eq 'active' || $unit_state eq 'activating' || $unit_state eq 'deactivating', $unit_state);
+        }
+        if ($args[0] eq 'show' && ($args[2] // '') eq 'ActiveState'
+            && ($args[4] // '') eq 'InvocationID') {
+            return (1, "ActiveState=$unit_state\nInvocationID=$invocation_id");
         }
         if ($args[0] eq 'start') {
             if (($args[1] // '') =~ /\.timer\z/) { $timer_state = 'active'; return (1, ''); }
@@ -1881,6 +1913,11 @@ is($migration_unit_state, 'active', 'leave the verified Valkey service running')
 my $backup_root_path = "$data_instances/.orm-backups";
 my $account_backup_path = "$backup_root_path/ormtest";
 my $backup_create_frame = JSON::PP->new->canonical(1)->encode({ operation => 'backup.create', version => 1 }) . "\n";
+{
+    local *Orm::Broker::InstanceManager::_sync_backup_parent = sub { return 0; };
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_storage_unavailable',
+        'refuse first snapshot when backup parent directory entries cannot be synced');
+}
 my $created_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $backup_create_frame, $account->{uid}, $resolver, $manager,
 ));
@@ -1915,6 +1952,155 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'retain only the three most recent account snapshots');
 ok(!(grep { $_->{id} eq $created_backup->{backup}->{id} } @{$listed_backups->{backups}}),
     'remove the oldest snapshot only after its replacements complete');
+my @transaction_baseline = map { $_->{id} } @{$listed_backups->{backups}};
+my %transaction_sizes = map { $_->{id} => $_->{size_bytes} } @{$listed_backups->{backups}};
+{
+    my $next = \&Orm::Broker::BackupTransaction::_next_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'partial transaction directory read fails closed instead of hiding journal or stage residue');
+}
+{
+    my $next = \&Orm::Broker::InstanceManager::_next_backup_directory_entry;
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return $next->(@_) if ++$read == 1;
+        $! = EIO;
+        return undef;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_storage_unavailable',
+        'partial snapshot directory read cannot return a truncated backup listing');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::BackupTransaction::_next_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        'transaction directory scan rejects more than the bounded number of entries');
+}
+{
+    my $read = 0;
+    local *Orm::Broker::InstanceManager::_next_backup_directory_entry = sub {
+        return 'unexpected-' . ++$read;
+    };
+    ok(!defined($manager->_read_backup_entries($account_backup_path, $account)),
+        'snapshot directory scan rejects excessive entries before returning an empty listing');
+}
+ok($manager->dispatch('backup.list', $account)->{success},
+    'normal backup listing recovers after injected directory read failures');
+my %transaction_bytes;
+for my $id (@transaction_baseline) {
+    open(my $saved, '<', "$account_backup_path/$id") or die "read isolated snapshot: $!";
+    binmode($saved);
+    $transaction_bytes{$id} = do { local $/; <$saved> };
+    close($saved) or die "close isolated snapshot: $!";
+}
+for my $fault_point (qw(stage_fsync publish_rename retire_rename receipt_write)) {
+    my $injected = 0;
+    {
+        local $manager->{backup_fault} = sub {
+            my ($point) = @_;
+            if ($point eq $fault_point) {
+                $injected++;
+                die "isolated backup transaction fault\n";
+            }
+        };
+        my $response = $manager->dispatch('backup.create', $account);
+        ok(!$response->{success} && $injected == 1,
+            "fault at $fault_point interrupts backup without a success receipt");
+    }
+    open(my $fault_journal, '<', "$account_backup_path/.backup-transaction.json")
+        or die "read interrupted backup journal: $!";
+    my $fault_record = JSON::PP->new->decode(do { local $/; <$fault_journal> });
+    close($fault_journal) or die "close interrupted backup journal: $!";
+    ok(!defined($fault_record->{preserve_id}),
+        "fault at $fault_point records an ordinary backup without a restore preserve target");
+    is_deeply($fault_record->{retire}, [$transaction_baseline[-1]],
+        "fault at $fault_point retains the retirement plan written before the backup CLI");
+    is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+        "fault at $fault_point exposes read-only recovery state");
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_recovery_required',
+        "fault at $fault_point blocks an automatic second backup");
+    is($manager->dispatch('backup.restore', $account, undef, undef, $transaction_baseline[0])->{error},
+        'backup_recovery_required', "fault at $fault_point blocks restore before data mutation");
+    for my $id (@transaction_baseline) {
+        my $original = "$account_backup_path/$id";
+        my $retired = "$account_backup_path/.retired-$id";
+        my $present = -f $original ? $original : $retired;
+        ok(-f $present && -s $present == $transaction_sizes{$id},
+            "fault at $fault_point preserves old snapshot bytes for $id");
+        rename($retired, $original) or die "restore isolated fixture: $!" if $present eq $retired;
+    }
+    opendir(my $transaction_dir, $account_backup_path) or die "open isolated fixture: $!";
+    my @residue = grep { /\A(?:[.]snapshot-|[.]retired-|[.]backup-txn-|[.]backup-transaction[.]json|snapshot-)/ }
+        readdir($transaction_dir);
+    closedir($transaction_dir) or die "close isolated fixture: $!";
+    my %baseline = map { $_ => 1 } @transaction_baseline;
+    for my $name (@residue) {
+        next if $baseline{$name};
+        unlink("$account_backup_path/$name") or die "clear isolated fixture residue: $!";
+    }
+    my $after_recovery = $manager->dispatch('backup.list', $account);
+    ok($after_recovery->{success} && @{$after_recovery->{backups}} == 3,
+        "isolated fixture reconciliation restores prior backup listing after $fault_point");
+}
+my $orphan_restore = "$account_backup_path/.restore-99999999-deadbeef.tmp";
+open(my $orphan_file, '>', $orphan_restore) or die "create isolated orphan restore stage: $!";
+print {$orphan_file} 'partial restore stage';
+close($orphan_file) or die "close isolated orphan restore stage: $!";
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+    'legacy backup directory with an orphan restore stage requires review');
+unlink($orphan_restore) or die "clear isolated orphan restore stage: $!";
+ok($manager->dispatch('backup.list', $account)->{success},
+    'legacy backup directory without a journal or residue remains readable');
+{
+    local $manager->{backup_fault} = sub {
+        die "isolated final fsync fault\n" if $_[0] eq 'retirement_fsync';
+    };
+    ok(!$manager->dispatch('backup.create', $account)->{success},
+        'interrupted final retirement sync cannot report backup success');
+}
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_recovery_required',
+    'durable receipt without final clean phase still blocks new work even after retired names disappear');
+open(my $final_journal, '<', "$account_backup_path/.backup-transaction.json")
+    or die "read isolated final journal: $!";
+my $final_record = JSON::PP->new->decode(do { local $/; <$final_journal> });
+close($final_journal) or die "close isolated final journal: $!";
+is($final_record->{phase}, 'complete', 'final fsync fault preserves an inspectable durable receipt');
+for my $id (@transaction_baseline) {
+    next if -f "$account_backup_path/$id";
+    open(my $restore_old, '>', "$account_backup_path/$id") or die "rebuild isolated fixture: $!";
+    binmode($restore_old);
+    print {$restore_old} $transaction_bytes{$id} or die "write isolated fixture: $!";
+    close($restore_old) or die "close isolated fixture: $!";
+    chown($<, $account->{gid}, "$account_backup_path/$id")
+        && chmod(0640, "$account_backup_path/$id") or die "secure isolated fixture: $!";
+}
+unlink("$account_backup_path/$final_record->{backup_id}") or die "remove isolated new snapshot: $!";
+unlink("$account_backup_path/.backup-transaction.json") or die "remove isolated receipt: $!";
+ok($manager->dispatch('backup.list', $account)->{success},
+    'isolated fixture resumes normal listing after explicit reconciliation');
+my $excess_backup_id = sprintf('snapshot-%010d-deadbeef.rdb', time);
+my $excess_backup_path = "$account_backup_path/$excess_backup_id";
+open(my $excess_backup, '>', $excess_backup_path) or die "create excess backup fixture: $!";
+print {$excess_backup} 'synthetic RDB snapshot';
+close($excess_backup) or die "close excess backup fixture: $!";
+chown($<, $account->{gid}, $excess_backup_path) or die "chown excess backup fixture: $!";
+chmod(0640, $excess_backup_path) or die "chmod excess backup fixture: $!";
+$fail_backup_once = 1;
+is($manager->dispatch('backup.list', $account)->{error}, 'backup_storage_unavailable',
+    'report an excess snapshot directory as requiring inspection');
+is($manager->dispatch('backup.create', $account)->{error}, 'backup_storage_unavailable',
+    'refuse to publish or prune when the directory already exceeds retention bounds');
+ok($fail_backup_once && -e $excess_backup_path,
+    'excess-entry preflight leaves both the backup CLI and existing snapshots untouched');
+unlink($excess_backup_path) or die "remove excess backup fixture: $!";
 $fail_backup_once = 1;
 my $failed_backup = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $backup_create_frame, $account->{uid}, $resolver, $manager,
@@ -1926,6 +2112,26 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'backup.cre
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'preserve existing snapshots after a failed backup');
+my $rdb_checks_before_invalid_backup = scalar @rdb_check_calls;
+$fail_rdb_check = 1;
+is($manager->dispatch('backup.create', $account)->{error}, 'backup_invalid',
+    'reject a transferred RDB that fails backend validation before publication');
+$fail_rdb_check = 0;
+ok(@rdb_check_calls == $rdb_checks_before_invalid_backup + 1,
+    'run the backend checker against the new staged backup');
+{
+    local $manager->{rdb_check} = undef;
+    local $manager->{rdb_check_paths} = { redis => [], valkey => [] };
+    is($manager->dispatch('backup.create', $account)->{error}, 'backup_validation_unavailable',
+        'distinguish an unavailable trusted RDB checker from an invalid transfer');
+}
+$listed_backups = $manager->dispatch('backup.list', $account);
+ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
+    'invalid new RDB does not prune previously retained snapshots');
+opendir(my $invalid_backup_dir, $account_backup_path) or die "list invalid backup fixture directory: $!";
+my @invalid_backup_stages = grep { /\A[.]snapshot-.*[.]tmp\z/ } readdir($invalid_backup_dir);
+closedir($invalid_backup_dir) or die "close invalid backup fixture directory: $!";
+is(scalar @invalid_backup_stages, 0, 'invalid new RDB leaves no staged file');
 my $restore_id = $listed_backups->{backups}->[1]->{id};
 my $dump_path = "$data_instances/ormtest/dump.rdb";
 open(my $old_dump, '>', $dump_path) or die "create previous dump fixture: $!";
@@ -1950,6 +2156,21 @@ ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3
     && (grep { $_->{id} eq $restore_id } @{$listed_backups->{backups}})
     && (grep { $_->{id} eq $restored->{safety_backup_id} } @{$listed_backups->{backups}}),
     'retain both the selected snapshot and safety snapshot within the three-backup limit');
+open(my $restore_journal, '<', "$account_backup_path/.backup-transaction.json")
+    or die "read restore transaction journal: $!";
+my $restore_record = JSON::PP->new->decode(do { local $/; <$restore_journal> });
+close($restore_journal) or die "close restore transaction journal: $!";
+is($restore_record->{preserve_id}, $restore_id,
+    'durably identify the selected snapshot that restore must preserve');
+my %restore_retained = map { $_->{id} => 1 } @{$listed_backups->{backups}};
+is_deeply([sort @{$restore_record->{retire}}],
+    [sort grep { !$restore_retained{$_} } @{$restore_record->{baseline}}],
+    'durably record the exact baseline snapshots retired by the restore safety backup');
+my $restore_transaction = $manager->_backup_transaction($account_backup_path, $account);
+is($restore_transaction->_valid_record({ %{$restore_record}, preserve_id => 'snapshot-0000000000-00000000.rdb' }), 0,
+    'reject a journal that preserves a snapshot absent from its baseline');
+is($restore_transaction->_valid_record({ %{$restore_record}, retire => [$restore_id] }), 0,
+    'reject a journal that retires the selected restore snapshot');
 is_deeply($restore_audit[-1], [$account->{uid}, 'ormtest', $restore_id, $restored->{safety_backup_id}, 'success', 'running'],
     'audit restore actor, account, snapshot IDs, result, and service state');
 my $missing_restore = $manager->dispatch('backup.restore', $account, undef, undef, 'snapshot-0000000000-00000000.rdb');
@@ -1991,6 +2212,26 @@ ok($manager->dispatch('backup.create', $account)->{success}, 'create the next sn
 $listed_backups = $manager->dispatch('backup.list', $account);
 ok($listed_backups->{success} && @{$listed_backups->{backups}} == 3,
     'retain the existing instance snapshot policy captured when it was provisioned');
+{
+    package Local::OneBackupRetentionPolicy;
+    sub effective_for { return { mode => 'enforce', backup_retention => 1 }; }
+}
+my $legacy_one_manifest = { %{$manager->_read_manifest($account)}, version => 1 };
+my $journal_before_one = do {
+    open(my $fh, '<', "$account_backup_path/.backup-transaction.json") or die "read journal fixture: $!";
+    my $bytes = do { local $/; <$fh> };
+    close($fh) or die "close journal fixture: $!";
+    $bytes;
+};
+{
+    local $manager->{provider_policy} = bless {}, 'Local::OneBackupRetentionPolicy';
+    is($manager->_create_backup_locked($account, $legacy_one_manifest, $account_backup_path, $restore_id)->{error},
+        'backup_retention_failed', 'reject a one-snapshot restore policy before any safety backup mutation');
+}
+open(my $after_one, '<', "$account_backup_path/.backup-transaction.json") or die "read journal fixture: $!";
+is(do { local $/; <$after_one> }, $journal_before_one,
+    'one-snapshot preflight leaves the previous durable receipt unchanged');
+close($after_one) or die "close journal fixture: $!";
 unlink($retention_policy_path) or die "remove retention policy fixture: $!";
 my $metrics = $manager->dispatch('instance.metrics', $account);
 ok($metrics->{success}, 'collect current metrics for the running account instance');
@@ -2048,9 +2289,44 @@ my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
     connected_clients => 3, client_limit => 100, memory_limit_bytes => 64 * 1024 * 1024,
     memory_used_bytes => 1048576, sampled_at => 0 + $metrics->{sampled_at}, state => 'fresh',
+    generation => 'verified',
 }, 'show fresh account usage and validated limits from the root-owned snapshot');
 is(scalar @metrics_calls, $probe_calls_before_fleet_usage,
     'read fleet row usage without probing Redis or Valkey');
+$invocation_id = 'b' x 32;
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation after a service invocation changes');
+$invocation_id = '0' x 32;
+is($manager->fleet_usage($account)->{generation}, 'unknown',
+    'withhold sample generation when systemd cannot supply a valid invocation ID');
+$invocation_id = 'a' x 32;
+my $config_path = "$etc_instances/ormtest/redis.conf";
+open(my $config_read, '<', $config_path) or die "read config fixture: $!";
+my $same_config = do { local $/; <$config_read> };
+close($config_read) or die "close config fixture: $!";
+ok($manager->_atomic_write($config_path, $same_config, 0640, $<, $account->{gid}),
+    'write an identical but new config file generation');
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation even when a config rewrite preserves setting values');
+my $refreshed_metrics = $manager->dispatch('instance.metrics', $account);
+ok($refreshed_metrics->{success} && $manager->fleet_usage($account)->{generation} eq 'verified',
+    'restore generation verification only after a new sample');
+my $private_generation_sample = $manager->_read_metrics_snapshot($account);
+ok(ref($private_generation_sample) eq 'HASH'
+    && exists($private_generation_sample->{config_generation})
+    && exists($private_generation_sample->{process_generation}),
+    'retain generation tokens only in the root-owned metrics snapshot');
+my $good_info_before_stale = $metrics_info;
+$metrics_info = "used_memory:not-a-number\n";
+my $generation_stale_metrics = $manager->dispatch('instance.metrics', $account);
+$metrics_info = $good_info_before_stale;
+is_deeply([sort keys %{$generation_stale_metrics}], [sort qw(
+    commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes
+    memory_used_bytes ping_latency_us retained sampled_at stale success uptime_seconds version
+)], 'stale broker metrics project the public allowlist without generation tokens');
+ok($generation_stale_metrics->{success} && $generation_stale_metrics->{stale}
+    && $generation_stale_metrics->{retained},
+    'serve the generation-bound snapshot through the public stale fallback');
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
@@ -2593,6 +2869,23 @@ is($saved_config_after_identity_checks, $saved_config_before_identity_checks,
 my @identity_staged_configs = glob("$etc_instances/ormtest/redis.conf.tmp-*");
 is(scalar @identity_staged_configs, 0,
     'identity and changed policy rejection leave no staged config');
+my $first_settings_preview = $manager->settings_preview($account);
+ok($first_settings_preview->{success}
+    && $first_settings_preview->{backend} eq 'redis'
+    && $first_settings_preview->{state} eq 'running'
+    && $first_settings_preview->{revision} =~ /\A[a-f0-9]{64}\z/
+    && $first_settings_preview->{limits}->{max_memory_mib} == 64,
+    'preview trusted current settings, service state, and package ceiling');
+my $first_settings_revision = $first_settings_preview->{revision};
+is($manager->configure_with_revision($account, $settings, 'bad')->{error}, 'invalid_request',
+    'reject missing or malformed WHM settings revision');
+$runtime_settings{timeout} = 30;
+is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+    'refuse a settings preview when live values drift from the saved manifest');
+is($manager->configure_with_revision($account, $settings, $first_settings_revision)->{error},
+    'provider_policy_unavailable', 'refuse a stale live configuration before any mutation');
+$runtime_settings{timeout} = 0;
+is(scalar @config_calls, $config_calls_before_invalid, 'preview and rejected revisions issue no CONFIG SET');
 $unit_state = 'activating';
 is($manager->dispatch('instance.configure', $account, undef, $settings)->{error},
     'instance_unavailable', 'reject configuration while the service is changing state');
@@ -2619,7 +2912,124 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.c
     'audit successful cPanel configuration without recording submitted setting values');
 my $handler_settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lru', maxclients => 50, timeout => 0 };
 is_deeply(\%runtime_settings, $handler_settings, 'apply the canonical handler request values');
+my @whm_settings_audit;
+my $whm_settings_inventory = Orm::Broker::FleetInventory->new(
+    resolver => $configure_resolver, instance_manager => $manager, expected_owner_uid => $<,
+    audit => sub { push @whm_settings_audit, [@_]; return 1; },
+);
+my $whm_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_settings_preview->{success} && $whm_settings_preview->{username} eq 'ormtest'
+    && $whm_settings_preview->{config}->{maxmemory_policy} eq 'allkeys-lru'
+    && $whm_settings_preview->{revision} ne $first_settings_revision,
+    'root WHM preview reads one verified direct instance and refreshes the revision');
+my $denied_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_settings_preview->{error}, 'not_authorized', 'deny a non-root WHM settings preview');
+is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
+    'audit a denied WHM settings operation without config values');
+my $stale_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$first_settings_revision/r;
+my $calls_before_whm_apply = scalar @config_calls;
+my $stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $stale_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($stale_whm->{error}, 'stale_request', 'reject a WHM edit based on an older saved configuration');
+is(scalar @config_calls, $calls_before_whm_apply, 'stale WHM edit does not touch the live instance');
+open(my $whm_policy_file, '>', $configure_policy_path) or die "write changed WHM policy fixture: $!";
+print {$whm_policy_file} JSON::PP->new->canonical(1)->encode($restricted_configure_policy) . "\n";
+close($whm_policy_file) or die "close changed WHM policy fixture: $!";
+chmod(0600, $configure_policy_path) or die "chmod changed WHM policy fixture: $!";
+my $policy_stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r,
+    0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($policy_stale_whm->{error}, 'stale_request',
+    'reject WHM form data after the verified package policy changes');
+my $lower_ceiling_preview = $whm_settings_inventory->settings_preview('ormtest');
+ok($lower_ceiling_preview->{success} && $lower_ceiling_preview->{limits}->{max_memory_mib} == 32,
+    'show the new effective package ceiling on a fresh preview');
+is($whm_settings_inventory->settings_apply('ormtest', $lower_ceiling_preview->{revision}, $handler_settings)->{error},
+    'provider_policy_denied', 'reject a value above the refreshed package ceiling even in a valid frame');
+is(scalar @config_calls, $calls_before_whm_apply, 'package change and cap denial issue no CONFIG SET');
+unlink($configure_policy_path) or die "remove changed WHM policy fixture: $!";
+my $current_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r;
+my $whm_apply = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_apply->{success} && $whm_apply->{audit_logged}
+    && $whm_apply->{username} eq 'ormtest' && $whm_apply->{state} eq 'running'
+    && $whm_apply->{config}->{memory_mib} == 48,
+    'apply and verify one account-scoped root WHM settings change');
+is_deeply($whm_settings_audit[-1], [0, 'ormtest', 'instance.configure', 'success', 'running'],
+    'audit successful WHM settings changes with fixed metadata only');
+my $denied_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_whm->{error}, 'not_authorized', 'deny a non-root WHM settings apply');
+my $cross_account_whm = $whm_settings_inventory->settings_preview('ormother');
+is($cross_account_whm->{error}, 'account_unavailable',
+    'refuse a settings preview for a name without a matching trusted cPanel identity');
+my $identity_bound_preview = $whm_settings_inventory->settings_preview('ormtest');
+my $identity_bound_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_instance_lock = sub {
+        my $lock = $locked_acquire->(@_);
+        $configure_uid = $test_uid + 1 if defined($lock);
+        return $lock;
+    };
+    $identity_bound_result = $whm_settings_inventory->settings_apply(
+        'ormtest', $identity_bound_preview->{revision}, $handler_settings);
+}
+is($identity_bound_result->{error}, 'account_unavailable',
+    'reject WHM settings apply when the trusted UID changes during lock acquisition');
+$configure_uid = $test_uid;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_read_manifest = sub { return undef };
+    is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+        'refuse a malformed or unverified managed-instance manifest');
+}
+my %whm_settings_rates;
+ok(Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 100, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && !Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'other' }, 5)),
+    'rate-limit WHM settings applies per account without blocking another account');
+$unit_state = 'inactive';
+my $state_stale_whm = $whm_settings_inventory->settings_apply(
+    'ormtest', $whm_settings_preview->{revision}, $handler_settings);
+is($state_stale_whm->{error}, 'stale_request',
+    'reject a WHM edit when the service stopped after the running preview');
+my $stopped_whm_preview = $whm_settings_inventory->settings_preview('ormtest');
+is($stopped_whm_preview->{state}, 'stopped', 'show a freshly observed stopped service in the settings preview');
+my $config_calls_before_stopped_apply = scalar @config_calls;
+my $stopped_whm_apply = $whm_settings_inventory->settings_apply(
+    'ormtest', $stopped_whm_preview->{revision}, $handler_settings);
+ok($stopped_whm_apply->{success} && $stopped_whm_apply->{state} eq 'stopped'
+    && scalar(@config_calls) == $config_calls_before_stopped_apply,
+    'save stopped-account settings for the next start without sending live CONFIG SET');
+$unit_state = 'active';
 my $readback_settings = { memory_mib => 56, maxmemory_policy => 'allkeys-lfu', maxclients => 60, timeout => 90 };
+$ack_without_apply_once = ['timeout', 90];
+my $failed_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+my $failed_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $failed_whm_revision, $readback_settings);
+is($failed_whm_apply->{error}, 'configuration_failed',
+    'WHM settings apply does not claim success after a live readback mismatch');
+is_deeply(\%runtime_settings, $handler_settings,
+    'WHM settings apply restores prior live values after a rejected live change');
+my $uncertain_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+$fail_config_get_after_set_always = 1;
+my $uncertain_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $uncertain_whm_revision, $readback_settings);
+is($uncertain_whm_apply->{error}, 'configuration_uncertain',
+    'WHM settings apply reports an unverified rollback without claiming success');
+$fail_config_get_after_set_always = 0;
+undef $fail_config_get;
+%runtime_settings = %{$handler_settings};
 $ack_without_apply_once = ['timeout', 90];
 is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
     'configuration_failed', 'reject acknowledged CONFIG SET when the live readback does not match');
@@ -2903,6 +3313,17 @@ ok(Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 30, 1, 1, 60, '
 ok(!Orm::Broker::Server::_rate_allowed(\%fleet_recovery_rates, 0, 89, 1, 1, 60, 'fleet.recovery.repair:acct01'),
     'rate-limit repeated recovery repairs within sixty seconds');
 my %backup_rates;
+my %backup_spam_rates;
+my $spam_bucket = Orm::Broker::Server::_rate_bucket_for(
+    { operation => 'backup.create', username => 'ormtest' }, 1);
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100, 1, 0, 1, $spam_bucket),
+    'admit the first account backup to the durable ledger');
+for (1 .. 20) {
+    ok(!Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 100.1, 1, 0, 1, $spam_bucket),
+        'cheap peer guard rejects repeated backup submissions before ledger access');
+}
+ok(Orm::Broker::Server::_rate_allowed(\%backup_spam_rates, 43210, 101, 1, 0, 1, $spam_bucket),
+    'peer guard readmits after its short window; durable ledger still enforces global cooldown');
 ok(Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 100, 1, 0, 60, 60),
     'allow one account backup operation in its sixty-second window');
 ok(!Orm::Broker::Server::_rate_allowed(\%backup_rates, 43210, 101, 1, 0, 60, 60),
@@ -2988,6 +3409,22 @@ my $no_policy_manager = Orm::Broker::InstanceManager->new(
 );
 is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid, gid => $account->{gid} })->{error},
     'backend_policy_required', 'provisioning requires an explicit provider backend policy');
+
+my $auto_backend_path = "$tmp/etc/auto-backend-policy.json";
+open(my $auto_backend_file, '>', $auto_backend_path) or die "create auto backend policy: $!";
+print {$auto_backend_file} '{"mode":"auto","version":2}' . "\n";
+close($auto_backend_file) or die "close auto backend policy: $!";
+chmod(0600, $auto_backend_path) or die "chmod auto backend policy: $!";
+my $auto_backend_policy = Orm::Broker::BackendPolicy->new(path => $auto_backend_path, expected_owner_uid => $<);
+my $auto_backend_manager = Orm::Broker::InstanceManager->new(
+    etc_root => $etc_instances, data_root => $data_instances, policy => $auto_backend_policy,
+    expected_owner_uid => $<, binary_probe => sub { 1 },
+);
+is($auto_backend_manager->dispatch('instance.provision',
+    { name => 'autoacct', uid => $test_uid, gid => $account->{gid} })->{error},
+    'backend_auto_unsupported', 'auto policy refuses a new instance without a reviewed host row');
+ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
+    'unresolved auto mode leaves the account config and data absent');
 
 my $auto_policy = {
     version => 6, mode => 'report-only', exposure => 'simple',
