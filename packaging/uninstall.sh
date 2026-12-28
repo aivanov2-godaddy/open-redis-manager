@@ -281,9 +281,6 @@ done < <(orm_package_file_map)
 if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$backup_root/install_manifest"; fi
 transaction_started=1
 
-orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
-orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
-
 if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
     fleet_backup_timer_stopped=1
     "$ORM_SYSTEMCTL" stop orm-fleet-backup-step.timer \
@@ -302,6 +299,24 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
     orm_wait_for_fleet_backup_step_idle \
         || orm_die 'the fleet backup step did not drain safely; no package files were removed.'
 fi
+
+# A root-started one-shot can race the idle check even after the timer stops.
+# Hold exclusive broker admission until exit so no worker can enter while the
+# Store is rechecked and installed worker files are removed.
+if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+    || -f "$ORM_3RDPARTY/bin/orm-fleet-backup-step.pl" ]]; then
+    orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
+        || orm_die 'could not hold exclusive broker-maintenance admission; no package files were removed.'
+    if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
+        orm_wait_for_fleet_backup_step_idle \
+            || orm_die 'the fleet backup step changed state before exclusive admission; no package files were removed.'
+    fi
+    orm_fleet_backup_uninstall_ready \
+        || orm_die 'fleet backup job state changed before exclusive admission; no package files were removed.'
+fi
+
+orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
+orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
 
 if [[ -f "$ORM_BROKER_UNIT" ]]; then
     stop_status=0
@@ -403,7 +418,7 @@ else
 fi
 uninstall_succeeded=1
 transaction_started=0
-podman_state_dir=/var/lib/orm-podman
+podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \
     && "$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.service 2>/dev/null || true)" != active \
     && "$(stat -c '%u:%g:%a' -- "$podman_state_dir" 2>/dev/null || true)" == '0:0:700' ]]; then

@@ -33,6 +33,13 @@ $assert(str_contains($whm, "hash_equals(\$backup['id'], \$backupId)"),
     'bind a batch restore snapshot to the selected account row');
 $assert(str_contains($whm, 'id="orm-fleet-batch-create"') && str_contains($whm, 'id="orm-fleet-batch-restore"'),
     'render separate accessible forms for snapshot creation and restoration');
+$jobCard = strpos($whm, '<section class="orm-fleet-backup-jobs"');
+$accountTable = strpos($whm, '<form method="get" class="orm-fleet-search">');
+$assert(is_int($jobCard) && is_int($accountTable) && $jobCard < $accountTable
+    && str_contains($whm, '<img class="orm-job-logo" src="/addon_plugins/orm-whm.png" alt="">')
+    && str_contains($whm, 'name="partial_results_possible" value="1" required')
+    && str_contains($whm, '<button type="button" disabled>Queue whole-fleet backup</button>'),
+    'place the separate whole-fleet card before account controls with an explicit confirmation and disabled default');
 $assert(str_contains($whm, 'Newer writes may be lost') && str_contains($whm, 'safety snapshot'),
     'warn about data loss and per-account restore recovery before a batch restore');
 $assert(str_contains($whm, 'Missing and stale values are excluded from totals'),
