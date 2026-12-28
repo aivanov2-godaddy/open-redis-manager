@@ -351,6 +351,10 @@ def run_fixture_checks(boundary_paths):
 def main():
     if os.geteuid() != 0:
         raise SystemExit('This fixture requires root to exercise the trusted directory ancestry.')
+    with patch.object(cli, '_rollout_enabled', return_value=False), \
+            patch.object(cli, '_lifecycle_lock') as lock:
+        assert cli.submit() == {'state': 'unavailable'}, 'disabled rollout must deny submission'
+        lock.assert_not_called()
     parent = os.lstat('/root')
     parent_mode = stat.S_IMODE(parent.st_mode)
     # cPanel may use 0550 for /root. The fixture boundary below is always 0700.
@@ -379,6 +383,7 @@ def main():
                 patch.object(cli, 'STATE_DIR', paths['STATE_DIR']), \
                 patch.object(cli, 'UPDATE_DIR', paths['UPDATE_DIR']), \
                 patch.object(cli, '_rpm_query', side_effect=deny_external_command), \
+                patch.object(cli, '_rollout_enabled', return_value=True), \
                 patch.object(cli, 'run_prepared', side_effect=deny_external_command), \
                 patch.object(cli, 'reconcile_recovery', side_effect=deny_external_command), \
                 patch.object(cli.subprocess, 'run', side_effect=deny_external_command):

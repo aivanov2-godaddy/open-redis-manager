@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule one audited Open Redis Manager fleet backup stage
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Persistent=false
+Unit=orm-fleet-backup-step.service
+
+[Install]
+WantedBy=timers.target

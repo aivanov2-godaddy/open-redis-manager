@@ -316,7 +316,9 @@ sub requires_maintenance {
             || $target =~ m{\A/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/Broker}
             || $target =~ m{\A/etc/systemd/system/orm-};
     }
-    return 0;
+    # Even a display-only update must quiesce an installed fleet timer. The
+    # apply path cannot safely mutate release files while that timer can fire.
+    return fleet_timer_requires_maintenance();
 }
 
 sub is_version { defined($_[0]) && $_[0] =~ /\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z/ }
@@ -382,25 +384,53 @@ sub no_retained_transactions {
     return @transactions == 0;
 }
 
-sub unit_enablement_digest {
+sub timer_enablement_states {
     my ($output, $status) = systemctl('list-unit-files', '--type=timer', '--no-legend', '--no-pager', 'orm-*');
     return if $status != 0 || !defined($output) || length($output) > 65536;
-    my @records;
+    my %states;
     for my $line (split /\n/, $output) {
         next if $line =~ /\A\s*\z/;
         my ($unit, $state) = split /\s+/, $line;
         return if !defined($state) || !valid_timer_unit($unit, 1)
+            || exists($states{$unit})
             || $state !~ /\A(?:enabled|enabled-runtime|disabled|static|indirect|generated|transient|linked|masked|masked-runtime|alias)\z/;
-        push @records, "$unit $state";
+        $states{$unit} = $state;
     }
-    @records = sort @records;
+    return \%states;
+}
+
+sub unit_enablement_digest {
+    my $states = timer_enablement_states();
+    return if !defined($states);
+    my @records = map { "$_ $states->{$_}" } sort keys %{$states};
     return sha256_hex(join("\n", @records) . "\n");
+}
+
+sub fleet_timer_requires_maintenance {
+    my $enablement = timer_enablement_states();
+    my $activity = timer_states();
+    defined($enablement) && defined($activity)
+        or fail('fleet timer state could not be verified before release routing.');
+    my $unit = 'orm-fleet-backup-step.timer';
+    my $enabled = $enablement->{$unit};
+    my $active = $activity->{$unit};
+    if (defined($enabled) && $enabled !~ /\A(?:enabled|enabled-runtime|disabled)\z/) {
+        fail('fleet timer enablement is unsafe for release routing.');
+    }
+    if (defined($active) && $active !~ /\A(?:active|inactive)\z/) {
+        fail('fleet timer activity is unsafe for release routing.');
+    }
+    return 1 if (defined($enabled) && ($enabled eq 'enabled' || $enabled eq 'enabled-runtime'))
+        || (defined($active) && $active eq 'active');
+    return 0 if (!defined($enabled) || $enabled eq 'disabled')
+        && (!defined($active) || $active eq 'inactive');
+    fail('fleet timer enablement or activity is unsafe for release routing.');
 }
 
 sub valid_timer_unit {
     my ($unit, $allow_template) = @_;
     return 0 if !defined($unit);
-    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
+    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
     return $allow_template && $unit eq 'orm-metrics-collect@.timer';
 }
 
@@ -461,6 +491,7 @@ sub wait_for_oneshots {
             my ($unit, $load, $active, $sub) = split /\s+/, $line, 5;
             defined($sub) && $load eq 'loaded' or return 0;
             if ($unit eq 'orm-provider-events.service' || $unit eq 'orm-podman-metrics.service'
+                || $unit eq 'orm-fleet-backup-step.service'
                 || $unit =~ /\Aorm-metrics-collect\@[A-Za-z0-9_.-]+\.service\z/) {
                 return 0 if $active =~ /\A(?:failed|activating|deactivating|reloading|maintenance|refreshing)\z/;
                 $busy = 1 if $active eq 'active';
@@ -834,6 +865,9 @@ if ($state->{broker_active} eq 'active') {
 }
 
 systemd_idle() or fail('ORM systemd jobs or transitions remain before signed apply.');
+my $pre_apply_enablement = unit_enablement_digest();
+defined($pre_apply_enablement) && $pre_apply_enablement eq $timer_enablement_digest
+    or fail('ORM timer enablement changed before signed apply.');
 set_phase('apply_intent');
 set_phase('apply_running');
 my $apply_status = run_apply($job);

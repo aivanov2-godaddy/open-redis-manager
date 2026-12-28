@@ -9,12 +9,15 @@ use Orm\Security\SessionRequestGuard;
 final class NativeInstall
 {
     private const HELPER = '/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py';
+    private const ROLLOUT_MARKER = '/etc/orm/native-install-enabled';
+    private const ROLLOUT_CONTENT = "orm-native-install-v1\n";
 
     /** @param array<string,mixed> $server @param array<string,mixed> $request
      *  @param null|callable(list<string>):array{exit_code:int,stdout:string} $runner
      *  @return array{state:string}
      */
-    public static function request(string $user, bool $whmAcl, array $server, array $request, ?callable $runner = null): array
+    public static function request(string $user, bool $whmAcl, array $server, array $request,
+        ?callable $runner = null, ?callable $rolloutCheck = null): array
     {
         $unknown = ['state' => 'running_or_unknown'];
         $action = $request['orm_action'] ?? null;
@@ -33,6 +36,16 @@ final class NativeInstall
             || ($action === 'native.status' && $keys !== ['orm_action'])
             || !in_array($action, ['native.install', 'native.reconcile', 'native.status'], true)) {
             return ['state' => 'denied'];
+        }
+        if ($action === 'native.install') {
+            try {
+                $enabled = $rolloutCheck === null ? self::rolloutEnabled() : $rolloutCheck();
+            } catch (\Throwable) {
+                $enabled = false;
+            }
+            if ($enabled !== true) {
+                return ['state' => 'unavailable'];
+            }
         }
         $timeout = $action === 'native.status' ? '8s' : '25s';
         $argv = ['/usr/bin/timeout', '--signal=KILL', $timeout, '/usr/bin/python3', '-I', '-B', self::HELPER,
@@ -57,6 +70,45 @@ final class NativeInstall
             return $unknown;
         }
         return ['state' => $matches[1]];
+    }
+
+    /** A root-created, root-private marker is the only native-install opt-in. */
+    public static function rolloutEnabled(): bool
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return false;
+        }
+        foreach (['/', '/etc', '/etc/orm'] as $directory) {
+            $info = @lstat($directory);
+            if (!is_array($info) || ($info['mode'] & 0170000) !== 0040000
+                || $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0) {
+                return false;
+            }
+            if ($directory === '/etc/orm' && ($info['mode'] & 07777) !== 0700) {
+                return false;
+            }
+        }
+        $before = @lstat(self::ROLLOUT_MARKER);
+        if (!is_array($before) || ($before['mode'] & 0170000) !== 0100000
+            || $before['uid'] !== 0 || $before['gid'] !== 0 || ($before['mode'] & 07777) !== 0600
+            || $before['nlink'] !== 1 || $before['size'] !== strlen(self::ROLLOUT_CONTENT)) {
+            return false;
+        }
+        $stream = @fopen(self::ROLLOUT_MARKER, 'rb');
+        if (!is_resource($stream)) {
+            return false;
+        }
+        try {
+            $opened = fstat($stream);
+            $content = stream_get_contents($stream, strlen(self::ROLLOUT_CONTENT) + 1);
+            return is_array($opened) && $opened['dev'] === $before['dev']
+                && $opened['ino'] === $before['ino'] && $opened['uid'] === 0 && $opened['gid'] === 0
+                && ($opened['mode'] & 0170000) === 0100000 && ($opened['mode'] & 07777) === 0600
+                && $opened['nlink'] === 1 && $opened['size'] === strlen(self::ROLLOUT_CONTENT)
+                && $content === self::ROLLOUT_CONTENT;
+        } finally {
+            fclose($stream);
+        }
     }
 
     private static function trustedToolchain(): bool

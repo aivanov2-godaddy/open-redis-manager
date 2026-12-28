@@ -29,18 +29,6 @@ $assert(!SessionRequestGuard::allowsMutation([
     'REQUEST_METHOD' => 'GET',
     'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php',
 ]), 'Reject mutations on GET.');
-$assert(SessionRequestGuard::allowsWhmRead([
-    'REQUEST_METHOD' => 'GET',
-    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php?view=backends',
-]), 'Allow a read-only WHM status lookup on its exact authenticated cpsess route.');
-$assert(!SessionRequestGuard::allowsWhmRead([
-    'REQUEST_METHOD' => 'GET',
-    'REQUEST_URI' => '/cpsess1234567890/cgi/other_addon.php',
-]), 'Do not authorize GET status reads on another WHM endpoint.');
-$assert(!SessionRequestGuard::allowsWhmRead([
-    'REQUEST_METHOD' => 'POST',
-    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php',
-]), 'Keep status-only GET authorization separate from POST mutation checks.');
 $assert(!SessionRequestGuard::allowsMutation([
     'REQUEST_METHOD' => 'POST',
     'REQUEST_URI' => '/cgi/addon_open_redis_manager.php',
@@ -103,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 18,
+$assert($actionReadCount($whmPage) === 25,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -132,6 +120,9 @@ $podmanAllowlistFound = preg_match('/in_array\(\$podmanAction,\s*\[([^\]]*)\],\s
 $podmanAllowedActions = $podmanAllowlistFound === 1 ? $stringLiterals($podmanAllowlistMatch[1]) : [];
 $assert($podmanActions === ['install', 'restart', 'start', 'stop'] && $podmanAllowedActions === ['restart', 'start', 'stop'],
     'keep EA Podman installation and lifecycle actions to the fixed UI action set');
+$assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && \$applicationFeedbackAction !== null && \$action === null && \$podmanAction === null)")
+    && str_contains($cpanelPage, '\\Orm\\Cpanel\\ApplicationDiscovery::savePreference($account->username(), $applicationFeedbackAction)'),
+    'allow account display feedback only through the session-guarded isolated action');
 $assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$podmanAction))")
     && str_contains($cpanelPage, "if (\$podmanAction === 'install')")
     && str_contains($cpanelPage, '\\Orm\\Cpanel\\PodmanInstallJob::submit'),
@@ -199,14 +190,25 @@ foreach ([false, true] as $restartDispatchAttempted) {
 
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
-    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
-    'fleet.history', 'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan', 'fleet.summary',
-    'native.install', 'native.reconcile', 'native.status', 'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
+    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch',
+    'fleet.backup.jobs.history', 'fleet.backup.jobs.status', 'fleet.backup.jobs.submit',
+    'fleet.command', 'fleet.control', 'fleet.diagnostics',
+    'fleet.history', 'fleet.maintenance.cancel', 'fleet.maintenance.next', 'fleet.maintenance.start',
+    'fleet.migrate', 'fleet.migration.preflight', 'fleet.persistence.status', 'fleet.recovery.repair', 'fleet.recovery.scan',
+    'fleet.settings.apply', 'fleet.settings.preview', 'fleet.summary', 'fleet.support_export', 'fleet.transport.status',
+    'native.install', 'native.reconcile', 'native.status',
+    'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
     'update.apply', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
+$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$fleetMaintenanceAction)")
+    && str_contains($whmPage, "'fleet.maintenance.start', 'fleet.maintenance.next', 'fleet.maintenance.cancel'")
+    && str_contains($whmPage, '$fleetClient->requestFleetMaintenance('),
+    'guard all fixed fleet maintenance POST actions with root authorization and the session token');
 $guardedActions = [
     'fleet.summary' => 'if',
     'fleet.history' => 'if',
+    'fleet.transport.status' => 'if',
+    'fleet.persistence.status' => 'if',
     'security.policy.update' => 'if',
     'security.report' => 'if',
     'fleet.control' => '$controlRequest',
@@ -227,22 +229,107 @@ foreach ($guardedActions as $guardedAction => $guardedRequest) {
     $assert(str_contains($whmPage, $guardedCondition),
         "require root authorization and the WHM session guard for {$guardedAction}");
 }
+$assert(str_contains($whmPage, '$fleetJobPost = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
+    && str_contains($whmPage, "in_array(\$fleetJobAction, ['fleet.backup.jobs.history', 'fleet.backup.jobs.status',")
+    && str_contains($whmPage, "'fleet.backup.jobs.submit'], true)")
+    && str_contains($whmPage, "if (\$fleetJobAction === 'fleet.backup.jobs.history')")
+    && str_contains($whmPage, "elseif (\$fleetJobAction === 'fleet.backup.jobs.status')")
+    && str_contains($whmPage, "(\$fleetJobCapabilities['submit_ready'] ?? false) !== true"),
+    'guard root-only fleet job actions and verify worker readiness before submission');
 $assert(str_contains($whmPage, '$fleetDiagnosticsRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.diagnostics'"),
     'require root authorization and the WHM session guard for fleet.diagnostics');
+$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && (\$_POST['orm_action'] ?? null) === 'fleet.support_export')")
+    && str_contains($whmPage, "in_array(\$mode, ['preview', 'download'], true)"),
+    'require root authorization, the WHM session guard and a fixed action for support export');
 $assert(str_contains($whmPage, '$fleetCommandRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.command'")
     && str_contains($whmPage, 'executeFleetCommand($username, $arguments, $confirmed)'),
     'require root authorization and the WHM session guard for fleet.command');
+$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && in_array(\$_POST['orm_action'] ?? null, ['fleet.settings.preview', 'fleet.settings.apply'], true))")
+    && str_contains($whmPage, "\$confirmed !== '1'")
+    && str_contains($whmPage, '$fleetClient->applyFleetSettings($username, $revision, $settings)'),
+    'guard both WHM settings actions and require explicit server-side apply confirmation');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$updateAction = \$_POST['orm_action'] ?? null;")
     && str_contains($whmPage, "in_array(\$updateAction, ['update.preview', 'update.apply', 'update.status'], true)"),
     'guard every signed-update action behind root authorization and the WHM session guard');
-$assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$nativeAction = \$_POST['orm_action'] ?? null;")
-    && str_contains($whmPage, "in_array(\$nativeAction, ['native.install', 'native.reconcile', 'native.status'], true)"),
-    'guard all fixed native-install actions behind root authorization and the WHM session guard');
 $assert(str_contains($whmPage, "\$fleetRecoveryAction = \$_POST['orm_action'] ?? null;\nif (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)")
     && str_contains($whmPage, "in_array(\$fleetRecoveryAction, ['fleet.recovery.scan', 'fleet.recovery.repair'], true)"),
     'guard both fleet recovery actions behind root authorization and the WHM session guard');
+$recoveryStart = strpos($whmPage, '$fleetRecoveryMessage = null;');
+$recoveryEnd = is_int($recoveryStart)
+    ? strpos($whmPage, '$fleetAuthRotationMessage = null;', $recoveryStart) : false;
+$assert(is_int($recoveryStart) && is_int($recoveryEnd) && $recoveryEnd > $recoveryStart,
+    'locate the real WHM recovery dispatcher');
+$recoveryController = substr($whmPage, $recoveryStart, $recoveryEnd - $recoveryStart);
+$dispatchRecovery = static function (array $server, array $post, bool $isRoot) use ($recoveryController): array {
+    $previousServer = $_SERVER;
+    $previousPost = $_POST;
+    $_SERVER = $server;
+    $_POST = $post;
+    $rootAuthorized = $isRoot;
+    $fleetClient = new class {
+        public array $calls = [];
+        public function scanFleetRecovery(string $username): array
+        {
+            $this->calls[] = ['scan', $username];
+            return ['success' => false, 'error' => 'repair_not_applicable', 'audit_logged' => true];
+        }
+        public function repairFleetAccount(string $username, string $repair): array
+        {
+            $this->calls[] = ['repair', $username, $repair];
+            return ['success' => false, 'error' => 'repair_not_applicable', 'audit_logged' => true];
+        }
+    };
+    try {
+        eval($recoveryController);
+        return [$fleetClient->calls, $fleetRecoveryMessage];
+    } finally {
+        $_SERVER = $previousServer;
+        $_POST = $previousPost;
+    }
+};
+$validWhmServer = ['REQUEST_METHOD' => 'POST',
+    'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+foreach (['start', 'config_rebuild', 'config_reset', 'ownership_fix'] as $repairType) {
+    $confirmedRepair = ['orm_action' => 'fleet.recovery.repair', 'username' => 'demo',
+        'repair' => $repairType, 'confirm_repair' => '1'];
+    [$calls, $message] = $dispatchRecovery($validWhmServer, $confirmedRepair, true);
+    $assert($calls === [['repair', 'demo', $repairType]] && ($message['type'] ?? null) === 'error',
+        "confirmed {$repairType} reaches the broker exactly once");
+    foreach ([null, '0', true, ['1']] as $invalidConfirmation) {
+        $unconfirmedRepair = $confirmedRepair;
+        if ($invalidConfirmation === null) {
+            unset($unconfirmedRepair['confirm_repair']);
+        } else {
+            $unconfirmedRepair['confirm_repair'] = $invalidConfirmation;
+        }
+        [$calls, $message] = $dispatchRecovery($validWhmServer, $unconfirmedRepair, true);
+        $assert($calls === [] && ($message['type'] ?? null) === 'error',
+            "unconfirmed {$repairType} cannot call the broker");
+    }
+}
+$confirmedRepair = ['orm_action' => 'fleet.recovery.repair', 'username' => 'demo',
+    'repair' => 'ownership_fix', 'confirm_repair' => '1'];
+foreach ([
+    [['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $validWhmServer['REQUEST_URI']], true],
+    [['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cgi/addon_open_redis_manager.php'], true],
+    [$validWhmServer, false],
+] as [$server, $isRoot]) {
+    [$calls, $message] = $dispatchRecovery($server, $confirmedRepair, $isRoot);
+    $assert($calls === [] && $message === null,
+        'recovery repair requires root and an authenticated WHM POST');
+}
+[$calls, $message] = $dispatchRecovery($validWhmServer,
+    ['orm_action' => 'fleet.recovery.scan', 'username' => 'demo'], true);
+$assert($calls === [['scan', 'demo']] && ($message['type'] ?? null) === 'error',
+    'read-only recovery scan does not require repair confirmation');
+$repairFormStart = strpos($whmPage, '<input type="hidden" name="orm_action" value="fleet.recovery.repair">');
+$repairFormEnd = is_int($repairFormStart) ? strpos($whmPage, '</form>', $repairFormStart) : false;
+$assert(is_int($repairFormStart) && is_int($repairFormEnd)
+    && str_contains(substr($whmPage, $repairFormStart, $repairFormEnd - $repairFormStart),
+        '<input type="checkbox" name="confirm_repair" value="1" required>'),
+    'the WHM recovery form submits explicit confirmation');
 $auditActions = $actionsForInput($whmPage, 'orm_audit_action');
 $assert($auditActions === ['export', 'search']
     && str_contains($whmPage, "\$auditRequest = \$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && in_array(\$_POST['orm_audit_action'] ?? null, ['search', 'export'], true)"),

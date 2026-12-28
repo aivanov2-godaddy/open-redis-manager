@@ -12,7 +12,7 @@ orm_release_file_requires_maintenance() {
         unchanged|adopt) return 1 ;;
     esac
     case "$key" in
-        broker_*|broker_bin|broker_unit|instance_unit|metrics_service|metrics_timer|native_install_*) return 0 ;;
+        broker_*|broker_bin|broker_unit|fleet_backup_step_bin|instance_unit|metrics_service|metrics_timer|native_install_*) return 0 ;;
     esac
     case "$target" in
         /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl\

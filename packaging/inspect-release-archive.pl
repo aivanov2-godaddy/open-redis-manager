@@ -65,8 +65,8 @@ close $required_handle
     or die "ORM release archive: could not finish reading required-file manifest.\n";
 scalar(keys %required) >= 40
     or die "ORM release archive: required-file manifest is incomplete.\n";
-# The compatibility release recognizes these source paths as optional. This
-# release's required-file manifest makes them mandatory for its own artifacts.
+# Optional until the future native installer is shipped. Keep these exact;
+# adding them to the required manifest would reject this compatibility release.
 my %optional = map { $_ => 1 } qw(
     src/Orm/Backend/NativeInstall.php
     bin/native_package_cli.py
@@ -75,7 +75,7 @@ my %optional = map { $_ => 1 } qw(
     bin/native_package_worker.py
     bin/native_package_online_worker.py
 );
-for my $core_file (qw(VERSION README.md packaging/lib.sh packaging/install.sh packaging/upgrade.sh packaging/release-lib.sh packaging/inspect-release-archive.pl packaging/preview-release.sh packaging/apply-release.sh packaging/adopt-install-manifest.sh packaging/release-install-map.txt packaging/compare-release-preview.pl packaging/release-required-files.txt bin/orm-update-worker.pl src/Orm/Update/ReleaseApplyJob.php)) {
+for my $core_file (qw(VERSION README.md packaging/lib.sh packaging/install.sh packaging/upgrade.sh packaging/release-lib.sh packaging/inspect-release-archive.pl packaging/preview-release.sh packaging/apply-release.sh packaging/adopt-install-manifest.sh packaging/release-install-map.txt packaging/compare-release-preview.pl packaging/release-required-files.txt bin/orm-update-worker.pl src/Orm/Update/ReleaseApplyJob.php src/Orm/Update/SignedReleaseIndex.php)) {
     exists($required{$core_file})
         or die "ORM release archive: required-file manifest omits a core package file.\n";
 }
@@ -196,11 +196,17 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReportPolicyStore.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AuthenticatedAccountContext.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountCreateHook.php
@@ -221,14 +227,29 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php
     /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-preflight.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-target.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher
     /usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupPreflightWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupTargetWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PeerCredentials.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Protocol.pm
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Server.pm
@@ -248,6 +269,8 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /etc/systemd/system/orm-metrics-collect@.timer
     /etc/systemd/system/orm-podman-metrics.service
     /etc/systemd/system/orm-podman-metrics.timer
+    /etc/systemd/system/orm-fleet-backup-step.service
+    /etc/systemd/system/orm-fleet-backup-step.timer
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/ProviderPolicyStore.php
     /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/ProviderPolicy.pm
     /usr/local/cpanel/3rdparty/orm/VERSION
@@ -260,6 +283,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
+    /usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl
     /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
     /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
     /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
@@ -273,6 +297,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/packaging/release-required-files.txt
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
     /var/cpanel/apps/open_redis_manager.conf
 );
 for my $file (@inventory) {

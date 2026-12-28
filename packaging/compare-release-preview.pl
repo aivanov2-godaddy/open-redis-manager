@@ -37,11 +37,17 @@ sub allowed_target {
         /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+        /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditEventWriter.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReport.php
+        /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSecurityReportPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AuthenticatedAccountContext.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/AccountCreateHook.php
@@ -62,14 +68,29 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-preflight.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-target.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher
         /usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-podman-metrics-collect.pl
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupPreflightWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupTargetWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PeerCredentials.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Protocol.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Server.pm
@@ -89,6 +110,8 @@ sub allowed_target {
         /etc/systemd/system/orm-metrics-collect@.timer
         /etc/systemd/system/orm-podman-metrics.service
         /etc/systemd/system/orm-podman-metrics.timer
+        /etc/systemd/system/orm-fleet-backup-step.service
+        /etc/systemd/system/orm-fleet-backup-step.timer
         /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/ProviderPolicyStore.php
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/ProviderPolicy.pm
         /usr/local/cpanel/3rdparty/orm/VERSION
@@ -101,6 +124,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
         /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
+        /usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl
         /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
         /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
         /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
@@ -114,6 +138,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/packaging/release-required-files.txt
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
+        /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
         /var/cpanel/apps/open_redis_manager.conf
     );
     return exists $allowed{$path};

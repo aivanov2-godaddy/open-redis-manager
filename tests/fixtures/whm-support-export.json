@@ -1,0 +1,44 @@
+{
+  "action": "diagnostics.export",
+  "audit_logged": true,
+  "backend": "redis",
+  "configuration": {
+    "memory_mib": 32,
+    "maxmemory_policy": "allkeys-lru",
+    "maxclients": 100,
+    "timeout": 0
+  },
+  "diagnostics": {
+    "backend": "redis",
+    "blocked_clients": 0,
+    "commands_per_second": 5,
+    "connected_clients": 3,
+    "database_keys": 12,
+    "evicted_keys": 0,
+    "expired_keys": 2,
+    "keyspace_hits": 10,
+    "keyspace_misses": 1,
+    "maxclients": 100,
+    "maxmemory_bytes": 33554432,
+    "memory_peak_bytes": 2048,
+    "memory_used_bytes": 1024,
+    "server_version": "7.2.1",
+    "uptime_seconds": 3600
+  },
+  "diagnostics_captured_at": 1798000000,
+  "diagnostics_coverage": "fresh",
+  "preset": "generic",
+  "state": "running",
+  "status_coverage": "verified",
+  "success": true,
+  "username": "ormfixture",
+  "usage": {
+    "connected_clients": 3,
+    "client_limit": 100,
+    "memory_limit_bytes": 33554432,
+    "memory_used_bytes": 1024,
+    "sampled_at": 1797999970,
+    "state": "fresh"
+  },
+  "version": 1
+}

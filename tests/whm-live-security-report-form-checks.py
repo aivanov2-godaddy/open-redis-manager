@@ -59,6 +59,8 @@ checks = {
              "/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php"),
             ("release_preview_ui", "src/Orm/Update/ReleasePreview.php",
              "/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php"),
+            ("release_signed_index", "src/Orm/Update/SignedReleaseIndex.php",
+             "/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php"),
             ("broker_bin", "bin/orm-broker.pl", "/usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl"),
             ("metrics_collector", "bin/orm-metrics-collect.pl",
              "/usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl"),

@@ -18,6 +18,9 @@ from native_package_verifier import _safe_ancestry
 from native_package_worker import WorkerError, _fixed_platform, _rpm_query
 
 STATE_PARENT = '/var/cpanel/orm'
+ROLLOUT_DIR = '/etc/orm'
+ROLLOUT_MARKER = ROLLOUT_DIR + '/native-install-enabled'
+ROLLOUT_CONTENT = b'orm-native-install-v1\n'
 STATE_DIR = STATE_PARENT + '/native-install'
 UPDATE_DIR = '/var/cpanel/orm/updates'
 MAX_UPDATE_JOB_RECORDS = 100
@@ -271,6 +274,38 @@ def _eligibility_state():
     return {'state': 'already_installed' if installed else 'none'}
 
 
+def _rollout_enabled():
+    """Fail closed unless root opted into this exact experimental installer."""
+    if os.geteuid() != 0:
+        return False
+    try:
+        for directory in ('/', '/etc', ROLLOUT_DIR):
+            info = os.lstat(directory)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022):
+                return False
+            if directory == ROLLOUT_DIR and stat.S_IMODE(info.st_mode) != 0o700:
+                return False
+        before = os.lstat(ROLLOUT_MARKER)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_gid != 0
+                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
+                or before.st_size != len(ROLLOUT_CONTENT)):
+            return False
+        fd = os.open(ROLLOUT_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            opened = os.fstat(fd)
+            if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                    or not stat.S_ISREG(opened.st_mode) or opened.st_uid != 0 or opened.st_gid != 0
+                    or stat.S_IMODE(opened.st_mode) != 0o600 or opened.st_nlink != 1
+                    or opened.st_size != len(ROLLOUT_CONTENT)):
+                return False
+            return os.read(fd, len(ROLLOUT_CONTENT) + 1) == ROLLOUT_CONTENT
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def status():
     try:
         _safe_ancestry(os.path.dirname(STATE_PARENT))
@@ -287,7 +322,11 @@ def status():
 
 
 def submit():
+    if not _rollout_enabled():
+        return {'state': 'unavailable'}
     with _lifecycle_lock():
+        if not _rollout_enabled():
+            return {'state': 'unavailable'}
         # Inspect any existing journal before package detection so an installed
         # RPM never hides an unresolved earlier transaction.
         current = status()['state']

@@ -50,12 +50,15 @@ broker_stopped=0
 instance_roots_removed=0
 provider_events_timer_stopped=0
 podman_metrics_timer_stopped=0
+fleet_backup_timer_stopped=0
 provider_events_service_stopped=0
 podman_metrics_service_stopped=0
 provider_events_timer_enabled_before=''
 provider_events_timer_active_before=''
 podman_metrics_timer_enabled_before=''
 podman_metrics_timer_active_before=''
+fleet_backup_timer_enabled_before=''
+fleet_backup_timer_active_before=''
 provider_events_service_active_before='inactive'
 podman_metrics_service_active_before='inactive'
 
@@ -190,6 +193,10 @@ rollback_uninstall() {
         restore_timer_state orm-podman-metrics.timer "$podman_metrics_timer_enabled_before" \
             "$podman_metrics_timer_active_before" || rollback_failed=1
     fi
+    if [[ "$fleet_backup_timer_stopped" -eq 1 ]]; then
+        restore_timer_state orm-fleet-backup-step.timer "$fleet_backup_timer_enabled_before" \
+            "$fleet_backup_timer_active_before" || rollback_failed=1
+    fi
     if [[ "$rollback_failed" -eq 0 ]]; then
         if [[ "$broker_stopped" -eq 1 ]] || ! orm_broker_state_matches_initial; then
             orm_restore_broker_state >/dev/null 2>&1 || rollback_failed=1
@@ -228,6 +235,8 @@ if [[ -e "$ORM_INSTALL_MANIFEST" || -L "$ORM_INSTALL_MANIFEST" ]]; then
 fi
 
 orm_verify_installed_files
+orm_fleet_backup_uninstall_ready \
+    || orm_die 'fleet backup job state is active, unsafe, or unverifiable; refusing uninstall and preserving its metadata.'
 if orm_registration_state; then
     whm_registered=1
     [[ -f "$ORM_APPCONFIG" && ! -L "$ORM_APPCONFIG" ]] \
@@ -250,6 +259,10 @@ if [[ -f "$ORM_PODMAN_METRICS_TIMER" ]]; then
     capture_timer_state orm-podman-metrics.timer podman_metrics_timer \
         || orm_die 'could not safely capture the EA Podman metrics timer state; refusing uninstall.'
 fi
+if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
+    capture_timer_state orm-fleet-backup-step.timer fleet_backup_timer \
+        || orm_die 'could not safely capture the fleet backup timer state; refusing uninstall.'
+fi
 if [[ -f "$ORM_PROVIDER_EVENTS_SERVICE" ]]; then
     capture_service_activity orm-provider-events.service provider_events_service \
         || orm_die 'could not safely capture the provider event service state; refusing uninstall.'
@@ -268,6 +281,40 @@ while IFS='|' read -r key source target mode; do
 done < <(orm_package_file_map)
 if [[ -e "$ORM_INSTALL_MANIFEST" ]]; then cp -a -- "$ORM_INSTALL_MANIFEST" "$backup_root/install_manifest"; fi
 transaction_started=1
+
+if [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" ]]; then
+    fleet_backup_timer_stopped=1
+    "$ORM_SYSTEMCTL" stop orm-fleet-backup-step.timer \
+        || orm_die 'could not stop the fleet backup timer; no package files were removed.'
+    if [[ "$fleet_backup_timer_enabled_before" == enabled ]]; then
+        "$ORM_SYSTEMCTL" disable orm-fleet-backup-step.timer \
+            || orm_die 'could not disable the fleet backup timer; no package files were removed.'
+    elif [[ "$fleet_backup_timer_enabled_before" == enabled-runtime ]]; then
+        "$ORM_SYSTEMCTL" disable --runtime orm-fleet-backup-step.timer \
+            || orm_die 'could not disable the runtime fleet backup timer; no package files were removed.'
+    fi
+    [[ "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer 2>/dev/null || true)" == inactive ]] \
+        || orm_die 'the fleet backup timer did not stop; no package files were removed.'
+fi
+if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
+    orm_wait_for_fleet_backup_step_idle \
+        || orm_die 'the fleet backup step did not drain safely; no package files were removed.'
+fi
+
+# A root-started one-shot can race the idle check even after the timer stops.
+# Hold exclusive broker admission until exit so no worker can enter while the
+# Store is rechecked and installed worker files are removed.
+if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+    || -f "$ORM_3RDPARTY/bin/orm-fleet-backup-step.pl" ]]; then
+    orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
+        || orm_die 'could not hold exclusive broker-maintenance admission; no package files were removed.'
+    if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
+        orm_wait_for_fleet_backup_step_idle \
+            || orm_die 'the fleet backup step changed state before exclusive admission; no package files were removed.'
+    fi
+    orm_fleet_backup_uninstall_ready \
+        || orm_die 'fleet backup job state changed before exclusive admission; no package files were removed.'
+fi
 
 orm_remove_account_remove_hook || orm_die 'could not safely remove the account-removal cleanup hook; no package files were removed.'
 orm_remove_account_create_hook || orm_die 'could not safely remove the non-blocking account-create hook; no package files were removed.'
@@ -337,6 +384,9 @@ else
     [[ "$unit_check" -eq 1 ]] || orm_die 'could not safely recheck active ORM-managed instance units; no files were removed.'
 fi
 
+orm_fleet_backup_uninstall_ready \
+    || orm_die 'fleet backup job state changed or is unverifiable; no package files were removed.'
+
 cpanel_changed=1
 "$ORM_UNINSTALL_PLUGIN" "$archive" --theme="$ORM_CPanel_THEME"
 orm_refresh_cpanel_icon_sprite_cache_key
@@ -369,7 +419,7 @@ else
 fi
 uninstall_succeeded=1
 transaction_started=0
-podman_state_dir=/var/lib/orm-podman
+podman_state_dir="$ORM_PODMAN_STATE_ROOT"
 if [[ -d "$podman_state_dir" && ! -L "$podman_state_dir" \
     && "$("$ORM_SYSTEMCTL" is-active orm-podman-metrics.service 2>/dev/null || true)" != active \
     && "$(stat -c '%u:%g:%a' -- "$podman_state_dir" 2>/dev/null || true)" == '0:0:700' ]]; then

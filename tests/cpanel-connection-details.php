@@ -25,7 +25,8 @@ $details = ConnectionDetails::forAccount('demo', ['success' => true, 'state' => 
 $assert(is_array($details), 'provisioned stopped instance has connection details');
 $assert($details['socket_path'] === '/var/lib/orm-instances/demo/redis.sock', 'socket path is account-scoped');
 $assert($details['database'] === 0, 'default database is zero');
-$assert($details['authentication'] === 'unix_socket_permissions', 'authentication mode is explicit');
+$assert($details['authentication'] === 'unix_socket_permissions' && $details['auth_configured'] === false,
+    'direct instance has a verified disabled AUTH state');
 $assert(str_contains($details['php_example'], "->connect('/var/lib/orm-instances/demo/redis.sock')"),
     'PhpRedis snippet uses the account socket');
 $assert(str_contains($details['php_example'], '$redis->select(0);'), 'PhpRedis snippet selects database zero');
@@ -123,6 +124,16 @@ $assert(str_contains($authDetails['symfony_factory'], 'connect($socket, 0, 2.0, 
 $assert(!str_contains(implode("\n", $authDetails), 'actual-secret-canary'),
     'never put a credential value into generated helper text');
 $podmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock');
+$assert(is_array($podmanDetails) && $podmanDetails['auth_configured'] === null
+    && $podmanDetails['authentication'] === 'unix_socket_permissions_auth_unknown',
+    'Redis Podman AUTH is unknown to ORM rather than reported disabled');
+$assert(str_contains($podmanDetails['litespeed_example'], 'Password: verify container AUTH')
+    && !str_contains($podmanDetails['litespeed_example'], 'Password: leave blank')
+    && !str_contains($podmanDetails['litespeed_example'], 'ORM_REDIS_PASSWORD'),
+    'LiteSpeed Podman helper does not assume an empty or ORM-managed password');
+$assert(!str_contains(implode("\n", $podmanDetails), 'tcp://')
+    && !str_contains(implode("\n", $podmanDetails), 'actual-secret-canary'),
+    'Podman helpers contain no TCP endpoint or embedded credential');
 $assert(is_array($podmanDetails)
     && str_contains($podmanDetails['joomla_example'], 'Redis server host: /home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')
     && str_contains($podmanDetails['joomla_example'], 'verify whether this instance requires a password'),
@@ -132,8 +143,10 @@ $assert(is_array($podmanDetails)
     && str_contains($podmanDetails['php_example'], "->connect('/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')"),
     'build application connection helpers for the current account Redis pod socket');
 $valkeyPodmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-valkey72.demo.02/valkey.sock');
-$assert(is_array($valkeyPodmanDetails) && str_contains($valkeyPodmanDetails['laravel_example'], 'REDIS_PORT=0'),
-    'build application helpers for the current account Valkey pod socket');
+$assert(is_array($valkeyPodmanDetails) && str_contains($valkeyPodmanDetails['laravel_example'], 'REDIS_PORT=0')
+    && $valkeyPodmanDetails['auth_configured'] === null
+    && $valkeyPodmanDetails['authentication'] === 'unix_socket_permissions_auth_unknown',
+    'Valkey Podman socket guidance keeps AUTH unassessed');
 $specialSocket = '/home/a space]#&?/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
 $specialDetails = ConnectionDetails::forSocket('demo', $specialSocket);
 $assert(is_array($specialDetails)
@@ -166,6 +179,12 @@ $assert(ConnectionDetails::forSocket('demo', '/mnt/disk..v1' . $podSuffix) !== n
 
 $page = file_get_contents(dirname(__DIR__) . '/packaging/cpanel/files/orm/index.live.php');
 $assert(is_string($page), 'read the installed cPanel page template');
+$podmanSection = strpos($page, 'Existing cPanel Podman caches');
+$podmanWarning = $podmanSection === false ? false : strpos($page, 'Container AUTH is not assessed.', $podmanSection);
+$podmanExample = $podmanSection === false ? false : strpos($page, '<summary>PHP with PhpRedis</summary>', $podmanSection);
+$assert($podmanWarning !== false && $podmanExample !== false && $podmanWarning < $podmanExample
+    && str_contains($page, "a PING result does not verify application connection settings"),
+    'show the container AUTH caveat before generated Podman connection examples');
 $renderHelperSection = static function (string $template, string $variable, string $field, array $value): string {
     $startMarker = "<?php if (is_string(\$" . $variable . "['" . $field . "'] ?? null)): ?>";
     $endMarker = '<?php endif; ?>';

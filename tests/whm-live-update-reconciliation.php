@@ -28,7 +28,19 @@ if (in_array('--help', $argv, true)) {
         "Usage: php tests/whm-live-update-reconciliation.php --job-id=32_HEX_CHARS --confirm-live-reconciliation\n"
         . "Requires root on a disposable cPanel & WHM host and a matching completed maintenance journal.\n"
         . "The harness temporarily seeds recovery_required, then reconciles through the authenticated WHM status form.\n"
-        . "It never deletes the job or journal and prints no job ID, release identity, session, or response body.\n");
+        . "It never deletes the job or journal and prints no job ID, release identity, session, or response body.\n"
+        . "Use --self-test for local guard checks that make no WHM request.\n");
+    exit(0);
+}
+
+if (count($argv) === 2 && $argv[1] === '--self-test') {
+    try {
+        runReconciliationSafetySelfTest();
+    } catch (Throwable) {
+        fwrite(STDERR, "WHM live update reconciliation local safety checks failed.\n");
+        exit(1);
+    }
+    fwrite(STDOUT, "WHM live update reconciliation local safety checks passed.\n");
     exit(0);
 }
 
@@ -65,13 +77,49 @@ function rootCommandEnvironment(): array
     ];
 }
 
+function recoveryToolStatIsProtected(?array $stat, bool $executable): bool
+{
+    return is_array($stat) && isset($stat['mode'], $stat['uid'], $stat['nlink'])
+        && is_int($stat['mode']) && (($stat['mode'] & 0170000) === 0100000)
+        && $stat['uid'] === 0 && $stat['nlink'] === 1 && ($stat['mode'] & 0022) === 0
+        && $executable;
+}
+
 function assertProtectedRecoveryTool(): void
 {
     $stat = @lstat(ORM_LIVE_UPDATE_RECOVERY);
-    if (!is_array($stat) || (($stat['mode'] & 0170000) !== 0100000)
-        || $stat['uid'] !== 0 || $stat['nlink'] !== 1 || ($stat['mode'] & 0022) !== 0
-        || !is_executable(ORM_LIVE_UPDATE_RECOVERY)) {
+    if (!recoveryToolStatIsProtected($stat, is_executable(ORM_LIVE_UPDATE_RECOVERY))) {
         throw new RuntimeException('unsafe-maintenance-verifier');
+    }
+}
+
+function runReconciliationSafetySelfTest(): void
+{
+    $safe = ['mode' => 0100755, 'uid' => 0, 'nlink' => 1];
+    $cases = [
+        [$safe, true, true],
+        [['mode' => 0120777, 'uid' => 0, 'nlink' => 1], true, false],
+        [['mode' => 0100755, 'uid' => 1000, 'nlink' => 1], true, false],
+        [['mode' => 0100755, 'uid' => 0, 'nlink' => 2], true, false],
+        [['mode' => 0100775, 'uid' => 0, 'nlink' => 1], true, false],
+        [['mode' => 0040755, 'uid' => 0, 'nlink' => 1], true, false],
+        [['mode' => 0100644, 'uid' => 0, 'nlink' => 1], false, false],
+        [null, true, false],
+    ];
+    foreach ($cases as [$stat, $executable, $expected]) {
+        if (recoveryToolStatIsProtected($stat, $executable) !== $expected) {
+            throw new RuntimeException('recovery-tool-protection-check-failed');
+        }
+    }
+
+    $expectedEnvironment = [
+        'HOME' => '/root',
+        'LANG' => 'C',
+        'LC_ALL' => 'C',
+        'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ];
+    if (rootCommandEnvironment() !== $expectedEnvironment) {
+        throw new RuntimeException('root-command-environment-check-failed');
     }
 }
 

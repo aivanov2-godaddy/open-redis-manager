@@ -168,6 +168,8 @@ capture_systemd_unit_state orm-podman-metrics.timer podman_timer_enabled_before 
     || orm_die 'could not capture the Podman metrics timer state.'
 capture_systemd_unit_state orm-podman-metrics.service podman_service_enabled_before podman_service_active_before \
     || orm_die 'could not capture the Podman metrics service state.'
+orm_fleet_backup_package_mutation_ready \
+    || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; no package files were changed.'
 if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
     command -v ss >/dev/null 2>&1 || orm_die 'ss is required to drain broker requests without interrupting active operations.'
     [[ -S "$ORM_BROKER_SOCKET" && ! -L "$ORM_BROKER_SOCKET" ]] \
@@ -275,13 +277,13 @@ write_upgrade_journal() {
                 old_present=1
                 old_mode="${legacy_mode[$key]:-}"
                 [[ "$old_mode" =~ ^[0-7]{3,4}$ ]] || return 1
-                old_digest="$(sha256sum -- "$backup_root/$key" | awk '{print $1}')" || return 1
+                old_digest="$(orm_upgrade_journal_digest "$backup_root/$key")" || return 1
             else
                 old_present=0
                 old_mode=absent
                 old_digest=absent
             fi
-            candidate_digest="$(sha256sum -- "$candidate_root/$key" | awk '{print $1}')" || return 1
+            candidate_digest="$(orm_upgrade_journal_digest "$candidate_root/$key")" || return 1
                 printf 'file|%s|%s|%s|%s|%s|%s|%s\n' \
                 "$key" "$target" "$old_present" "$old_mode" "$old_digest" "$mode" "$candidate_digest"
         done < <(orm_package_file_map)
@@ -626,6 +628,8 @@ if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
     upgrade_checkpoint broker_stopped
 fi
 
+orm_fleet_backup_package_mutation_ready \
+    || orm_die 'fleet backup timer or job state changed before package mutation.'
 cpanel_changed=1
 upgrade_checkpoint installing_cpanel_candidate
 orm_install_cpanel_plugin_registration "$current_archive" --theme "$ORM_CPanel_THEME"

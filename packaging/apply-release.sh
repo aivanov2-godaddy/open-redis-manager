@@ -91,8 +91,8 @@ if [[ -n "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
         "$expected_artifact_sha256" "$expected_preview_plan_sha256" \
         || orm_die 'the signed apply is not inside its owned, locked maintenance window.'
 else
-    orm_prepare_maintenance_admission "$state_root" \
-        || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
+    orm_acquire_direct_maintenance_admission "$state_root" \
+        || orm_die 'the direct signed apply could not hold exclusive broker-maintenance admission.'
 fi
 audit_file="$state_root/update-audit.jsonl"
 [[ ! -L "$audit_file" && ( ! -e "$audit_file" || -f "$audit_file" ) ]] \
@@ -160,6 +160,16 @@ physical_target() {
         printf '%s%s\n' "${test_target_root%/}" "$target"
     else
         printf '%s\n' "$target"
+    fi
+}
+
+fleet_package_mutation_ready() {
+    if [[ -n "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
+        orm_fleet_backup_coordinated_package_mutation_ready \
+            "$ORM_MAINTENANCE_JOB_ID" "$installed_version" "$candidate_version" \
+            "$expected_artifact_sha256" "$expected_preview_plan_sha256"
+    else
+        orm_fleet_backup_package_mutation_ready
     fi
 }
 
@@ -512,6 +522,8 @@ if [[ -z "$test_target_root" ]]; then
     broker_state_captured=1
     orm_broker_health_matches_initial \
         || orm_die 'the broker service state or active socket is not healthy before update.'
+    fleet_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; no package files were changed.'
     if (( broker_related_change )) && [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
         orm_die 'this transaction slice refuses broker or systemd updates while the broker is active; use the maintenance procedure.'
     fi
@@ -545,9 +557,13 @@ if (( appconfig_changed )); then
     done <"$actions_file"
 fi
 
-if [[ -z "$test_target_root" ]] && (( broker_related_change )); then
-    orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
-    orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
+if [[ -z "$test_target_root" ]]; then
+    fleet_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state changed before package mutation.'
+    if (( broker_related_change )); then
+        orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'
+        orm_maintenance_systemd_idle || orm_die 'ORM systemd jobs or transitional units changed before package mutation.'
+    fi
 fi
 write_journal applying || orm_die 'could not record the durable update recovery journal.'
 mutated=1

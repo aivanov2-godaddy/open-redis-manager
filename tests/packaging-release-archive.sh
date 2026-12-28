@@ -73,6 +73,12 @@ make_archive
 summary="$(perl "$repo_root/packaging/inspect-release-archive.pl" "$archive" "$version")"
 [[ "$summary" =~ ^[0-9]+\|[0-9]+$ ]] \
     || { printf 'valid archive did not return bounded inventory counts.\n' >&2; exit 1; }
+for step_target in \
+    /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl \
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm; do
+    grep -Fq -- "|$step_target|" "$release_root/packaging/release-install-map.txt" \
+        || { printf 'fleet step target missing from valid release map.\n' >&2; exit 1; }
+done
 
 prepare_release
 tar --format=pax --pax-option='comment=ORM structure fixture' -czf "$archive" -C "$test_root" "orm-$version"

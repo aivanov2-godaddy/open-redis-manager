@@ -29,7 +29,7 @@ The cPanel preflight reports whether PhpRedis is loaded in the PHP runtime servi
 | WHM API | Privileged administration | Planned WHM ACL-protected adapter |
 | Hosting package and reseller policy | Package eligibility, memory/retention ceilings, reseller quotas, user exposure | Root WHM can set package availability, memory ceilings, snapshot retention, per-OWNER instance and aggregate-memory quotas, policy mode, and cPanel exposure. |
 | Provider branding | Product name, PNG logo, HTTPS support link, four-color palettes and presets, footer visibility | Root WHM validates and previews branding; cPanel receives only those display fields through the account-authenticated broker. |
-| WHMCS | Billing lifecycle events | Future, optional adapter; must remain decoupled from core |
+| WHMCS | Account-neutral operator activity from signed provider events | Optional disabled-by-default [WHMCS addon](guides/whmcs-adapter.md) is in the repository. It records reviewed fixed event types without customer/service correlation or billing changes; disposable WHMCS validation remains open. |
 | Provider hook events | Billing/automation reactions | Optional signed event delivery is implemented in the repository and disabled by default. Receivers must verify HMAC signatures, enforce timestamps, and deduplicate event IDs. Disposable-host release validation remains required. See [the provider event guide](guides/provider-events.md) and [issue #143](https://github.com/aivanov2-godaddy/open-redis-manager/issues/143). |
 
 ## Credential rules

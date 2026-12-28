@@ -68,7 +68,13 @@ The audit log at `/var/cpanel/orm/updates/update-audit.jsonl` contains fixed met
 
 ## Outer maintenance recovery
 
-The maintenance journal protects the broker/WHM admission barrier and records the original broker and ORM timer states while a maintenance-required release is applied. If the coordinator reports recovery required, do not remove its marker, start the broker, or queue another update manually. First inspect the file transaction state using the steps above. If a `transaction.*` workspace remains, complete its separately verified recovery with `recover-release.sh`; maintenance recovery refuses to proceed while a file transaction remains.
+The maintenance journal protects the broker/WHM admission barrier and records the original broker and ORM timer states while a maintenance-required release is applied. If the coordinator reports recovery required, do not remove its marker, start the broker, or queue another update manually. First inspect the file transaction state using the steps above. If a `transaction.*` workspace remains, maintenance recovery refuses to proceed while it exists. An already recovery-required maintenance journal and marker require the separate `--confirm-maintenance` mode with the exact transaction and update job IDs. This mode binds the retained preview, file actions, installed/candidate versions, artifact digest, and timer enablement inventory to the journal. It requires the broker and fleet worker to be stopped, audits the fleet job store, and holds both exclusive locks through rollback. It leaves the maintenance marker and stopped timers in place for the outer recovery command. Ordinary `--confirm` remains limited to direct updates without a maintenance marker.
+
+```sh
+sudo bash /usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh --confirm-maintenance transaction.ID JOB_ID
+```
+
+The installed journal tool must support this mode and still pass its integrity checks. If partial replacement left the journal tool unavailable or incompatible, recovery fails closed; preserve the workspace and use the exact reviewed source revision or a host snapshot with administrator review. This path remains gated on isolated interruption tests and a disposable cPanel release installation.
 
 After the file transaction is resolved, use the installed root-only command with the exact 32-character update job ID shown by the sanitized WHM job status:
 
@@ -78,9 +84,9 @@ sudo bash /usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh JOB_ID
 
 The recovery tool checks the durable journal, exact installed manifest and file set, broker identity/readiness, and original timer/broker states before reopening admissions. It accepts only the recorded old or candidate package state, never reapplies a release, and retains the marker when any state is ambiguous. It restores the prior service enablement/activity and timer activity only after verification.
 
-After recovery reports completion, return to WHM and submit **Check update status** for the same job ID. ORM verifies the completed journal against the job's release identity, validates the installed manifest and managed-file inventory, confirms no transaction workspace or active or pending apply unit remains, and checks that broker/timer state matches the journal. A verified candidate is recorded as succeeded; a verified rollback is recorded as failed. The job record and maintenance journal remain available for audit. If any evidence is missing, malformed, or mismatched, the job stays recovery-required and blocks another update; preserve the evidence and ask an administrator to review it. If the installed coordinator or recovery tool is missing, use the exact reviewed source revision that created the journal. This path has isolated fixture coverage but still requires validation on a live disposable cPanel host.
+After recovery reports completion, return to WHM and submit **Check update status** for the same job ID. ORM verifies the completed journal against the job's release identity, validates the installed manifest and managed-file inventory, confirms no transaction workspace or active or pending apply unit remains, and checks that broker/timer state matches the journal. A verified candidate is recorded as succeeded; a verified rollback is recorded as failed. Status reconciliation does not remove the maintenance journal, but terminal job records are bounded by the 100-record queue cap: when another release is queued, ORM may prune the oldest succeeded, failed, or interrupted records. Do not rely on a terminal job record as a permanent audit archive. If any evidence is missing, malformed, or mismatched, the job stays recovery-required and blocks another update; preserve the evidence and ask an administrator to review it. If the installed coordinator or recovery tool is missing, use the exact reviewed source revision that created the journal. This path has isolated fixture coverage but still requires validation on a live disposable cPanel host.
 
-On a disposable cPanel host, check the authenticated reconciliation path against a completed maintenance job with:
+From a repository checkout on the disposable cPanel host, run this command from a root shell or with sudo:
 
     sudo php tests/whm-live-update-reconciliation.php --job-id=JOB_ID --confirm-live-reconciliation
 
