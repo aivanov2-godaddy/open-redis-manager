@@ -10,7 +10,7 @@ final class ConnectionDetails
 
     /**
      * @param null|array{success?:bool,state?:string} $instanceStatus
-     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
+     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
      */
     public static function forAccount(string $username, ?array $instanceStatus, bool $authConfigured = false): ?array
     {
@@ -22,8 +22,8 @@ final class ConnectionDetails
         return self::forSocket($username, '/var/lib/orm-instances/' . $username . '/redis.sock', $authConfigured);
     }
 
-    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
-    public static function forSocket(string $username, string $socketPath, bool $authConfigured = false): ?array
+    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
+    public static function forSocket(string $username, string $socketPath, ?bool $authConfigured = null): ?array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
             || strlen($socketPath) > 4096 || preg_match('/[\x00-\x1f\x7f]/', $socketPath) === 1
@@ -61,8 +61,9 @@ final class ConnectionDetails
             . 'Host: ' . $socketPath . "\n"
             . "Port: 0\n"
             . "Redis Database ID: 0\n"
-            . ($authConfigured ? "Password: set to the ORM_REDIS_PASSWORD environment value\n"
-                : "Password: leave blank (ORM uses socket permissions)\n");
+            . ($authConfigured === true ? "Password: set to the ORM_REDIS_PASSWORD environment value\n"
+                : ($authConfigured === false ? "Password: leave blank (ORM uses socket permissions)\n"
+                    : "Password: verify container AUTH with the account owner; enter its password only if required\n"));
         $joomlaExample = "Cache handler: Redis\n"
             . 'Redis server host: ' . $socketPath . "\n"
             . "Redis server port: 6379 (required by the form; ignored for a Unix socket)\n"
@@ -135,9 +136,9 @@ PHP;
         return [
             'socket_path' => $socketPath,
             'database' => 0,
-            'authentication' => $authConfigured
-                ? 'unix_socket_permissions_and_redis_auth'
-                : 'unix_socket_permissions',
+            'authentication' => $authConfigured === null
+                ? 'unix_socket_permissions_auth_unknown'
+                : ($authConfigured ? 'unix_socket_permissions_and_redis_auth' : 'unix_socket_permissions'),
             'auth_configured' => $authConfigured,
             'php_example' => $phpExample,
             'node_example' => $nodeExample,

@@ -167,6 +167,8 @@ capture_systemd_unit_state orm-podman-metrics.timer podman_timer_enabled_before 
     || orm_die 'could not capture the Podman metrics timer state.'
 capture_systemd_unit_state orm-podman-metrics.service podman_service_enabled_before podman_service_active_before \
     || orm_die 'could not capture the Podman metrics service state.'
+orm_fleet_backup_package_mutation_ready \
+    || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; no package files were changed.'
 if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
     command -v ss >/dev/null 2>&1 || orm_die 'ss is required to drain broker requests without interrupting active operations.'
     [[ -S "$ORM_BROKER_SOCKET" && ! -L "$ORM_BROKER_SOCKET" ]] \
@@ -625,6 +627,8 @@ if [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
     upgrade_checkpoint broker_stopped
 fi
 
+orm_fleet_backup_package_mutation_ready \
+    || orm_die 'fleet backup timer or job state changed before package mutation.'
 cpanel_changed=1
 upgrade_checkpoint installing_cpanel_candidate
 orm_install_cpanel_plugin_registration "$current_archive" --theme "$ORM_CPanel_THEME"

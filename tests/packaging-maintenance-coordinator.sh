@@ -86,8 +86,15 @@ if [[ -z "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
     chmod 0600 "$root/nonmaintenance-lock-handoff"
     exit 0
 fi
+timer_digest="$("$root/systemctl" list-unit-files --type=timer --no-legend --no-pager 'orm-*' \
+    | awk '{ print $1, $2 }' | sort | sha256sum | awk '{ print $1 }')"
+if "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" \
+    "$(printf '%064d' 0 | tr 0 d)" >/dev/null 2>&1; then
+    exit 81
+fi
 "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
-    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" "$timer_digest"
 : >"$root/apply-called"
 if [[ -e "$root/pause-apply" ]]; then
     : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
@@ -116,6 +123,8 @@ chmod 0600 "$state/maintenance.lock"
 : >"$root/run/lock/orm-lifecycle.lock"
 chmod 0600 "$root/run/lock/orm-lifecycle.lock"
 printf 'active\n' >"$root/timer-state"
+printf 'active\n' >"$root/fleet-timer-state"
+printf 'enabled\n' >"$root/fleet-enable-state"
 printf 'inactive\n' >"$root/broker-state"
 
 cat >"$root/check-start-fence.pl" <<'PL'
@@ -229,6 +238,7 @@ case "$1" in
         ;;
     list-unit-files)
         printf 'orm-provider-events.timer enabled\n'
+        printf 'orm-fleet-backup-step.timer %s\n' "$(cat -- "$root/fleet-enable-state")"
         printf 'orm-metrics-collect@.timer static -\n'
         printf 'orm-metrics-collect@fixture.timer disabled\n'
         ;;
@@ -240,6 +250,8 @@ case "$1" in
             else
                 printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
             fi
+            fleet_state="$(cat -- "$root/fleet-timer-state")"
+            printf 'orm-fleet-backup-step.timer loaded %s waiting ORM fleet backup\n' "$fleet_state"
         elif [[ "$args" == *"--type=service,timer "* ]]; then
             broker="$(cat -- "$root/broker-state")"
             if [[ "$broker" == active ]]; then
@@ -253,6 +265,8 @@ case "$1" in
             else
                 printf 'orm-provider-events.timer loaded inactive dead ORM provider events\n'
             fi
+            fleet_state="$(cat -- "$root/fleet-timer-state")"
+            printf 'orm-fleet-backup-step.timer loaded %s waiting ORM fleet backup\n' "$fleet_state"
         elif [[ "$args" == *"orm-release-apply-"* ]]; then
             if [[ -f "$root/active-apply-unit" ]]; then
                 unit="$(cat -- "$root/active-apply-unit")"
@@ -290,6 +304,20 @@ case "$1" in
             else
                 printf 'orm-provider-events.service loaded inactive dead ORM provider events\n'
             fi
+            if [[ -e "$root/fleet-oneshot-started" ]]; then
+                polls="$(cat -- "$root/fleet-oneshot-polls")"
+                polls=$((polls + 1))
+                printf '%s\n' "$polls" >"$root/fleet-oneshot-polls"
+                if (( polls < 2 )); then
+                    printf 'orm-fleet-backup-step.service loaded active running ORM fleet backup\n'
+                else
+                    rm -- "$root/fleet-oneshot-started"
+                    : >"$root/fleet-oneshot-drained"
+                    printf 'orm-fleet-backup-step.service loaded inactive dead ORM fleet backup\n'
+                fi
+            else
+                printf 'orm-fleet-backup-step.service loaded inactive dead ORM fleet backup\n'
+            fi
         else
             exit 2
         fi
@@ -308,10 +336,22 @@ case "$1" in
                 state="$(cat -- "$root/timer-state")"
                 if [[ "$state" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
                 ;;
+            orm-fleet-backup-step.timer)
+                state="$(cat -- "$root/fleet-timer-state")"
+                if [[ "$state" == active ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
+                ;;
             *) exit 2 ;;
         esac
         ;;
     stop|start)
+        if [[ "${2:-}" == orm-fleet-backup-step.timer ]]; then
+            printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/fleet-timer-state"
+            if [[ "$1" == stop && -e "$root/delayed-one-shot" ]]; then
+                : >"$root/fleet-oneshot-started"
+                printf '0\n' >"$root/fleet-oneshot-polls"
+            fi
+            exit 0
+        fi
         if [[ "${2:-}" == orm-provider-events.timer ]]; then
             printf '%s\n' "$([[ "$1" == start ]] && printf active || printf inactive)" >"$root/timer-state"
             if [[ "$1" == stop && -e "$root/delayed-one-shot" ]]; then
@@ -422,10 +462,15 @@ run_coordinator "$job_one"
 [[ "$(read_journal_phase)" == complete ]]
 [[ ! -e "$state/maintenance.json" ]]
 [[ "$(cat -- "$root/timer-state")" == active ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
 [[ -e "$root/oneshot-drained" && "$(cat -- "$root/oneshot-polls")" -ge 2 ]]
+[[ -e "$root/fleet-oneshot-drained" && "$(cat -- "$root/fleet-oneshot-polls")" -ge 2 ]]
 rm -- "$root/delayed-one-shot" "$root/oneshot-drained" "$root/oneshot-polls"
+rm -- "$root/fleet-oneshot-drained" "$root/fleet-oneshot-polls"
 [[ "$(grep -c '^stop orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
 [[ "$(grep -c '^start orm-provider-events.timer$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^stop orm-fleet-backup-step.timer$' "$root/systemctl.calls")" == 1 ]]
+[[ "$(grep -c '^start orm-fleet-backup-step.timer$' "$root/systemctl.calls")" == 1 ]]
 ! grep -Eq '^(stop|start) orm-broker\.service$' "$root/systemctl.calls"
 
 # Status verification must accept only a matching, complete maintenance result.
@@ -513,6 +558,47 @@ if run_recovery "$job_two"; then
 fi
 [[ -f "$state/maintenance.json" ]]
 [[ "$(read_journal_phase)" == recovery_required ]]
+
+# A retained file transaction can use only the separately fenced recovery
+# admission. The marker remains while both locks and exact release identity
+# are checked; a stale plan or timer inventory must fail closed.
+(
+    source "$repo_root/packaging/lib.sh"
+    ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
+    ORM_LIFECYCLE_LOCK_HELD=1
+    ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+    export ORM_MAINTENANCE_STATE_ROOT="$state"
+    ORM_SYSTEMCTL="$root/systemctl"
+    ORM_PERL=/usr/bin/perl
+    orm_acquire_retained_recovery_admission "$state"
+    timer_digest="$(orm_fleet_timer_enablement_digest)"
+    journal_tool="$package/bin/orm-maintenance-journal.pl"
+    if "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$(printf '%064d' 0 | tr 0 d)" "$timer_digest" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null 2>&1; then
+        printf 'Retained recovery accepted a changed preview plan.\n' >&2; exit 1
+    fi
+    if "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$preview_digest" "$(printf '%064d' 0 | tr 0 d)" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null 2>&1; then
+        printf 'Retained recovery accepted changed timer enablement.\n' >&2; exit 1
+    fi
+    "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$preview_digest" "$timer_digest" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null
+)
+cp -p -- "$state/maintenance.json" "$root/marker.backup"
+rm -- "$state/maintenance.json"
+if (
+    source "$repo_root/packaging/lib.sh"
+    ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
+    ORM_LIFECYCLE_LOCK_HELD=1
+    ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+    orm_acquire_retained_recovery_admission "$state"
+); then
+    printf 'Retained recovery accepted a missing maintenance marker.\n' >&2; exit 1
+fi
+mv -- "$root/marker.backup" "$state/maintenance.json"
 
 rm -- "$state/transaction.fixture"
 run_recovery "$job_two"
@@ -612,9 +698,11 @@ run_recovery "$job_crash"
 flock -u "$lifecycle_fd"
 [[ "$(run_verify "$job_crash")" == rolled_back ]]
 
-# A display-only release may skip the maintenance journal, but its apply child
-# still runs under the coordinator's lifecycle lock. Preserve only that
-# validated lock handoff across the sanitized subprocess boundary.
+# An enabled fleet timer sends even a display-only release through the
+# journaled maintenance path so the timer is stopped and drained.
+rm -f -- "$root/apply.fail"
+job_ui_enabled="77777777777777777777777777777777"
+job_ui_masked="88888888888888888888888888888888"
 job_nonmaintenance="44444444444444444444444444444444"
 preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MDigest::SHA=sha256_hex -e '
     my $plan = {
@@ -639,8 +727,39 @@ preview_digest="$(ORM_MAINTENANCE_TEST_ROOT="$root" /usr/bin/perl -MJSON::PP -MD
     print sha256_hex($json->encode($plan));
 ' "$artifact_digest")"
 chmod 0600 "$root/preview.json"
-write_job "$job_nonmaintenance"
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+printf 'masked\n' >"$root/fleet-enable-state"
+write_job "$job_ui_masked"
 flock -x "$lifecycle_fd"
+rm -f -- "$root/apply-called" "$root/nonmaintenance-lock-handoff"
+if run_coordinator "$job_ui_masked"; then
+    printf 'An unverifiable fleet timer enablement must block release routing.\n' >&2
+    exit 1
+fi
+[[ ! -e "$state/maintenance.json" && ! -e "$root/apply-called" ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
+printf 'inactive\n' >"$root/fleet-timer-state"
+if run_coordinator "$job_ui_masked"; then
+    printf 'A masked inactive fleet timer must block release routing.\n' >&2
+    exit 1
+fi
+[[ ! -e "$state/maintenance.json" && ! -e "$root/apply-called" ]]
+printf 'active\n' >"$root/fleet-timer-state"
+printf 'enabled\n' >"$root/fleet-enable-state"
+write_job "$job_ui_enabled"
+run_coordinator "$job_ui_enabled"
+[[ "$(read_journal_phase)" == complete ]]
+[[ ! -e "$state/maintenance.json" && ! -e "$root/nonmaintenance-lock-handoff" ]]
+[[ "$(cat -- "$root/fleet-timer-state")" == active ]]
+
+# With the fleet timer disabled and inactive, the display-only release can
+# still use the validated direct lifecycle-lock handoff.
+printf 'disabled\n' >"$root/fleet-enable-state"
+printf 'inactive\n' >"$root/fleet-timer-state"
+printf 'orm-install-manifest-v3\nversion|1.0.0\n' >"$package/install-manifest"
+chmod 0600 "$package/install-manifest"
+write_job "$job_nonmaintenance"
 run_coordinator "$job_nonmaintenance"
 [[ -f "$root/nonmaintenance-lock-handoff" ]]
 [[ "$(cat -- "$root/nonmaintenance-lock-handoff")" == "1|$lifecycle_fd|$ORM_LIFECYCLE_LOCK" ]]

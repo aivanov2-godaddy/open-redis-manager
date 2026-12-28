@@ -4,6 +4,7 @@ use warnings;
 use JSON::PP ();
 use Orm::Broker::Protocol qw(parse_request encode_response);
 use Orm::Broker::FleetInventory;
+use Orm::Broker::FleetBackupJobStore;
 
 sub _not_authorized {
     return { error => 'not_authorized', success => JSON::PP::false, version => 1 };
@@ -65,9 +66,115 @@ sub _provider_event_admin_response {
     return { error => 'operation_failed', success => JSON::PP::false, version => 1 };
 }
 
+sub _fleet_job_failure {
+    my ($error) = @_;
+    return { error => $error // 'operation_failed', success => JSON::PP::false, version => 1 };
+}
+
+# No packaged, verified root worker schedule exists in this release. Keep the
+# capability probe and the submit admission on this same fail-closed predicate.
+# A future release must verify the installed worker before changing it.
+sub _fleet_job_submit_ready { return 0 }
+
+sub _fleet_job_history {
+    my ($store) = @_;
+    my ($recent, $state) = eval { $store->list_recent() };
+    return _fleet_job_failure() if $@ || !defined($state) || $state ne 'valid'
+        || ref($recent) ne 'HASH' || ref($recent->{jobs}) ne 'ARRAY'
+        || @{$recent->{jobs}} > 16
+        || !Orm::Broker::FleetBackupJobStore::_uint($recent->{total_jobs}, 17)
+        || $recent->{total_jobs} < @{$recent->{jobs}}
+        || !defined($recent->{truncated}) || ref($recent->{truncated})
+        || $recent->{truncated} !~ /\A[01]\z/
+        || ($recent->{truncated} ? $recent->{total_jobs} != 17
+            || @{$recent->{jobs}} != 16 : $recent->{total_jobs} != @{$recent->{jobs}});
+    my @jobs;
+    my %seen;
+    for my $item (@{$recent->{jobs}}) {
+        return _fleet_job_failure() if ref($item) ne 'HASH'
+            || ($item->{job_id} // '') !~ /\A[a-f0-9]{32}\z/
+            || $seen{$item->{job_id}}++
+            || ($item->{state} // '') !~ /\A(?:queued|inventory|ready|running|complete|partial|unknown)\z/
+            || !Orm::Broker::FleetBackupJobStore::_uint($item->{created}, 9_999_999_999)
+            || !Orm::Broker::FleetBackupJobStore::_uint($item->{updated}, 9_999_999_999)
+            || $item->{updated} < $item->{created}
+            || !Orm::Broker::FleetBackupJobStore::_valid_counts($item->{counts});
+        my %counts = map { $_ => 0 + $item->{counts}{$_} } qw(
+            discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded
+        );
+        push @jobs, { job_id => $item->{job_id}, state => $item->{state},
+            created => 0 + $item->{created}, updated => 0 + $item->{updated},
+            counts => \%counts };
+    }
+    return { jobs => \@jobs, total_jobs => 0 + $recent->{total_jobs},
+        truncated => $recent->{truncated} ? JSON::PP::true : JSON::PP::false,
+        success => JSON::PP::true, version => 1 };
+}
+
+sub _fleet_job_status {
+    my ($store, $request) = @_;
+    my $id = $request->{job_id};
+    if (!defined($id)) {
+        my ($active, $state) = eval { $store->read_active() };
+        return _fleet_job_failure() if $@ || !defined($state);
+        return { active => JSON::PP::false, success => JSON::PP::true, version => 1 }
+            if $state eq 'absent';
+        return _fleet_job_failure() if $state ne 'valid' || ref($active) ne 'HASH';
+        $id = $active->{id};
+    }
+    my ($seals, $state) = eval { $store->read_seals($id) };
+    return _fleet_job_failure() if $@ || !defined($state);
+    return _fleet_job_failure('job_not_found') if $state eq 'absent';
+    return _fleet_job_failure() if $state ne 'valid' || ref($seals) ne 'HASH';
+    my $record = $seals->{record};
+    return _fleet_job_failure() if !Orm::Broker::FleetBackupJobStore::_valid_record($record)
+        || $record->{id} ne $id;
+    my $rows = $seals->{rows};
+    return _fleet_job_failure() if defined($rows) && (ref($rows) ne 'ARRAY' || @$rows > 10_000);
+    $rows //= [];
+    my $outcomes = $seals->{outcomes};
+    return _fleet_job_failure() if defined($record->{outcomes_sha256}) && !defined($outcomes);
+    return _fleet_job_failure() if defined($outcomes)
+        && (ref($outcomes) ne 'ARRAY'
+            || !Orm::Broker::FleetBackupJobStore::_valid_outcomes($outcomes, $rows));
+    my $offset = $request->{offset};
+    my @entries;
+    my $eligible_index = 0;
+    for my $position (0 .. $#$rows) {
+        my $row = $rows->[$position];
+        return _fleet_job_failure() if ref($row) ne 'HASH'
+            || ($row->{name} // '') !~ /\A[a-zA-Z0-9_-]{1,16}\z/
+            || ($row->{classification} // '') !~ /\A(?:eligible|skipped|unknown)\z/;
+        my ($entry_state, $reason) = ($row->{classification}, $row->{reason});
+        if ($entry_state eq 'eligible') {
+            my $outcome = defined($outcomes) ? $outcomes->[$eligible_index] : undef;
+            ($entry_state, $reason) = defined($outcome)
+                ? ($outcome->[0], $outcome->[1]) : ('pending', 'none');
+            ++$eligible_index;
+        }
+        next if $position < $offset;
+        last if @entries >= 16;
+        return _fleet_job_failure() if !defined($reason) || ref($reason)
+            || $reason !~ /\A[a-z_]{1,32}\z/;
+        push @entries, { name => $row->{name}, state => $entry_state, reason => $reason };
+    }
+    my %counts = map { $_ => 0 + $record->{counts}{$_} } qw(
+        discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded
+    );
+    my $total = scalar(@$rows);
+    my $next = $offset + @entries < $total ? $offset + @entries : undef;
+    return { active => $record->{state} =~ /\A(?:complete|partial|unknown)\z/
+            ? JSON::PP::false : JSON::PP::true,
+        job_id => $id, state => $record->{state}, created => 0 + $record->{created},
+        updated => 0 + $record->{updated}, counts => \%counts,
+        entries => \@entries, offset => $offset, next_offset => $next,
+        total_rows => $total, success => JSON::PP::true, version => 1 };
+}
+
 sub handle_frame {
     my ($class, $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
-        $provider_event_config, $provider_event_queue, $event_emitter) = @_;
+        $provider_event_config, $provider_event_queue, $event_emitter,
+        $fleet_backup_job_store) = @_;
     my $request = parse_request($frame);
     my $response;
     if (!$request) {
@@ -121,6 +228,72 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.transport.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $transport = eval { $fleet_inventory->transport_status($request->{username}) };
+                $response = ref($transport) eq 'HASH' ? $transport
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} eq 'fleet.persistence.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $persistence = eval { $fleet_inventory->persistence_status($request->{username}) };
+                $response = ref($persistence) eq 'HASH' ? $persistence
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} eq 'fleet.backup.job.submit'
+            || $request->{operation} eq 'fleet.backup.job.status'
+            || $request->{operation} eq 'fleet.backup.job.history'
+            || $request->{operation} eq 'fleet.backup.job.capabilities') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!ref($fleet_backup_job_store)) {
+                $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.capabilities') {
+                # The installed worker has no scheduled launcher yet. This
+                # read-only response cannot initialize a queue or enable submit.
+                my $ready = _fleet_job_submit_ready();
+                $response = eval { $fleet_backup_job_store->can('supports_idempotent_submit')
+                    && $fleet_backup_job_store->supports_idempotent_submit() }
+                    ? { reason => $ready ? 'ready' : 'worker_unavailable',
+                        submit_ready => $ready ? JSON::PP::true : JSON::PP::false,
+                        success => JSON::PP::true, version => 1 }
+                    : _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.history') {
+                $response = _fleet_job_history($fleet_backup_job_store);
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit'
+                && !eval { $fleet_backup_job_store->can('supports_idempotent_submit')
+                    && $fleet_backup_job_store->supports_idempotent_submit() }) {
+                $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit'
+                && !_fleet_job_submit_ready()) {
+                $response = _fleet_job_failure('worker_unavailable');
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit') {
+                my ($record, $state) = eval { $fleet_backup_job_store->create_job(
+                    $request->{request_id}, $request->{issued_at}) };
+                $response = $@ || !defined($state) ? _fleet_job_failure()
+                    : $state eq 'active' ? _fleet_job_failure('job_active')
+                    : $state eq 'valid' && ref($record) eq 'HASH'
+                        && Orm::Broker::FleetBackupJobStore::_valid_record($record)
+                        && $record->{schema} eq 'orm-fleet-backup-job-v2'
+                        && $record->{request_id} eq $request->{request_id}
+                        && $record->{issued_at} == $request->{issued_at}
+                        ? { job_id => $record->{id}, state => $record->{state},
+                            success => JSON::PP::true, version => 1 }
+                    : _fleet_job_failure();
+            } else {
+                $response = _fleet_job_status($fleet_backup_job_store, $request);
+            }
+        }
         if ($request->{operation} eq 'fleet.search') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
@@ -151,6 +324,24 @@ sub handle_frame {
             } else {
                 my $history = eval { $fleet_inventory->history($request->{range}) };
                 $response = ref($history) eq 'HASH' ? $history
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+            if ($peer_uid != 0) {
+                # The broker handles this fixed denial and its best-effort
+                # audit in a separate private worker before reaching here.
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
+                    : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
+                    : 'maintenance_cancel';
+                my @args = $request->{operation} eq 'fleet.maintenance.next'
+                    ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
+                my $result = eval { $fleet_inventory->$method(@args) };
+                $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
@@ -272,6 +463,28 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.settings.preview'
+            || $request->{operation} eq 'fleet.settings.apply') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'instance.configure') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $settings_response = eval {
+                    $request->{operation} eq 'fleet.settings.preview'
+                        ? $fleet_inventory->settings_preview($request->{username})
+                        : $fleet_inventory->settings_apply($request->{username}, $request->{revision}, {
+                            memory_mib => $request->{memory_mib},
+                            maxmemory_policy => $request->{maxmemory_policy},
+                            maxclients => $request->{maxclients}, timeout => $request->{timeout},
+                        })
+                };
+                $response = ref($settings_response) eq 'HASH' ? $settings_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.backup.create' || $request->{operation} eq 'fleet.backup.restore') {
             my $action = $request->{operation} eq 'fleet.backup.create' ? 'backup.create' : 'backup.restore';
             if ($peer_uid != 0) {
@@ -301,7 +514,7 @@ sub handle_frame {
                 $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             } else {
                 my $batch_response = eval {
-                    $fleet_inventory->backup_batch($action, $request->{targets}, $request->{rate_limited_targets})
+                    $fleet_inventory->backup_batch($action, $request->{targets})
                 };
                 $response = ref($batch_response) eq 'HASH' ? $batch_response
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
