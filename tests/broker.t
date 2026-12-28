@@ -5,6 +5,7 @@ use Test::More;
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use Fcntl qw(:mode :flock);
+use IO::Socket::UNIX;
 use MIME::Base64 qw(encode_base64);
 use POSIX qw(mkfifo);
 use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
@@ -18,6 +19,19 @@ use Orm::Broker::FleetInventory;
 use Orm::Broker::PeerCredentials;
 use Orm::Broker::Server;
 use Orm::Broker::Protocol qw(parse_request encode_response max_frame_bytes);
+
+{
+    package Local::ProvisionFixtureResolver;
+    sub resolve_name {
+        my ($self, $name) = @_;
+        return undef if !defined($name) || ref($name);
+        return $name eq 'ormtest' ? $self->{base}->resolve_name($name)
+            : exists($self->{fixtures}->{$name}) ? $self->{fixtures}->{$name}->resolve_name($name) : undef;
+    }
+    sub username_in_use { return $_[0]->{base}->username_in_use($_[1]); }
+    sub uid_in_use { return $_[0]->{base}->uid_in_use($_[1]); }
+    sub gid_in_use { return $_[0]->{base}->gid_in_use($_[1]); }
+}
 
 my $maintenance_dir = tempdir('orm-maintenance-admission-XXXXXX', TMPDIR => 1, CLEANUP => 1);
 chmod 0700, $maintenance_dir or die "could not secure maintenance fixture directory: $!";
@@ -199,6 +213,22 @@ is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v2' }, 1)
     'share the rate limit between legacy and versioned fleet summaries');
 is(parse_request('{"operation":"fleet.summary.v3","version":1}' . "\n")->{operation},
     'fleet.summary.v3', 'accept the v3 summary request');
+my $fleet_settings_preview_frame = '{"operation":"fleet.settings.preview","username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_preview_frame)->{username}, 'ormtest',
+    'accept a root settings preview for one named account');
+my $fleet_settings_revision = 'a' x 64;
+my $fleet_settings_apply_frame = '{"confirmed":true,"maxclients":50,"maxmemory_policy":"allkeys-lru","memory_mib":48,"operation":"fleet.settings.apply","revision":"'
+    . $fleet_settings_revision . '","timeout":0,"username":"ormtest","version":1}' . "\n";
+is(parse_request($fleet_settings_apply_frame)->{memory_mib}, 48,
+    'accept only a confirmed bounded settings change with a snapshot revision');
+ok(!parse_request($fleet_settings_apply_frame =~ s/"confirmed":true/"confirmed":false/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"memory_mib":48/"memory_mib":65/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"maxclients":50/"maxclients":101/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"revision":"[a-f0-9]{64}"/"revision":"stale"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"username":"ormtest"/"username":"..\/root"/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"timeout":0/"timeout":301/r)
+    && !parse_request($fleet_settings_apply_frame =~ s/"version":1/"extra":1,"version":1/r),
+    'reject unconfirmed, unsafe, over-cap, and noncanonical WHM setting frames');
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary.v3' }, 1),
     Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.summary' }, 1), 'share the v3 summary rate limit');
 my $auto_provision_frame = '{"operation":"fleet.auto_provision","username":"ormauto","version":1}' . "\n";
@@ -677,6 +707,7 @@ my @metrics_calls;
 my @latency_calls;
 my $latency_probe_result = 1250;
 my @systemctl_calls;
+my $invocation_id = 'a' x 32;
 my @config_calls;
 my $fail_config_once;
 my $fail_config_always;
@@ -727,6 +758,18 @@ my $configure_uid = $test_uid;
 my $configure_gid = $test_gid;
 my $configure_name = 'ormtest';
 my $configure_account_present = 1;
+my $write_account_record = sub {
+    my ($plan, $owner, $name) = @_;
+    $name //= 'ormtest';
+    my $path = "$account_root/$name";
+    open(my $record, '>', $path) or die "write account fixture: $!";
+    print {$record} "SHELL=/bin/bash\nPLAN=$plan\nOWNER=$owner\n";
+    close($record) or die "close account fixture: $!";
+    chmod(0644, $path) or die "chmod account fixture: $!";
+};
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct)) {
+    $write_account_record->('starter', 'reseller1', $name);
+}
 my $configure_resolver = Orm::Broker::AccountResolver->new(
     account_root => $account_root,
     expected_owner_uid => $<,
@@ -738,11 +781,36 @@ my $configure_resolver = Orm::Broker::AccountResolver->new(
         return { name => 'ormtest', uid => $configure_uid, gid => $configure_gid };
     },
 );
+my %provision_fixture_resolvers;
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct ormauto)) {
+    my $fixture_name = $name;
+    $provision_fixture_resolvers{$name} = Orm::Broker::AccountResolver->new(
+        account_root => $account_root,
+        expected_owner_uid => $<,
+        lookup => sub {
+            return undef if $_[0] != $test_uid;
+            return { name => $fixture_name, uid => $test_uid, gid => $test_gid };
+        },
+        lookup_name => sub {
+            return undef if $_[0] ne $fixture_name;
+            return { name => $fixture_name, uid => $test_uid, gid => $test_gid };
+        },
+    );
+}
+my $provision_resolver = bless {
+    base => $configure_resolver, fixtures => \%provision_fixture_resolvers,
+}, 'Local::ProvisionFixtureResolver';
+for my $name (qw(ormdiskfull ormdefaults ormmig ormwp ormcapped newacct autoacct)) {
+    is_deeply($provision_resolver->resolve_name($name), {
+        name => $name, uid => $test_uid, gid => $test_gid,
+        plan => 'starter', owner => 'reseller1',
+    }, "resolve the $name provisioning fixture with a coherent name and UID lookup");
+}
 my $manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances,
     data_root => $data_instances,
     policy => $policy,
-    resolver => $configure_resolver,
+    resolver => $provision_resolver,
     provider_policy => Orm::Broker::ProviderPolicy->new(
         path => "$tmp/etc/missing-instance-policy.json", expected_owner_uid => $<,
     ),
@@ -845,6 +913,10 @@ my $manager = Orm::Broker::InstanceManager->new(
             return ($timer_state eq 'active', $timer_state) if ($args[1] // '') =~ /\.timer\z/;
             return ($unit_state eq 'active' || $unit_state eq 'activating' || $unit_state eq 'deactivating', $unit_state);
         }
+        if ($args[0] eq 'show' && ($args[2] // '') eq 'ActiveState'
+            && ($args[4] // '') eq 'InvocationID') {
+            return (1, "ActiveState=$unit_state\nInvocationID=$invocation_id");
+        }
         if ($args[0] eq 'start') {
             if (($args[1] // '') =~ /\.timer\z/) { $timer_state = 'active'; return (1, ''); }
             if ($fail_restore_start_once) { $fail_restore_start_once = 0; $unit_state = 'failed'; return (1, ''); }
@@ -883,7 +955,8 @@ is_deeply([map { [@{$_}[2 .. $#$_]] } @config_get_cli_calls], [
 my $account = { name => 'ormtest', uid => $test_uid, gid => $test_gid,
     plan => 'starter', owner => 'reseller1' };
 is($manager->dispatch('instance.status', $account)->{state}, 'not_configured', 'status is scoped to an unconfigured account');
-my $diskfull_account = { name => 'ormdiskfull', uid => $test_uid, gid => $test_gid };
+my $diskfull_account = { name => 'ormdiskfull', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $write_calls_before_diskfull = scalar @systemctl_calls;
 $manager->{atomic_write_call} = sub {
     my ($handle, $content, $path) = @_;
@@ -907,6 +980,67 @@ is_deeply($manager->dispatch('instance.status', $diskfull_account),
     { state => 'not_configured', success => JSON::PP::true, version => 1 },
     'leave the account unconfigured after partial state is rolled back');
 delete $manager->{atomic_write_call};
+my $quota_lock_acquire = Orm::Broker::InstanceManager->can('_acquire_reseller_quota_lock');
+my $assert_quota_lock_released = sub {
+    my ($label) = @_;
+    open(my $probe, '+<', "$etc_instances/.orm-reseller-quota.lock")
+        or die "open quota lock fixture: $!";
+    my $released = flock($probe, LOCK_EX | LOCK_NB);
+    ok($released, "release the reseller quota lock after $label");
+    die "quota lock remained held after $label" if !$released;
+    flock($probe, LOCK_UN) or die "unlock quota lock fixture: $!";
+    close($probe) or die "close quota lock fixture: $!";
+};
+for my $identity_case (
+    ['account removal', sub { $configure_account_present = 0 }],
+    ['UID reuse', sub { $configure_uid = $test_uid + 1 }],
+    ['GID change', sub { $configure_gid = $test_gid + 1 }],
+    ['name rebound', sub { $configure_name = 'otheraccount' }],
+    ['plan change', sub { $write_account_record->('restricted', 'reseller1') }],
+    ['owner change', sub { $write_account_record->('starter', 'reseller2') }],
+) {
+    my ($label, $change) = @{$identity_case};
+    my $calls_before = scalar @systemctl_calls;
+    my $result;
+    {
+        no warnings 'redefine';
+        local *Orm::Broker::InstanceManager::_acquire_reseller_quota_lock = sub {
+            my $lock = $quota_lock_acquire->(@_);
+            $change->() if defined($lock);
+            return $lock;
+        };
+        $result = $manager->provision($account, 'generic');
+    }
+    is($result->{error}, 'account_unavailable', "reject provisioning after $label while acquiring the quota lock");
+    ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest"
+        && scalar(@systemctl_calls) == $calls_before,
+        "create no files or service for $label");
+    $assert_quota_lock_released->($label);
+    $configure_account_present = 1;
+    $configure_uid = $test_uid;
+    $configure_gid = $test_gid;
+    $configure_name = 'ormtest';
+    $write_account_record->('starter', 'reseller1');
+}
+my $provider_decision = Orm::Broker::ProviderPolicy->can('provision_decision');
+my $prewrite_calls = scalar @systemctl_calls;
+my $prewrite_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::ProviderPolicy::provision_decision = sub {
+        my $decision = $provider_decision->(@_);
+        $configure_uid = $test_uid + 1;
+        return $decision;
+    };
+    $prewrite_result = $manager->provision($account, 'generic');
+}
+is($prewrite_result->{error}, 'account_unavailable',
+    'reject identity reuse after provider policy evaluation and before the first mkdir');
+ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest"
+    && scalar(@systemctl_calls) == $prewrite_calls,
+    'leave files and services untouched when identity changes before the first mkdir');
+$assert_quota_lock_released->('the pre-write identity recheck');
+$configure_uid = $test_uid;
 my $provision_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.provision', version => 1 }) . "\n";
 my $provisioned = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $provision_frame, $account->{uid}, $resolver, $manager,
@@ -1176,6 +1310,142 @@ ok($manager->_atomic_write($recovery_config_path, $original_config, 0640, $<, $t
     'restore the original no-AUTH fixture for subsequent broker tests');
 ok($manager->start($account)->{success}, 'start the instance again after config recovery checks');
 {
+    my $socket_root = "$tmp/transport-posture";
+    my $socket_dir = "$socket_root/ormsock";
+    my $socket_path = "$socket_dir/redis.sock";
+    make_path($socket_dir);
+    my $socket_account = { name => 'ormsock', uid => $test_uid, gid => $test_gid };
+    local $manager->{data_root} = $socket_root;
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'unknown',
+        'a missing runtime socket has unknown exposure');
+    my $listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket_path, Listen => 1)
+        or die "create transport socket fixture: $!";
+    my @socket_stat = lstat($socket_path);
+    if ($socket_stat[4] != $test_uid || $socket_stat[5] != $test_gid) {
+        chown($test_uid, $test_gid, $socket_path) or die "chown transport socket fixture: $!";
+    }
+    chmod(0700, $socket_path) or die "chmod transport socket fixture: $!";
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'verified',
+        'verify live socket type, account owner, group, and 0700 mode');
+    chmod(0777, $socket_path) or die "weaken transport socket fixture: $!";
+    is($manager->_transport_socket_posture($socket_account, $socket_path), 'unexpected',
+        'detect a live socket with world-accessible permissions');
+    close($listener) or die "close transport socket fixture: $!";
+    unlink($socket_path) or die "remove transport socket fixture: $!";
+}
+{
+    my $runtime_port = "port\n0\n";
+    my $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
+    my $auth_mode = 'disabled';
+    my $socket_posture = 'verified';
+    my $stop_during_probe = 0;
+    my $change_auth_during_probe = 0;
+    my $auth_drift_write_ok = 0;
+    my $changed_auth_config = Orm::Broker::InstanceManager::_redis_config(
+        $recovery_manifest->{data}, $recovery_manifest->{socket}, $recovery_manifest->{settings},
+        'Q' x 43, Orm::Broker::InstanceManager::_manifest_database_count($recovery_manifest));
+    my @transport_commands;
+    local $manager->{redis_cli_call} = sub {
+        my ($backend, $socket, @args) = @_;
+        push @transport_commands, [$backend, @args];
+        return $runtime_port if join(' ', @args) eq 'CONFIG GET port';
+        if (join(' ', @args) eq 'CONFIG GET unixsocket') {
+            $unit_state = 'inactive' if $stop_during_probe;
+            if ($change_auth_during_probe) {
+                $auth_drift_write_ok = $manager->_atomic_write(
+                    $recovery_config_path, $changed_auth_config, 0640, $<, $test_gid);
+                $change_auth_during_probe = 0;
+            }
+            return $runtime_socket;
+        }
+        return undef;
+    };
+    local $manager->{transport_auth_probe} = sub { return $auth_mode; };
+    local $manager->{transport_socket_probe} = sub { return $socket_posture; };
+    my $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{backend} eq 'redis'
+        && $transport->{service_state} eq 'running'
+        && $transport->{config_plaintext_port} eq 'disabled' && $transport->{config_auth} eq 'disabled'
+        && $transport->{live_plaintext_port} eq 'disabled' && $transport->{live_socket} eq 'responding'
+        && $transport->{live_auth} eq 'disabled' && $transport->{sampled_at} > 0,
+        'report saved and live direct Redis transport separately without paths or secrets');
+    is_deeply(\@transport_commands,
+        [['redis', qw(CONFIG GET port)], ['redis', qw(CONFIG GET unixsocket)]],
+        'run only bounded read-only runtime configuration probes');
+    my $serialized = JSON::PP->new->canonical(1)->encode($transport);
+    unlike($serialized, qr/\Q$data_instances\E|requirepass|redis\.sock/,
+        'redact private socket paths and AUTH material from the transport response');
+    $runtime_port = "port\n6379\n";
+    is($manager->transport_status($account)->{live_plaintext_port}, 'unexpected',
+        'flag an unexpected running plaintext TCP port without returning its number');
+    $runtime_port = "private error\n";
+    is($manager->transport_status($account)->{live_plaintext_port}, 'unknown',
+        'unparseable runtime plaintext port data is unknown, not disabled');
+    $runtime_port = "port\n0\n";
+    $runtime_socket = "unixsocket\n/tmp/other.sock\n";
+    is($manager->transport_status($account)->{live_socket}, 'unexpected',
+        'flag a running socket that differs from the verified manifest without exposing it');
+    $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
+    my $commands_before_unsafe_socket = scalar(@transport_commands);
+    $socket_posture = 'unexpected';
+    $transport = $manager->transport_status($account);
+    is($transport->{live_socket}, 'unexpected', 'flag unsafe live socket type, owner, or mode');
+    is($transport->{live_plaintext_port}, 'unknown', 'do not query a socket with an unexpected inode');
+    is(scalar(@transport_commands), $commands_before_unsafe_socket,
+        'unsafe socket metadata stops authenticated CLI probes');
+    $socket_posture = 'unknown';
+    is($manager->transport_status($account)->{live_socket}, 'unknown',
+        'missing socket metadata does not prove a private live socket');
+    $socket_posture = 'verified';
+    $auth_mode = 'enabled';
+    is($manager->transport_status($account)->{live_auth}, 'enabled',
+        'classify a live AUTH requirement without reading or returning its secret');
+    $auth_mode = 'invalid';
+    is($manager->transport_status($account)->{live_auth}, 'unknown',
+        'a failed unauthenticated probe cannot claim an AUTH mode');
+    $unit_state = 'inactive';
+    $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{service_state} eq 'stopped'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_auth} eq 'unknown',
+        'a stopped service reports only saved configuration, not invented live exposure');
+    $unit_state = 'active';
+    $stop_during_probe = 1;
+    $auth_mode = 'disabled';
+    $transport = $manager->transport_status($account);
+    ok($transport->{success} && $transport->{service_state} eq 'stopped'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_auth} eq 'unknown',
+        'a running-to-stopped transition clears all live observations');
+    $unit_state = 'active';
+    $stop_during_probe = 0;
+    $change_auth_during_probe = 1;
+    $transport = $manager->transport_status($account);
+    ok($auth_drift_write_ok && !$transport->{success} && $transport->{error} eq 'instance_unavailable',
+        'a concurrent valid AUTH configuration change cannot pair old saved fields with live observations');
+    ok($manager->_atomic_write($recovery_config_path, $original_config, 0640, $<, $test_gid),
+        'restore the original canonical config after the transport drift fixture');
+    {
+        my $original_status = \&Orm::Broker::InstanceManager::status;
+        for my $terminal_status (
+            { success => JSON::PP::true, state => 'not_configured', version => 1 },
+            { success => JSON::PP::true, state => 'unknown', version => 1 },
+            { error => 'instance_unavailable', success => JSON::PP::false, version => 1 },
+        ) {
+            my $status_calls = 0;
+            no warnings 'redefine';
+            local *Orm::Broker::InstanceManager::status = sub {
+                return $terminal_status if ++$status_calls == 2;
+                return $original_status->(@_);
+            };
+            $transport = $manager->transport_status($account);
+            ok(!$transport->{success} && $transport->{error} eq 'instance_unavailable'
+                && $status_calls == 2,
+                'removed or invalid instance state after probing fails closed');
+        }
+    }
+}
+{
     my @diagnostics_commands;
     local $manager->{redis_cli_call} = sub {
         my ($backend, $socket, @arguments) = @_;
@@ -1410,7 +1680,8 @@ open(my $custom_defaults_file, '>', $custom_defaults_path) or die "write custom 
 print {$custom_defaults_file} JSON::PP->new->canonical(1)->encode($custom_defaults_policy) . "\n";
 close($custom_defaults_file) or die "close custom defaults policy: $!";
 chmod(0600, $custom_defaults_path) or die "chmod custom defaults policy: $!";
-my $defaults_account = { name => 'ormdefaults', uid => $test_uid, gid => $test_gid, plan => 'starter' };
+my $defaults_account = { name => 'ormdefaults', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $defaults_provisioned = $manager->provision($defaults_account, 'generic');
 ok($defaults_provisioned->{success} && $defaults_provisioned->{config}->{memory_mib} == 24
     && $defaults_provisioned->{config}->{maxmemory_policy} eq 'allkeys-lfu'
@@ -1455,7 +1726,8 @@ open($custom_defaults_file, '>', $custom_defaults_path) or die "rewrite package 
 print {$custom_defaults_file} JSON::PP->new->canonical(1)->encode($custom_defaults_policy) . "\n";
 close($custom_defaults_file) or die "close package memory ceiling policy: $!";
 chmod(0600, $custom_defaults_path) or die "chmod package memory ceiling policy: $!";
-my $capped_account = { name => 'ormcapped', uid => $test_uid, gid => $test_gid, plan => 'starter' };
+my $capped_account = { name => 'ormcapped', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 is($manager->provision($capped_account, 'generic')->{error}, 'provider_policy_denied',
     'continue enforcing the package memory ceiling against global defaults');
 ok(!-e "$etc_instances/ormcapped" && !-e "$data_instances/ormcapped",
@@ -1488,6 +1760,7 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
     etc_root => $migration_etc,
     data_root => $migration_data,
     policy => $policy,
+    resolver => $provision_resolver,
     provider_policy => Orm::Broker::ProviderPolicy->new(
         path => "$tmp/etc/missing-migration-policy.json", expected_owner_uid => $<,
     ),
@@ -1570,7 +1843,8 @@ my $migration_manager = Orm::Broker::InstanceManager->new(
         return (1, '');
     },
 );
-my $migration_account = { name => 'ormmig', uid => $test_uid, gid => $test_gid };
+my $migration_account = { name => 'ormmig', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
 my $migration_provisioned = $migration_manager->provision($migration_account, 'generic');
 ok($migration_provisioned->{success}, 'provision an isolated Redis fixture for migration tests');
 my $run_migration = sub {
@@ -2131,9 +2405,44 @@ my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
     connected_clients => 3, client_limit => 100, memory_limit_bytes => 64 * 1024 * 1024,
     memory_used_bytes => 1048576, sampled_at => 0 + $metrics->{sampled_at}, state => 'fresh',
+    generation => 'verified',
 }, 'show fresh account usage and validated limits from the root-owned snapshot');
 is(scalar @metrics_calls, $probe_calls_before_fleet_usage,
     'read fleet row usage without probing Redis or Valkey');
+$invocation_id = 'b' x 32;
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation after a service invocation changes');
+$invocation_id = '0' x 32;
+is($manager->fleet_usage($account)->{generation}, 'unknown',
+    'withhold sample generation when systemd cannot supply a valid invocation ID');
+$invocation_id = 'a' x 32;
+my $config_path = "$etc_instances/ormtest/redis.conf";
+open(my $config_read, '<', $config_path) or die "read config fixture: $!";
+my $same_config = do { local $/; <$config_read> };
+close($config_read) or die "close config fixture: $!";
+ok($manager->_atomic_write($config_path, $same_config, 0640, $<, $account->{gid}),
+    'write an identical but new config file generation');
+is($manager->fleet_usage($account)->{generation}, 'changed',
+    'withhold sample generation even when a config rewrite preserves setting values');
+my $refreshed_metrics = $manager->dispatch('instance.metrics', $account);
+ok($refreshed_metrics->{success} && $manager->fleet_usage($account)->{generation} eq 'verified',
+    'restore generation verification only after a new sample');
+my $private_generation_sample = $manager->_read_metrics_snapshot($account);
+ok(ref($private_generation_sample) eq 'HASH'
+    && exists($private_generation_sample->{config_generation})
+    && exists($private_generation_sample->{process_generation}),
+    'retain generation tokens only in the root-owned metrics snapshot');
+my $good_info_before_stale = $metrics_info;
+$metrics_info = "used_memory:not-a-number\n";
+my $generation_stale_metrics = $manager->dispatch('instance.metrics', $account);
+$metrics_info = $good_info_before_stale;
+is_deeply([sort keys %{$generation_stale_metrics}], [sort qw(
+    commands_per_second connected_clients keyspace_hits keyspace_misses memory_peak_bytes
+    memory_used_bytes ping_latency_us retained sampled_at stale success uptime_seconds version
+)], 'stale broker metrics project the public allowlist without generation tokens');
+ok($generation_stale_metrics->{success} && $generation_stale_metrics->{stale}
+    && $generation_stale_metrics->{retained},
+    'serve the generation-bound snapshot through the public stale fallback');
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
@@ -2610,13 +2919,6 @@ $saved_config_before_identity_checks = do { local $/; <$identity_config> };
 close($identity_config);
 my %live_before_identity_checks = %runtime_settings;
 my $locked_acquire = Orm::Broker::InstanceManager->can('_acquire_instance_lock');
-my $write_account_record = sub {
-    my ($plan, $owner) = @_;
-    open(my $record, '>', $account_file) or die "rewrite account fixture: $!";
-    print {$record} "SHELL=/bin/bash\nPLAN=$plan\nOWNER=$owner\n";
-    close($record) or die "close account fixture: $!";
-    chmod(0644, $account_file) or die "chmod account fixture: $!";
-};
 for my $identity_case (
     ['removed', sub { $configure_account_present = 0 }],
     ['UID rebound', sub { $configure_uid = $test_uid + 1 }],
@@ -2676,6 +2978,23 @@ is($saved_config_after_identity_checks, $saved_config_before_identity_checks,
 my @identity_staged_configs = glob("$etc_instances/ormtest/redis.conf.tmp-*");
 is(scalar @identity_staged_configs, 0,
     'identity and changed policy rejection leave no staged config');
+my $first_settings_preview = $manager->settings_preview($account);
+ok($first_settings_preview->{success}
+    && $first_settings_preview->{backend} eq 'redis'
+    && $first_settings_preview->{state} eq 'running'
+    && $first_settings_preview->{revision} =~ /\A[a-f0-9]{64}\z/
+    && $first_settings_preview->{limits}->{max_memory_mib} == 64,
+    'preview trusted current settings, service state, and package ceiling');
+my $first_settings_revision = $first_settings_preview->{revision};
+is($manager->configure_with_revision($account, $settings, 'bad')->{error}, 'invalid_request',
+    'reject missing or malformed WHM settings revision');
+$runtime_settings{timeout} = 30;
+is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+    'refuse a settings preview when live values drift from the saved manifest');
+is($manager->configure_with_revision($account, $settings, $first_settings_revision)->{error},
+    'provider_policy_unavailable', 'refuse a stale live configuration before any mutation');
+$runtime_settings{timeout} = 0;
+is(scalar @config_calls, $config_calls_before_invalid, 'preview and rejected revisions issue no CONFIG SET');
 $unit_state = 'activating';
 is($manager->dispatch('instance.configure', $account, undef, $settings)->{error},
     'instance_unavailable', 'reject configuration while the service is changing state');
@@ -2702,7 +3021,124 @@ is_deeply($account_operation_audit[-1], [$account->{uid}, 'ormtest', 'instance.c
     'audit successful cPanel configuration without recording submitted setting values');
 my $handler_settings = { memory_mib => 48, maxmemory_policy => 'allkeys-lru', maxclients => 50, timeout => 0 };
 is_deeply(\%runtime_settings, $handler_settings, 'apply the canonical handler request values');
+my @whm_settings_audit;
+my $whm_settings_inventory = Orm::Broker::FleetInventory->new(
+    resolver => $configure_resolver, instance_manager => $manager, expected_owner_uid => $<,
+    audit => sub { push @whm_settings_audit, [@_]; return 1; },
+);
+my $whm_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_settings_preview->{success} && $whm_settings_preview->{username} eq 'ormtest'
+    && $whm_settings_preview->{config}->{maxmemory_policy} eq 'allkeys-lru'
+    && $whm_settings_preview->{revision} ne $first_settings_revision,
+    'root WHM preview reads one verified direct instance and refreshes the revision');
+my $denied_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_preview_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_settings_preview->{error}, 'not_authorized', 'deny a non-root WHM settings preview');
+is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
+    'audit a denied WHM settings operation without config values');
+my $stale_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$first_settings_revision/r;
+my $calls_before_whm_apply = scalar @config_calls;
+my $stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $stale_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($stale_whm->{error}, 'stale_request', 'reject a WHM edit based on an older saved configuration');
+is(scalar @config_calls, $calls_before_whm_apply, 'stale WHM edit does not touch the live instance');
+open(my $whm_policy_file, '>', $configure_policy_path) or die "write changed WHM policy fixture: $!";
+print {$whm_policy_file} JSON::PP->new->canonical(1)->encode($restricted_configure_policy) . "\n";
+close($whm_policy_file) or die "close changed WHM policy fixture: $!";
+chmod(0600, $configure_policy_path) or die "chmod changed WHM policy fixture: $!";
+my $policy_stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r,
+    0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($policy_stale_whm->{error}, 'stale_request',
+    'reject WHM form data after the verified package policy changes');
+my $lower_ceiling_preview = $whm_settings_inventory->settings_preview('ormtest');
+ok($lower_ceiling_preview->{success} && $lower_ceiling_preview->{limits}->{max_memory_mib} == 32,
+    'show the new effective package ceiling on a fresh preview');
+is($whm_settings_inventory->settings_apply('ormtest', $lower_ceiling_preview->{revision}, $handler_settings)->{error},
+    'provider_policy_denied', 'reject a value above the refreshed package ceiling even in a valid frame');
+is(scalar @config_calls, $calls_before_whm_apply, 'package change and cap denial issue no CONFIG SET');
+unlink($configure_policy_path) or die "remove changed WHM policy fixture: $!";
+my $current_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$whm_settings_preview->{revision}/r;
+my $whm_apply = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, 0, $configure_resolver, $manager, $whm_settings_inventory,
+));
+ok($whm_apply->{success} && $whm_apply->{audit_logged}
+    && $whm_apply->{username} eq 'ormtest' && $whm_apply->{state} eq 'running'
+    && $whm_apply->{config}->{memory_mib} == 48,
+    'apply and verify one account-scoped root WHM settings change');
+is_deeply($whm_settings_audit[-1], [0, 'ormtest', 'instance.configure', 'success', 'running'],
+    'audit successful WHM settings changes with fixed metadata only');
+my $denied_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $current_whm_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
+));
+is($denied_whm->{error}, 'not_authorized', 'deny a non-root WHM settings apply');
+my $cross_account_whm = $whm_settings_inventory->settings_preview('ormother');
+is($cross_account_whm->{error}, 'account_unavailable',
+    'refuse a settings preview for a name without a matching trusted cPanel identity');
+my $identity_bound_preview = $whm_settings_inventory->settings_preview('ormtest');
+my $identity_bound_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_instance_lock = sub {
+        my $lock = $locked_acquire->(@_);
+        $configure_uid = $test_uid + 1 if defined($lock);
+        return $lock;
+    };
+    $identity_bound_result = $whm_settings_inventory->settings_apply(
+        'ormtest', $identity_bound_preview->{revision}, $handler_settings);
+}
+is($identity_bound_result->{error}, 'account_unavailable',
+    'reject WHM settings apply when the trusted UID changes during lock acquisition');
+$configure_uid = $test_uid;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_read_manifest = sub { return undef };
+    is($manager->settings_preview($account)->{error}, 'instance_unavailable',
+        'refuse a malformed or unverified managed-instance manifest');
+}
+my %whm_settings_rates;
+ok(Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 100, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && !Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'ormtest' }, 5))
+    && Orm::Broker::Server::_rate_allowed(\%whm_settings_rates, 0, 101, 1, 1, 5,
+        Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.settings.apply', username => 'other' }, 5)),
+    'rate-limit WHM settings applies per account without blocking another account');
+$unit_state = 'inactive';
+my $state_stale_whm = $whm_settings_inventory->settings_apply(
+    'ormtest', $whm_settings_preview->{revision}, $handler_settings);
+is($state_stale_whm->{error}, 'stale_request',
+    'reject a WHM edit when the service stopped after the running preview');
+my $stopped_whm_preview = $whm_settings_inventory->settings_preview('ormtest');
+is($stopped_whm_preview->{state}, 'stopped', 'show a freshly observed stopped service in the settings preview');
+my $config_calls_before_stopped_apply = scalar @config_calls;
+my $stopped_whm_apply = $whm_settings_inventory->settings_apply(
+    'ormtest', $stopped_whm_preview->{revision}, $handler_settings);
+ok($stopped_whm_apply->{success} && $stopped_whm_apply->{state} eq 'stopped'
+    && scalar(@config_calls) == $config_calls_before_stopped_apply,
+    'save stopped-account settings for the next start without sending live CONFIG SET');
+$unit_state = 'active';
 my $readback_settings = { memory_mib => 56, maxmemory_policy => 'allkeys-lfu', maxclients => 60, timeout => 90 };
+$ack_without_apply_once = ['timeout', 90];
+my $failed_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+my $failed_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $failed_whm_revision, $readback_settings);
+is($failed_whm_apply->{error}, 'configuration_failed',
+    'WHM settings apply does not claim success after a live readback mismatch');
+is_deeply(\%runtime_settings, $handler_settings,
+    'WHM settings apply restores prior live values after a rejected live change');
+my $uncertain_whm_revision = $whm_settings_inventory->settings_preview('ormtest')->{revision};
+$fail_config_get_after_set_always = 1;
+my $uncertain_whm_apply = $whm_settings_inventory->settings_apply('ormtest', $uncertain_whm_revision, $readback_settings);
+is($uncertain_whm_apply->{error}, 'configuration_uncertain',
+    'WHM settings apply reports an unverified rollback without claiming success');
+$fail_config_get_after_set_always = 0;
+undef $fail_config_get;
+%runtime_settings = %{$handler_settings};
 $ack_without_apply_once = ['timeout', 90];
 is($manager->dispatch('instance.configure', $account, undef, $readback_settings)->{error},
     'configuration_failed', 'reject acknowledged CONFIG SET when the live readback does not match');
@@ -3053,7 +3489,8 @@ close($config_file);
 like($generated_config, qr/^port 0$/m, 'Redis TCP listener is disabled');
 like($generated_config, qr/^unixsocketperm 700$/m, 'Redis Unix socket is account-private');
 like($generated_config, qr/^maxmemory 41943040$/m, 'saved failed-service config keeps its selected memory setting');
-my $wordpress_account = { name => 'ormwp', uid => $account->{uid}, gid => $account->{gid} };
+my $wordpress_account = { name => 'ormwp', uid => $account->{uid}, gid => $account->{gid},
+    plan => 'starter', owner => 'reseller1' };
 my $wordpress_provisioned = $manager->dispatch('instance.provision', $wordpress_account, 'wordpress');
 ok($wordpress_provisioned->{success} && $wordpress_provisioned->{preset} eq 'wordpress',
     'provision an account with its selected fixed preset');
@@ -3078,10 +3515,48 @@ is($manager->dispatch('instance.status', $account)->{preset}, 'generic', 'read l
 my $no_policy = Orm::Broker::BackendPolicy->new(path => "$tmp/etc/missing-policy.json", expected_owner_uid => $<);
 my $no_policy_manager = Orm::Broker::InstanceManager->new(
     etc_root => $etc_instances, data_root => $data_instances, policy => $no_policy,
+    resolver => $provision_resolver,
     expected_owner_uid => $<, binary_probe => sub { 1 },
 );
-is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid, gid => $account->{gid} })->{error},
+is($no_policy_manager->dispatch('instance.provision', { name => 'newacct', uid => $test_uid,
+    gid => $account->{gid}, plan => 'starter', owner => 'reseller1' })->{error},
     'backend_policy_required', 'provisioning requires an explicit provider backend policy');
+
+my $auto_backend_path = "$tmp/etc/auto-backend-policy.json";
+open(my $auto_backend_file, '>', $auto_backend_path) or die "create auto backend policy: $!";
+print {$auto_backend_file} '{"mode":"auto","version":2}' . "\n";
+close($auto_backend_file) or die "close auto backend policy: $!";
+chmod(0600, $auto_backend_path) or die "chmod auto backend policy: $!";
+my $auto_backend_policy = Orm::Broker::BackendPolicy->new(path => $auto_backend_path, expected_owner_uid => $<);
+my $auto_backend_manager = Orm::Broker::InstanceManager->new(
+    etc_root => $etc_instances, data_root => $data_instances, policy => $auto_backend_policy,
+    resolver => $provision_resolver,
+    expected_owner_uid => $<, binary_probe => sub { 1 },
+);
+is($auto_backend_manager->dispatch('instance.provision',
+    { name => 'autoacct', uid => $test_uid, gid => $account->{gid},
+        plan => 'starter', owner => 'reseller1' })->{error},
+    'backend_auto_unsupported', 'auto policy refuses a new instance without a reviewed host row');
+ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
+    'unresolved auto mode leaves the account config and data absent');
+my $auto_account = { name => 'autoacct', uid => $test_uid, gid => $test_gid,
+    plan => 'starter', owner => 'reseller1' };
+my $auto_identity_result;
+{
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_acquire_reseller_quota_lock = sub {
+        my $lock = $quota_lock_acquire->(@_);
+        $write_account_record->('restricted', 'reseller1', 'autoacct') if defined($lock);
+        return $lock;
+    };
+    $auto_identity_result = $auto_backend_manager->provision($auto_account, 'generic');
+}
+is($auto_identity_result->{error}, 'account_unavailable',
+    'recheck account identity after the quota lock in Auto backend mode too');
+ok(!-e "$etc_instances/autoacct" && !-e "$data_instances/autoacct",
+    'leave Auto mode files absent when the account plan changes');
+$assert_quota_lock_released->('the Auto backend identity recheck');
+$write_account_record->('starter', 'reseller1', 'autoacct');
 
 my $auto_policy = {
     version => 6, mode => 'report-only', exposure => 'simple',

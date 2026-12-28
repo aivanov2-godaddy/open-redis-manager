@@ -162,6 +162,16 @@ physical_target() {
     fi
 }
 
+fleet_package_mutation_ready() {
+    if [[ -n "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
+        orm_fleet_backup_coordinated_package_mutation_ready \
+            "$ORM_MAINTENANCE_JOB_ID" "$installed_version" "$candidate_version" \
+            "$expected_artifact_sha256" "$expected_preview_plan_sha256"
+    else
+        orm_fleet_backup_package_mutation_ready
+    fi
+}
+
 rollback_release() {
     local rollback_failed=0 appconfig_restore_failed=0 restore_appconfig=0 index key target action saved saved_dir='' current_digest expected_old expected_mode old_manifest_digest candidate_manifest_digest
     for ((index = ${#changed_keys[@]} - 1; index >= 0; index -= 1)); do
@@ -511,7 +521,7 @@ if [[ -z "$test_target_root" ]]; then
     broker_state_captured=1
     orm_broker_health_matches_initial \
         || orm_die 'the broker service state or active socket is not healthy before update.'
-    orm_fleet_backup_package_mutation_ready \
+    fleet_package_mutation_ready \
         || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; no package files were changed.'
     if (( broker_related_change )) && [[ "$ORM_BROKER_ACTIVE_BEFORE" == active ]]; then
         orm_die 'this transaction slice refuses broker or systemd updates while the broker is active; use the maintenance procedure.'
@@ -547,7 +557,7 @@ if (( appconfig_changed )); then
 fi
 
 if [[ -z "$test_target_root" ]]; then
-    orm_fleet_backup_package_mutation_ready \
+    fleet_package_mutation_ready \
         || orm_die 'fleet backup timer or job state changed before package mutation.'
     if (( broker_related_change )); then
         orm_broker_health_matches_initial || orm_die 'broker state changed before package mutation.'

@@ -86,8 +86,15 @@ if [[ -z "${ORM_MAINTENANCE_JOB_ID:-}" ]]; then
     chmod 0600 "$root/nonmaintenance-lock-handoff"
     exit 0
 fi
+timer_digest="$("$root/systemctl" list-unit-files --type=timer --no-legend --no-pager 'orm-*' \
+    | awk '{ print $1, $2 }' | sort | sha256sum | awk '{ print $1 }')"
+if "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" \
+    "$(printf '%064d' 0 | tr 0 d)" >/dev/null 2>&1; then
+    exit 81
+fi
 "$root/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl" validate-apply \
-    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}"
+    "$ORM_MAINTENANCE_JOB_ID" "$5" "$8" "$9" "${10}" "$timer_digest"
 : >"$root/apply-called"
 if [[ -e "$root/pause-apply" ]]; then
     : >"$ORM_MAINTENANCE_STATE_ROOT/transaction.fixture"
@@ -551,6 +558,47 @@ if run_recovery "$job_two"; then
 fi
 [[ -f "$state/maintenance.json" ]]
 [[ "$(read_journal_phase)" == recovery_required ]]
+
+# A retained file transaction can use only the separately fenced recovery
+# admission. The marker remains while both locks and exact release identity
+# are checked; a stale plan or timer inventory must fail closed.
+(
+    source "$repo_root/packaging/lib.sh"
+    ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
+    ORM_LIFECYCLE_LOCK_HELD=1
+    ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+    export ORM_MAINTENANCE_STATE_ROOT="$state"
+    ORM_SYSTEMCTL="$root/systemctl"
+    ORM_PERL=/usr/bin/perl
+    orm_acquire_retained_recovery_admission "$state"
+    timer_digest="$(orm_fleet_timer_enablement_digest)"
+    journal_tool="$package/bin/orm-maintenance-journal.pl"
+    if "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$(printf '%064d' 0 | tr 0 d)" "$timer_digest" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null 2>&1; then
+        printf 'Retained recovery accepted a changed preview plan.\n' >&2; exit 1
+    fi
+    if "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$preview_digest" "$(printf '%064d' 0 | tr 0 d)" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null 2>&1; then
+        printf 'Retained recovery accepted changed timer enablement.\n' >&2; exit 1
+    fi
+    "$journal_tool" validate-retained-recovery "$job_two" 1.0.0 2.0.0 \
+        "$artifact_digest" "$preview_digest" "$timer_digest" \
+        "$BASHPID" "$lifecycle_fd" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" >/dev/null
+)
+cp -p -- "$state/maintenance.json" "$root/marker.backup"
+rm -- "$state/maintenance.json"
+if (
+    source "$repo_root/packaging/lib.sh"
+    ORM_LIFECYCLE_LOCK="$root/run/lock/orm-lifecycle.lock"
+    ORM_LIFECYCLE_LOCK_HELD=1
+    ORM_LIFECYCLE_LOCK_FD="$lifecycle_fd"
+    orm_acquire_retained_recovery_admission "$state"
+); then
+    printf 'Retained recovery accepted a missing maintenance marker.\n' >&2; exit 1
+fi
+mv -- "$root/marker.backup" "$state/maintenance.json"
 
 rm -- "$state/transaction.fixture"
 run_recovery "$job_two"

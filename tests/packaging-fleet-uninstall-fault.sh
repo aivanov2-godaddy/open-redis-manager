@@ -294,7 +294,9 @@ for timer in enabled enabled-runtime disabled; do
     }
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == "$timer" ]]
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
-    [[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" == 2 ]]
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" -ge 3 ]] || {
+        printf 'The fleet step was not rechecked under exclusive admission.\n' >&2; exit 1;
+    }
     [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
     grep -q '^uninstall-plugin$' "$TEST_CALLS"
     grep -q '^install-plugin$' "$TEST_CALLS"
@@ -312,7 +314,9 @@ TEST_DRAIN=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1
 [[ ! -e "$TEST_PLUGIN_STATE" && ! -e "$ORM_INSTALL_MANIFEST" ]]
 [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
 [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == disabled ]]
-[[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" == 2 ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.polls")" -ge 3 ]] || {
+    printf 'The fleet step was not rechecked under exclusive admission.\n' >&2; exit 1;
+}
 while IFS='|' read -r key source target mode; do
     [[ ! -e "$target" && ! -L "$target" ]] || { printf 'Uninstall retained %s.\n' "$key" >&2; exit 1; }
 done < <(orm_package_file_map)
