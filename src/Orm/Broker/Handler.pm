@@ -71,6 +71,11 @@ sub _fleet_job_failure {
     return { error => $error // 'operation_failed', success => JSON::PP::false, version => 1 };
 }
 
+# No packaged, verified root worker schedule exists in this release. Keep the
+# capability probe and the submit admission on this same fail-closed predicate.
+# A future release must verify the installed worker before changing it.
+sub _fleet_job_submit_ready { return 0 }
+
 sub _fleet_job_history {
     my ($store) = @_;
     my ($recent, $state) = eval { $store->list_recent() };
@@ -223,19 +228,44 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.transport.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $transport = eval { $fleet_inventory->transport_status($request->{username}) };
+                $response = ref($transport) eq 'HASH' ? $transport
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.backup.job.submit'
             || $request->{operation} eq 'fleet.backup.job.status'
-            || $request->{operation} eq 'fleet.backup.job.history') {
+            || $request->{operation} eq 'fleet.backup.job.history'
+            || $request->{operation} eq 'fleet.backup.job.capabilities') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
             } elsif (!ref($fleet_backup_job_store)) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.capabilities') {
+                # The installed worker has no scheduled launcher yet. This
+                # read-only response cannot initialize a queue or enable submit.
+                my $ready = _fleet_job_submit_ready();
+                $response = eval { $fleet_backup_job_store->can('supports_idempotent_submit')
+                    && $fleet_backup_job_store->supports_idempotent_submit() }
+                    ? { reason => $ready ? 'ready' : 'worker_unavailable',
+                        submit_ready => $ready ? JSON::PP::true : JSON::PP::false,
+                        success => JSON::PP::true, version => 1 }
+                    : _fleet_job_failure();
             } elsif ($request->{operation} eq 'fleet.backup.job.history') {
                 $response = _fleet_job_history($fleet_backup_job_store);
             } elsif ($request->{operation} eq 'fleet.backup.job.submit'
                 && !eval { $fleet_backup_job_store->can('supports_idempotent_submit')
                     && $fleet_backup_job_store->supports_idempotent_submit() }) {
                 $response = _fleet_job_failure();
+            } elsif ($request->{operation} eq 'fleet.backup.job.submit'
+                && !_fleet_job_submit_ready()) {
+                $response = _fleet_job_failure('worker_unavailable');
             } elsif ($request->{operation} eq 'fleet.backup.job.submit') {
                 my ($record, $state) = eval { $fleet_backup_job_store->create_job(
                     $request->{request_id}, $request->{issued_at}) };
@@ -283,6 +313,24 @@ sub handle_frame {
             } else {
                 my $history = eval { $fleet_inventory->history($request->{range}) };
                 $response = ref($history) eq 'HASH' ? $history
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+            if ($peer_uid != 0) {
+                # The broker handles this fixed denial and its best-effort
+                # audit in a separate private worker before reaching here.
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
+                    : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
+                    : 'maintenance_cancel';
+                my @args = $request->{operation} eq 'fleet.maintenance.next'
+                    ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
+                my $result = eval { $fleet_inventory->$method(@args) };
+                $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
@@ -401,6 +449,28 @@ sub handle_frame {
                     $fleet_inventory->control($request->{username}, $request->{action})
                 };
                 $response = ref($control_response) eq 'HASH' ? $control_response
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} eq 'fleet.settings.preview'
+            || $request->{operation} eq 'fleet.settings.apply') {
+            if ($peer_uid != 0) {
+                eval { $fleet_inventory->audit_denial($peer_uid, $request->{username}, 'instance.configure') }
+                    if defined($fleet_inventory) && eval { $fleet_inventory->can('audit_denial') };
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $settings_response = eval {
+                    $request->{operation} eq 'fleet.settings.preview'
+                        ? $fleet_inventory->settings_preview($request->{username})
+                        : $fleet_inventory->settings_apply($request->{username}, $request->{revision}, {
+                            memory_mib => $request->{memory_mib},
+                            maxmemory_policy => $request->{maxmemory_policy},
+                            maxclients => $request->{maxclients}, timeout => $request->{timeout},
+                        })
+                };
+                $response = ref($settings_response) eq 'HASH' ? $settings_response
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }

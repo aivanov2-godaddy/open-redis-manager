@@ -15,11 +15,16 @@ my $submit = '{"confirmation":"partial_results_possible","issued_at":' . $issued
     . ',"operation":"fleet.backup.job.submit","request_id":"' . $request_id
     . '","version":1}' . "\n";
 my $active_status = '{"offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n";
+my $capabilities = '{"operation":"fleet.backup.job.capabilities","version":1}' . "\n";
 is(parse_request($submit)->{operation}, 'fleet.backup.job.submit',
     'canonical fixed-confirmation submit is parsed');
 is(parse_request($submit)->{request_id}, $request_id, 'opaque request ID is parsed');
 is(parse_request($submit)->{issued_at}, $issued_at, 'issued timestamp is parsed');
 is(parse_request($active_status)->{offset}, 0, 'active-job status uses a bounded offset');
+is(parse_request($capabilities)->{operation}, 'fleet.backup.job.capabilities',
+    'exact read-only capability probe is parsed');
+ok(!parse_request('{"account":"alpha","operation":"fleet.backup.job.capabilities","version":1}' . "\n"),
+    'capability probe accepts no account or path');
 for my $invalid (
     '{"operation":"fleet.backup.job.submit","version":1}',
     '{"confirmation":"partial_results_possible","operation":"fleet.backup.job.submit","targets":["alpha"],"version":1}',
@@ -50,8 +55,11 @@ is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.submit
 is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.status' }, 1),
     'fleet.backup.job.status', 'status has a separate broker rate bucket');
 ok(Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.submit')
-    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.status'),
-    'broker admits root peer to the two exact job operations');
+    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.status')
+    && Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.capabilities'),
+    'broker admits root peer to exact job operations');
+is(Orm::Broker::Server::_rate_bucket_for({ operation => 'fleet.backup.job.capabilities' }, 1),
+    'fleet.backup.job.capabilities', 'capability probe has a separate read rate bucket');
 ok(!Orm::Broker::Server::_root_operation_allowed('fleet.backup.job.remove')
     && !Orm::Broker::Server::_root_operation_allowed('instance.start'),
     'broker does not broaden root access to arbitrary operations');
@@ -74,10 +82,28 @@ is(response($submit, 1001, $bomb)->{error}, 'not_authorized',
     'non-root submit is denied before store access');
 is(response($active_status, 1001, $bomb)->{error}, 'not_authorized',
     'non-root status is denied before store access');
+is(response($capabilities, 1001, $bomb)->{error}, 'not_authorized',
+    'non-root capability probe is denied before store access');
 is(response($submit, 0, undef)->{error}, 'operation_failed',
     'root submit fails closed without a store');
 is(response($active_status, 0, undef)->{error}, 'operation_failed',
     'root status fails closed without a store');
+is(response($capabilities, 0, $bomb)->{error}, 'operation_failed',
+    'capability probe fails closed with an older store');
+{
+    package LocalCapableStore;
+    sub new { return bless { calls => 0 }, shift }
+    sub supports_idempotent_submit { return 1 }
+    sub create_job { ++$_[0]->{calls}; die 'unready broker must not create a job' }
+}
+my $ready_store = LocalCapableStore->new();
+is_deeply(response($capabilities, 0, $ready_store), {
+    reason => 'worker_unavailable', submit_ready => JSON::PP::false,
+    success => JSON::PP::true, version => 1,
+}, 'new broker reports worker unavailable without opening the job queue');
+is(response($submit, 0, $ready_store)->{error}, 'worker_unavailable',
+    'root submit is denied by the same worker readiness predicate');
+is($ready_store->{calls}, 0, 'unready root submit never calls create_job');
 is(response('{"operation":"fleet.backup.job.submit","version":1}' . "\n", 0, $bomb)->{error},
     'invalid_request', 'missing confirmation is rejected before store access');
 
@@ -134,17 +160,20 @@ if ($^O eq 'linux' && $> == 0) {
     my $absent = response($active_status, 0, $store);
     is($absent->{error}, 'operation_failed',
         'uninitialized store fails closed without a read-side directory mutation');
-    my $created = response($submit, 0, $store);
-    ok($created->{success} && $created->{state} eq 'queued'
-        && $created->{job_id} =~ /\A[a-f0-9]{32}\z/,
-        'root submit durably queues one job and returns its opaque ID');
-    my $replayed = response($submit, 0, $store);
-    is($replayed->{job_id}, $created->{job_id},
-        'same request ID replays the original active job');
+    is(response($submit, 0, $store)->{error}, 'worker_unavailable',
+        'root broker cannot create an orphaned job without a worker schedule');
+    is(response($active_status, 0, $store)->{error}, 'operation_failed',
+        'denied submit did not initialize a queue directory');
+    my ($created_record, $created_state) = $store->create_job($request_id, $issued_at);
+    my $created = { job_id => $created_record->{id}, state => $created_record->{state} };
+    is($created_state, 'valid', 'direct Store fixture creates a synthetic job for read-side tests');
+    my ($replayed_record, $replayed_state) = $store->create_job($request_id, $issued_at);
+    is($replayed_record->{id}, $created->{job_id},
+        'Store itself replays the original active job');
     my $second_submit = $submit;
     $second_submit =~ s/$request_id/('d' x 32)/e;
-    is(response($second_submit, 0, $store)->{error}, 'job_active',
-        'different request ID cannot enqueue during an active job');
+    is(response($second_submit, 0, $store)->{error}, 'worker_unavailable',
+        'different request ID cannot bypass worker admission during an active job');
     my $queued = response($active_status, 0, $store);
     is($queued->{state}, 'queued', 'active status exposes the queued state');
     is($queued->{counts}{discovered}, 0, 'queued status has zero discovered count');
@@ -190,13 +219,14 @@ if ($^O eq 'linux' && $> == 0) {
 
     my $replay_store = Orm::Broker::FleetBackupJobStore->new(
         directory => File::Spec->catdir($base, 'replay-jobs'));
-    my $first = response($submit, 0, $replay_store);
-    ok($first->{success}, 'separate replay fixture accepts one queued job');
+    my ($first_record, $first_state) = $replay_store->create_job($request_id, $issued_at);
+    my $first = { job_id => $first_record->{id} };
+    is($first_state, 'valid', 'separate Store fixture accepts one synthetic queued job');
     my ($terminal, $terminal_state) = $replay_store->mark_inventory_unknown($first->{job_id}, 0);
     is($terminal_state, 'valid', 'test job becomes terminal without touching an account');
-    my $terminal_replay = response($submit, 0, $replay_store);
-    is($terminal_replay->{job_id}, $first->{job_id},
-        'same request ID after terminal state returns original job');
+    my ($terminal_replay, $terminal_replay_state) = $replay_store->create_job($request_id, $issued_at);
+    is($terminal_replay->{id}, $first->{job_id},
+        'same request ID in Store after terminal state returns original job');
     is($terminal_replay->{state}, 'unknown',
         'terminal replay does not claim that a new job was queued');
     ok(!response($active_status, 0, $replay_store)->{active},

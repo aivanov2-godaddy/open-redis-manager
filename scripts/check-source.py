@@ -32,6 +32,7 @@ PHP_CASES = (
     ("tests/cpanel-account-context.php",),
     ("tests/cpanel-application-discovery.php",),
     ("tests/cpanel-broker-client.php",),
+    ("tests/fleet-backup-job-client.php",),
     ("tests/cpanel-connection-details.php",),
     ("-n", "tests/cpanel-symfony-factory.php"),
     ("tests/cpanel-diagnostic-report.php",),

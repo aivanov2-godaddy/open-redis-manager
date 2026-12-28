@@ -233,7 +233,7 @@ sub _outcome_counts {
 sub _encode { JSON::PP->new->canonical(1)->encode($_[0]) . "\n" }
 
 sub _validated_path {
-    my ($self, $create_final) = @_;
+    my ($self, $create_final, $allow_absent_final) = @_;
     my $path = $self->{directory};
     return 0 if $> != 0 || !defined($path) || $path !~ m{\A/[A-Za-z0-9/_-]+\z}
         || $path =~ m{//|/\z} || $path =~ m{(?:\A|/)(?:[.]|[.][.])(?:/|\z)};
@@ -249,6 +249,7 @@ sub _validated_path {
             return 0 if !_sync_named_dir($parent);
         }
         my @st = lstat($current);
+        return 1 if !@st && $i == $#parts && $allow_absent_final && $! == ENOENT;
         return 0 if !@st || !S_ISDIR($st[2]) || $st[4] != 0
             || ($st[2] & 0022) || ($i == $#parts && ($st[2] & 07777) != 0700);
     }
@@ -740,6 +741,26 @@ sub list_recent {
         return ({ jobs => \@jobs, total_jobs => $total,
             truncated => $total > $MAX_HISTORY ? 1 : 0 }, 'valid');
     });
+}
+
+# Uninstall must preserve the queue and all job records. An absent queue is
+# acceptable only when its complete parent chain has been checked; a present
+# queue is audited under the Store lock before any lifecycle mutation proceeds.
+sub uninstall_readiness {
+    my ($self) = @_;
+    return (undef, 'unsafe') if !$self->_validated_path(0, 1);
+    my @directory = lstat($self->{directory});
+    return (1, 'absent') if !@directory && $! == ENOENT;
+    return (undef, 'unsafe') if !@directory;
+    my ($recent, $state) = $self->list_recent();
+    return (undef, $state) if $state ne 'valid';
+    for my $job (@{$recent->{jobs}}) {
+        return (undef, 'active') if $job->{state} =~ /\A(?:queued|inventory|ready|running)\z/;
+        return (undef, 'unsafe') if $job->{state} !~ /\A(?:complete|partial)\z/
+            || $job->{counts}{unknown} || $job->{counts}{pending}
+            || $job->{counts}{in_progress} || $job->{counts}{cap_exceeded};
+    }
+    return (1, 'ready');
 }
 
 # Only inventory work may use this transition. Once unknown, the history entry

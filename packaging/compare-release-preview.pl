@@ -79,6 +79,7 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackendPolicy.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm
@@ -88,6 +89,8 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceWorker.pm
+        /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/MaintenanceDenialAudit.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/PeerCredentials.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Protocol.pm
         /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Server.pm
