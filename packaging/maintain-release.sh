@@ -6,6 +6,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 [[ "$(id -u)" -eq 0 ]] || orm_die 'run the signed maintenance coordinator as root.'
 
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_no_unresolved_uninstall_timer_journal || orm_die 'an unresolved uninstall timer journal requires explicit recovery or administrator review.'
 orm_prepare_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
     || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
 
