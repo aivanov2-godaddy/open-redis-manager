@@ -169,19 +169,22 @@ enabled_file="$TEST_SYSTEMCTL_STATE.enabled"
 active_file="$TEST_SYSTEMCTL_STATE.active"
 case "${1:-}" in
     is-enabled)
-        if [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-enabled"
+        if [[ "${2:-}" == orm-fleet-backup-step.timer || "${2:-}" == orm-fleet-backup-step.service ]]; then printf 'not-found\n'
+        elif [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-enabled"
         elif [[ "${2:-}" == orm-podman-metrics.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-enabled"
         else cat "$enabled_file"; fi
         ;;
     is-active)
-        if [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-active"
+        if [[ "${2:-}" == orm-fleet-backup-step.timer || "${2:-}" == orm-fleet-backup-step.service ]]; then printf 'not-found\n'
+        elif [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-active"
         elif [[ "${2:-}" == orm-provider-events.service ]]; then cat "$TEST_SYSTEMCTL_STATE.events-service-active"
         elif [[ "${2:-}" == orm-podman-metrics.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-active"
         elif [[ "${2:-}" == orm-podman-metrics.service ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-service-active"
         else cat "$active_file"; fi
         ;;
+    list-jobs) : ;;
     list-units)
-        cat "$TEST_SYSTEMCTL_STATE.active-instance-units"
+        if [[ "$*" == *'--all'* ]]; then :; else cat "$TEST_SYSTEMCTL_STATE.active-instance-units"; fi
         ;;
     enable)
         unit="${@: -1}"

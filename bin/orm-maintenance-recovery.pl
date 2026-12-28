@@ -267,7 +267,7 @@ sub unit_enablement_digest {
 sub valid_timer_unit {
     my ($unit, $allow_template) = @_;
     return 0 if !defined($unit);
-    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
+    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
     return $allow_template && $unit eq 'orm-metrics-collect@.timer';
 }
 

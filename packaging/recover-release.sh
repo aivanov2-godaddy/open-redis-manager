@@ -9,34 +9,61 @@ Usage:
   sudo bash packaging/recover-release.sh --list [TEST_TARGET_ROOT]
   sudo bash packaging/recover-release.sh --preview TRANSACTION_ID [TEST_TARGET_ROOT]
   sudo bash packaging/recover-release.sh --confirm TRANSACTION_ID [TEST_TARGET_ROOT]
+  sudo bash packaging/recover-release.sh --confirm-maintenance TRANSACTION_ID JOB_ID [PRIVATE_TEST_ROOT]
 
 Preview inspects one retained transaction without changing files. Confirm
 restores the exact previous allowlisted ORM file set. TEST_TARGET_ROOT is only
 for isolated root-owned Linux fixtures.
+Confirm-maintenance requires the recovery-required maintenance marker, a
+matching signed release plan, and exclusive lifecycle and admission locks.
 HELP
 }
 
 if [[ "${1:-}" == --help ]]; then usage; exit 0; fi
 [[ "$(id -u)" -eq 0 ]] || orm_die 'run signed-release recovery as root.'
-[[ $# -ge 1 && $# -le 3 ]] || orm_die 'invalid recovery arguments; use --help.'
+[[ $# -ge 1 && $# -le 4 ]] || orm_die 'invalid recovery arguments; use --help.'
 operation="$1"
 transaction_id="${2:-}"
 test_target_root="${3:-}"
+maintenance_job_id=''
 unset ORM_TEST_TARGET_ROOT
 if [[ "$operation" == --list ]]; then
     [[ $# -le 2 ]] || orm_die '--list accepts at most one test root.'
     test_target_root="${2:-}"
     transaction_id=''
+elif [[ "$operation" == --confirm-maintenance ]]; then
+    [[ ( $# -eq 3 || $# -eq 4 ) && "${3:-}" =~ ^[a-f0-9]{32}$ ]] \
+        || orm_die 'maintenance rollback requires an exact transaction and update job ID.'
+    maintenance_job_id="$3"
+    test_target_root="${4:-}"
+    [[ "$transaction_id" =~ ^transaction\.[A-Za-z0-9]+$ ]] \
+        || orm_die 'transaction ID must be an exact transaction.<suffix> directory name.'
 elif [[ "$operation" == --preview || "$operation" == --confirm ]]; then
+    [[ $# -le 3 ]] || orm_die 'too many recovery arguments.'
     [[ "$transaction_id" =~ ^transaction\.[A-Za-z0-9]+$ ]] || orm_die 'transaction ID must be an exact transaction.<suffix> directory name.'
 else
     orm_die 'operation must be --list, --preview, or --confirm.'
 fi
 if [[ -n "$test_target_root" ]]; then
+    if [[ "$operation" == --confirm-maintenance ]]; then
+        [[ "$test_target_root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ ]] \
+            || orm_die 'maintenance fixture root must be a private /run test directory.'
+    fi
     [[ "$test_target_root" == /* && -d "$test_target_root" && ! -L "$test_target_root" \
         && "$(stat -c '%u:%a' -- "$test_target_root")" == 0:700 ]] \
         || orm_die 'test target root must be an existing root-owned directory with mode 0700.'
     export ORM_TEST_TARGET_ROOT="$test_target_root"
+    if [[ "$operation" == --confirm-maintenance ]]; then
+        ORM_LIFECYCLE_LOCK="$test_target_root/run/lock/orm-lifecycle.lock"
+        ORM_UPDATE_STATE_ROOT="$test_target_root/var/cpanel/orm/updates"
+        ORM_MAINTENANCE_TESTING=1
+        ORM_MAINTENANCE_STATE_ROOT="$ORM_UPDATE_STATE_ROOT"
+        ORM_SYSTEMCTL="$test_target_root/.orm-test/systemctl"
+        [[ -f "$ORM_SYSTEMCTL" && ! -L "$ORM_SYSTEMCTL" \
+            && "$(stat -c '%u:%a' -- "$ORM_SYSTEMCTL")" == 0:700 ]] \
+            || orm_die 'maintenance fixture systemctl is missing or unsafe.'
+        export ORM_LIFECYCLE_LOCK ORM_UPDATE_STATE_ROOT ORM_MAINTENANCE_TESTING ORM_MAINTENANCE_STATE_ROOT
+    fi
 fi
 
 orm_acquire_lifecycle_lock "$0" "$@"
@@ -318,7 +345,80 @@ if [[ "$operation" == --preview ]]; then
         "$transaction_id" "$candidate_version" "$installed_version" "$phase" "${#action[@]}"
     exit 0
 fi
-[[ "$operation" == --confirm ]] || orm_die 'expected --preview or --confirm.'
+[[ "$operation" == --confirm || "$operation" == --confirm-maintenance ]] \
+    || orm_die 'expected --preview, --confirm, or --confirm-maintenance.'
+if [[ "$operation" == --confirm-maintenance ]]; then
+    preview="$workspace/preview.json"
+    [[ -f "$preview" && ! -L "$preview" \
+        && "$(stat -c '%u:%g:%a:%h' -- "$preview")" == '0:0:600:1' \
+        && "$(stat -c '%s' -- "$preview")" -le 1048576 ]] \
+        || orm_die 'the maintenance transaction has no safe, bounded signed preview.'
+    "$ORM_PERL" -MJSON::PP -MDigest::SHA=sha256_hex -e '
+        use strict; use warnings;
+        local $/;
+        my $preview = decode_json(<STDIN>);
+        ref($preview) eq "HASH" && ref($preview->{release}) eq "HASH"
+            && ref($preview->{summary}) eq "HASH" && ref($preview->{fileActions}) eq "ARRAY"
+            && ($preview->{installedVersion} // "") eq $ARGV[0]
+            && ($preview->{candidateVersion} // "") eq $ARGV[1]
+            && ($preview->{release}->{artifactSha256} // "") eq $ARGV[2]
+            or die "retained preview identity is invalid\n";
+        my $plan = {
+            installedVersion => $preview->{installedVersion},
+            candidateVersion => $preview->{candidateVersion},
+            release => $preview->{release}, summary => $preview->{summary},
+            fileActions => $preview->{fileActions},
+        };
+        print sha256_hex(JSON::PP->new->canonical->utf8->encode($plan)), "\n";
+        for my $action (@{$preview->{fileActions}}) {
+            ref($action) eq "HASH" or die "invalid preview action\n";
+            for my $field (qw(key action target mode sha256)) {
+                defined($action->{$field}) or die "incomplete preview action\n";
+            }
+            my $source = $action->{source} // q{};
+            my $previous = $action->{observedSha256} // q{};
+            my $row = join(q{|}, @{$action}{qw(key action)}, $source,
+                @{$action}{qw(target mode sha256)}, $previous);
+            $row =~ /\A[a-z_]+\|(?:add|adopt|normalize|replace|unchanged)\|[^|]*\|\/[^|]+\|(?:600|644|755)\|[a-f0-9]{64}\|(?:[a-f0-9]{64})?\z/
+                or die "malformed preview action\n";
+            print "$row\n";
+        }
+    ' "$installed_version" "$candidate_version" "$artifact_digest" <"$preview" >"$temporary" \
+        || orm_die 'the retained signed preview is invalid.'
+    plan_digest="$(head -n 1 -- "$temporary")"
+    [[ "$plan_digest" =~ ^[a-f0-9]{64}$ ]] \
+        && tail -n +2 -- "$temporary" | cmp -s - "$workspace/actions.txt" \
+        || orm_die 'the retained preview does not match the journaled file actions.'
+    orm_acquire_retained_recovery_admission "$state_root" \
+        || orm_die 'maintenance recovery could not hold its protected admission lock.'
+    retained_recovery_ready() {
+        local digest journal_tool="${test_target_root:+$test_target_root}$ORM_3RDPARTY/bin/orm-maintenance-journal.pl" store_root
+        store_root="${test_target_root:+$test_target_root}/var/cpanel/orm/fleet-backup-jobs"
+        digest="$(orm_fleet_timer_enablement_digest)" || return 1
+        "$ORM_PERL" "$journal_tool" validate-retained-recovery \
+            "$maintenance_job_id" "$installed_version" "$candidate_version" "$artifact_digest" \
+            "$plan_digest" "$digest" "$$" "$ORM_LIFECYCLE_LOCK_FD" "$ORM_RETAINED_RECOVERY_ADMISSION_FD" \
+            || return 1
+        [[ "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == inactive ]] || return 1
+        (
+            ORM_3RDPARTY="${test_target_root:+$test_target_root}$ORM_3RDPARTY"
+            ORM_FLEET_BACKUP_STEP_TIMER="${test_target_root:+$test_target_root}$ORM_FLEET_BACKUP_STEP_TIMER"
+            ORM_FLEET_BACKUP_STEP_SERVICE="${test_target_root:+$test_target_root}$ORM_FLEET_BACKUP_STEP_SERVICE"
+            _orm_fleet_backup_package_mutation_ready_at "$store_root" 1
+        ) || return 1
+        digest="$(orm_fleet_timer_enablement_digest)" || return 1
+        "$ORM_PERL" "$journal_tool" validate-retained-recovery \
+            "$maintenance_job_id" "$installed_version" "$candidate_version" "$artifact_digest" \
+            "$plan_digest" "$digest" "$$" "$ORM_LIFECYCLE_LOCK_FD" "$ORM_RETAINED_RECOVERY_ADMISSION_FD"
+    }
+    retained_recovery_ready \
+        || orm_die 'fleet or maintenance recovery state is unsafe; no package files were changed.'
+elif [[ -z "$test_target_root" ]]; then
+    orm_acquire_direct_maintenance_admission "$state_root" \
+        || orm_die 'signed recovery could not hold exclusive broker-maintenance admission.'
+    orm_fleet_backup_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; recovery did not change package files.'
+fi
 printf 'Confirmed rollback of %s: %s -> %s.\n' "$transaction_id" "$candidate_version" "$installed_version"
 
 # Restore from verified backups in reverse package order. Each operation is
