@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Keep the privileged guest runner's reviewed fixture inventory complete."""
+
+from __future__ import annotations
+
+import runpy
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/check-isolated-linux.py"
+
+
+def tracked(pattern: str) -> set[str]:
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--", pattern], cwd=ROOT, check=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
+
+
+def complete_inventory(name: str, paths: list[str], expected: set[str]) -> None:
+    if len(paths) != len(set(paths)):
+        raise SystemExit(f"{name} contains duplicate fixture paths")
+    missing = expected - set(paths)
+    extra = set(paths) - expected
+    if missing or extra:
+        raise SystemExit(f"{name} needs review: missing={sorted(missing)}, extra={sorted(extra)}")
+    for path in paths:
+        if not (ROOT / path).is_file():
+            raise SystemExit(f"{name} fixture is unavailable: {path}")
+
+
+def main() -> None:
+    state = runpy.run_path(str(RUNNER))
+    ordinary_perl = list(state["PERL_FIXTURES"])
+    broker_cases = list(state["PERL_REAL_BROKER_FIXTURES"])
+    all_perl = ordinary_perl + [path for path, _ in broker_cases] + [state["LIVE_PERL_FIXTURE"]]
+    complete_inventory("Perl", all_perl, tracked("tests/*.t"))
+    for path, marker in broker_cases:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if marker not in source or "/usr/local/cpanel" not in source:
+            raise SystemExit(f"real-broker opt-in or host-footprint guard is missing: {path}")
+
+    ordinary_shell = list(state["SHELL_FIXTURES"])
+    grouped_cases = list(state["GROUPED_SHELL_FIXTURES"])
+    excluded_shell = list(state["EXCLUDED_SHELL_FIXTURES"])
+    if set(excluded_shell) != {
+        "tests/fleet-live-broker-fixture.sh", "tests/fleet-live-broker-guards.sh"
+    }:
+        raise SystemExit("installed-cPanel-only shell exclusions changed without review")
+    all_shell = ordinary_shell + [path for path, _, _ in grouped_cases] + excluded_shell
+    complete_inventory("shell", all_shell, tracked("tests/*.sh"))
+    for path, groups, timeout in grouped_cases:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if not groups or len(groups) != len(set(groups)) or timeout <= 0 or "--group" not in text:
+            raise SystemExit(f"grouped shell fixture has unsafe dispatch metadata: {path}")
+        if any(group not in text or group == "all" for group in groups):
+            raise SystemExit(f"grouped shell fixture does not declare every case group: {path}")
+    for path in excluded_shell:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if "/usr/local/cpanel" not in text and "fleet-live-broker-fixture.sh" not in text:
+            raise SystemExit(f"installed-host fixture exclusion needs review: {path}")
+
+    units = list(state["SYSTEMD_UNITS"])
+    complete_inventory("systemd", units, tracked("packaging/systemd/*"))
+    unit_source = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in units)
+    for source, installed_name in state["STAGED_BINARIES"]:
+        if not (ROOT / source).is_file() or f"/3rdparty/orm/bin/{installed_name}" not in unit_source:
+            raise SystemExit(f"staged unit executable needs review: {source}")
+    print(
+        f"PASS isolated Linux runner inventory: {len(all_perl)} Perl fixtures, "
+        f"{len(all_shell) - len(excluded_shell)} guest shell fixtures, "
+        f"{len(excluded_shell)} installed-host exclusions, {len(units)} systemd units"
+    )
+
+
+if __name__ == "__main__":
+    main()

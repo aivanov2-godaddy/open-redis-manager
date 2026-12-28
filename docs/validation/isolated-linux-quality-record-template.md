@@ -5,10 +5,12 @@ guest run; do not treat the template itself as validation evidence.
 
 | Field | Redacted value |
 |---|---|
-| Current-main parent SHA (`HEAD^1`) | `TBD` |
-| PR-head parent SHA (`HEAD^2`) | `TBD` |
-| Reviewed integration commit (`HEAD`) | `TBD` |
-| Reviewed integration tree (`HEAD^{tree}`) | `TBD` |
+| Source mode | `exact main` / `PR integration` |
+| Exact tested commit (`HEAD`) | `TBD` |
+| Exact tested tree (`HEAD^{tree}`) | `TBD` |
+| Reviewed main SHA | `TBD` |
+| PR-head SHA (`HEAD^2` for a PR integration) | `N/A for exact main` / `TBD` |
+| Main parent SHA (`HEAD^1` for a PR integration) | `N/A for exact main` / `TBD` |
 | Guest class | `disposable WSL2 rootfs` / `disposable VM` |
 | Guest disposal and empty-inventory review | `TBD` |
 | Host-sharing mount and Docker-socket guard | `TBD` |
@@ -22,7 +24,9 @@ guest run; do not treat the template itself as validation evidence.
 Copy the `QA_RESULT` lines into this table after review. Passed and failed
 counts are command-step results; the Perl/live skip field counts detected TAP
 skips. These counters do not enumerate internal assertions in shell/PHP
-fixtures. Explain every failure or skip without including raw output.
+fixtures. The two uninstall fault suites run every named group separately;
+this record does not claim their no-argument aggregate invocations passed.
+Explain every failure or skip without including raw output.
 
 | Group | Passed | Failed | Skipped | Reviewed result |
 |---|---:|---:|---:|---|

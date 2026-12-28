@@ -75,6 +75,34 @@ PERL_FIXTURES = (
     "tests/reseller-policy.t",
     "tests/slowlog-reader.t",
     "tests/whm-support-export.t",
+    # Current-feature synthetic fixtures, reviewed for isolated temporary roots.
+    "tests/auto-backend-policy.t",
+    "tests/backup-rate-ledger.t",
+    "tests/backup-recovery.t",
+    "tests/fleet-backup-broker.t",
+    "tests/fleet-backup-claims.t",
+    "tests/fleet-backup-job-history.t",
+    "tests/fleet-backup-job-store.t",
+    "tests/fleet-backup-name-worker.t",
+    "tests/fleet-backup-preflight.t",
+    "tests/fleet-backup-step.t",
+    "tests/fleet-backup-submit-idempotency.t",
+    "tests/fleet-backup-target-worker.t",
+    "tests/fleet-guarded-backup.t",
+    "tests/fleet-maintenance-denial-audit.t",
+    "tests/fleet-maintenance-replay.t",
+    "tests/fleet-maintenance-worker.t",
+    "tests/fleet-maintenance.t",
+    "tests/fleet-retained-proof.t",
+    "tests/persistence-status.t",
+    "tests/provision-identity.t",
+)
+# These fork the real broker and intentionally stall a worker. The disposable
+# guest preflight runs first; each fixture also requires its own opt-in marker.
+PERL_REAL_BROKER_FIXTURES = (
+    ("tests/fleet-maintenance-server.t", "ORM_ISOLATED_LINUX_QA"),
+    ("tests/fleet-maintenance-denial-server.t", "ORM_ISOLATED_LINUX_QA"),
+    ("tests/persistence-broker-loop.t", "ORM_ISOLATED_LINUX_TEST"),
 )
 
 # Each script uses a synthetic fixture on an isolated guest. Some require root
@@ -96,7 +124,28 @@ SHELL_FIXTURES = (
     "tests/packaging-stale-updates.sh",
     "tests/account-create-hook-registration.sh",
     "tests/account-remove-hook-registration.sh",
+    "tests/native-job-lifecycle-interlock.sh",
+    "tests/packaging-direct-maintenance-admission.sh",
+    "tests/packaging-fleet-mutation-guard.sh",
+    "tests/packaging-fleet-retained-recovery.sh",
+    "tests/packaging-fleet-timer-drain.sh",
 )
+# Run expensive private-root fault suites in bounded groups so a stalled case
+# has a named result. Together the groups exercise every fixture case; this
+# does not claim that their no-argument aggregate path ran.
+GROUPED_SHELL_FIXTURES = (
+    ("tests/packaging-fleet-uninstall-fault.sh",
+     ("readiness", "rollback", "interruption", "completion"), 900),
+    ("tests/packaging-uninstall-durable-fault.sh",
+     ("gates", "interruptions", "drift", "absent-units", "external", "admission"), 1200),
+)
+# These require an installed cPanel tree and are incompatible with this empty
+# guest. They belong to the separate installed-host validation matrix.
+EXCLUDED_SHELL_FIXTURES = (
+    "tests/fleet-live-broker-fixture.sh",
+    "tests/fleet-live-broker-guards.sh",
+)
+LIVE_PERL_FIXTURE = "tests/podman-metrics-live.t"
 SUPPLEMENTAL_CASES = (
     ("python", "tests/packaging-fixture-identity.py", "--self-test"),
     ("python", "tests/cpanel-live-smoke.py", "--help"),
@@ -125,6 +174,8 @@ SUPPLEMENTAL_CASES = (
 )
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",
+    "packaging/systemd/orm-fleet-backup-step.service",
+    "packaging/systemd/orm-fleet-backup-step.timer",
     "packaging/systemd/orm-instance@.service",
     "packaging/systemd/orm-metrics-collect@.service",
     "packaging/systemd/orm-metrics-collect@.timer",
@@ -135,6 +186,7 @@ SYSTEMD_UNITS = (
 )
 STAGED_BINARIES = (
     ("bin/orm-instance-launcher.pl", "orm-instance-launcher"),
+    ("bin/orm-fleet-backup-step.pl", "orm-fleet-backup-step.pl"),
     ("bin/orm-metrics-collect.pl", "orm-metrics-collect.pl"),
     ("bin/orm-provider-events-worker.pl", "orm-provider-events-worker.pl"),
     ("bin/orm-podman-metrics-collect.pl", "orm-podman-metrics-collect.pl"),
@@ -377,7 +429,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -517,6 +569,11 @@ def perl_fixtures() -> None:
             raise GateError(f"reviewed Perl fixture missing: {path}")
         command(f"Perl fixture {path}", ["prove", "-v", "-I", "src", path], timeout=420,
                 forbid_tap_skip=True)
+    for path, marker in PERL_REAL_BROKER_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed real-broker fixture missing: {path}")
+        command(f"isolated real-broker fixture {path}", ["prove", "-v", "-I", "src", path],
+                timeout=900, env=safe_environment({marker: "1"}), forbid_tap_skip=True)
 
 
 def shell_fixtures() -> None:
@@ -525,6 +582,12 @@ def shell_fixtures() -> None:
             raise GateError(f"reviewed shell fixture missing: {path}")
         timeout = 2700 if path == "tests/packaging-upgrade.sh" else 900
         command(f"shell fixture {path}", ["bash", path], timeout=timeout)
+    for path, groups, timeout in GROUPED_SHELL_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed grouped shell fixture missing: {path}")
+        for group in groups:
+            command(f"shell fixture {path} group {group}",
+                    ["bash", path, "--group", group], timeout=timeout)
 
 
 def supplemental_cases() -> None:
@@ -615,7 +678,7 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
         })
         output = command(
             f"live {backend} metrics and report probe",
-            ["perl", "-I", "src", "tests/podman-metrics-live.t"],
+            ["perl", "-I", "src", LIVE_PERL_FIXTURE],
             timeout=180, env=env, forbid_tap_skip=True,
         )
         if not re.search(r"(?m)^1\.\.\d+\s*$", output):
@@ -679,7 +742,9 @@ def run_full(guest: str, head: str, tree: str) -> None:
     verify_attestation(guest, head, tree)
     print(
         f"LINUX QUALITY PASSED HEAD {head} TREE {tree}; "
-        f"{len(PERL_FIXTURES)} reviewed Perl fixtures, {len(SHELL_FIXTURES)} shell fixtures, "
+        f"{len(PERL_FIXTURES) + len(PERL_REAL_BROKER_FIXTURES)} reviewed Perl fixtures, "
+        f"{len(SHELL_FIXTURES) + sum(len(groups) for _, groups, _ in GROUPED_SHELL_FIXTURES)} "
+        "shell fixture invocations, "
         "PHP 8.1/8.4/8.5, systemd, pinned Redis and Valkey probes. "
         "Installed cPanel/WHM validation remains separate."
     )
