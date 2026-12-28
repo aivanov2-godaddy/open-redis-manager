@@ -482,6 +482,7 @@ orm_package_file_map() {
         application_discovery "$ORM_REPO_ROOT/src/Orm/Cpanel/ApplicationDiscovery.php" "$ORM_3RDPARTY/src/Orm/Cpanel/ApplicationDiscovery.php" 644 \
         backend_policy_store "$ORM_REPO_ROOT/src/Orm/Backend/BackendPolicyStore.php" "$ORM_3RDPARTY/src/Orm/Backend/BackendPolicyStore.php" 644 \
         broker_bin "$ORM_REPO_ROOT/bin/orm-broker.pl" "$ORM_BROKER_BIN" 755 \
+        fleet_backup_names_bin "$ORM_REPO_ROOT/bin/orm-fleet-backup-names.pl" "$ORM_3RDPARTY/bin/orm-fleet-backup-names.pl" 755 \
         instance_launcher "$ORM_REPO_ROOT/bin/orm-instance-launcher.pl" "$ORM_INSTANCE_LAUNCHER" 755 \
         metrics_collector "$ORM_REPO_ROOT/bin/orm-metrics-collect.pl" "$ORM_METRICS_COLLECTOR" 755 \
         broker_account_resolver "$ORM_REPO_ROOT/src/Orm/Broker/AccountResolver.pm" "$ORM_BROKER_LIB/AccountResolver.pm" 644 \
@@ -491,6 +492,7 @@ orm_package_file_map() {
         broker_auto_backend_resolver "$ORM_REPO_ROOT/src/Orm/Broker/AutoBackendResolver.pm" "$ORM_BROKER_LIB/AutoBackendResolver.pm" 644 \
         broker_backup_rate_ledger "$ORM_REPO_ROOT/src/Orm/Broker/BackupRateLedger.pm" "$ORM_BROKER_LIB/BackupRateLedger.pm" 644 \
         broker_fleet_backup_job_store "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" "$ORM_BROKER_LIB/FleetBackupJobStore.pm" 644 \
+        broker_fleet_backup_name_worker "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupNameWorker.pm" "$ORM_BROKER_LIB/FleetBackupNameWorker.pm" 644 \
         broker_handler "$ORM_REPO_ROOT/src/Orm/Broker/Handler.pm" "$ORM_BROKER_LIB/Handler.pm" 644 \
         broker_instance_manager "$ORM_REPO_ROOT/src/Orm/Broker/InstanceManager.pm" "$ORM_BROKER_LIB/InstanceManager.pm" 644 \
         broker_fleet_inventory "$ORM_REPO_ROOT/src/Orm/Broker/FleetInventory.pm" "$ORM_BROKER_LIB/FleetInventory.pm" 644 \
@@ -796,6 +798,8 @@ orm_release_install_map_is_compatible() {
         'backup_recovery_cli|bin/orm-backup-recovery.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl|755'
         'broker_backup_rate_ledger|src/Orm/Broker/BackupRateLedger.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm|644'
         'broker_fleet_backup_job_store|src/Orm/Broker/FleetBackupJobStore.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm|644'
+        'fleet_backup_names_bin|bin/orm-fleet-backup-names.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl|755'
+        'broker_fleet_backup_name_worker|src/Orm/Broker/FleetBackupNameWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm|644'
         'native_install_ui|src/Orm/Backend/NativeInstall.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php|644'
         'native_install_cli|bin/native_package_cli.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py|755'
         'native_install_journal|bin/native_package_journal.py|/usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py|644'

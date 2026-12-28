@@ -1,6 +1,6 @@
 # Queued whole-fleet backup design
 
-Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). This document does not add a queue, worker, WHM action, or scheduled backup. The issue stays open.
+Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). A root-only job store and name-seal worker slice exist on the implementation branch. No target backup worker, WHM action, or scheduled backup is available. The issue stays open.
 
 The per-account publication journal is described in [backup-transaction.md](backup-transaction.md), and its root-only operator recovery command is documented in [backups-recovery.md](../guides/backups-recovery.md). The [job store foundation](fleet-backup-job-store.md) seals bounded metadata but does not supply an executable fleet job.
 
@@ -10,7 +10,7 @@ The root-only `fleet.backup.plan` request returns live, bounded candidate pages.
 
 An executable whole-fleet worker must wait for the backup transaction and shared admission rules below. The earlier `InstanceManager::_create_backup_locked` path chose its snapshot ID inside the operation, published by rename, and removed older retained snapshots without stage or directory fsync. The per-account journal slice now allocates the ID before mutation and blocks interrupted attempts. If the process stops between publication, retention pruning, and the job receipt, the caller cannot prove whether the snapshot was created. It must not retry automatically: another snapshot could be created and an older one pruned. `InstanceManager::backups` now reports `backup_recovery_required` for an interrupted transaction; it also rejects an unexplained excess-entry directory.
 
-Selected-account backup routes now use one durable rate ledger; the batch reserves up to two eligible accounts atomically before either operation. The ledger preserves the 60-second per-account window and one five-second global submission window across cPanel, WHM, process restarts, and a future worker. `InstanceManager` rechecks maintenance admission and consumes the reservation before taking its instance lock. The broker still runs these selected-account requests synchronously. A whole-fleet worker and its queue, sealed inventory, receipts, and UI remain separate release gates.
+Selected-account backup routes now use one durable rate ledger; the batch reserves up to two eligible accounts atomically before either operation. The ledger preserves the 60-second per-account window and one five-second global submission window across cPanel, WHM, process restarts, and a future worker. `InstanceManager` rechecks maintenance admission and consumes the reservation before taking its instance lock. The broker still runs these selected-account requests synchronously. The root-only job store and name seal do not execute targets; verified inventory, target claims, receipts, and UI remain separate release gates.
 
 ## Scope and trust boundary
 

@@ -31,6 +31,7 @@ podman_install_worker|bin/orm-podman-install-worker.php|/usr/local/cpanel/3rdpar
 application_discovery|src/Orm/Cpanel/ApplicationDiscovery.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/ApplicationDiscovery.php|644
 backend_policy_store|src/Orm/Backend/BackendPolicyStore.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php|644
 broker_bin|bin/orm-broker.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl|755
+fleet_backup_names_bin|bin/orm-fleet-backup-names.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-names.pl|755
 instance_launcher|bin/orm-instance-launcher.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-instance-launcher|755
 metrics_collector|bin/orm-metrics-collect.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-metrics-collect.pl|755
 broker_account_resolver|src/Orm/Broker/AccountResolver.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AccountResolver.pm|644
@@ -40,6 +41,7 @@ broker_backup_transaction|src/Orm/Broker/BackupTransaction.pm|/usr/local/cpanel/
 broker_auto_backend_resolver|src/Orm/Broker/AutoBackendResolver.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm|644
 broker_backup_rate_ledger|src/Orm/Broker/BackupRateLedger.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRateLedger.pm|644
 broker_fleet_backup_job_store|src/Orm/Broker/FleetBackupJobStore.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupJobStore.pm|644
+broker_fleet_backup_name_worker|src/Orm/Broker/FleetBackupNameWorker.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupNameWorker.pm|644
 broker_handler|src/Orm/Broker/Handler.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/Handler.pm|644
 broker_instance_manager|src/Orm/Broker/InstanceManager.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/InstanceManager.pm|644
 broker_fleet_inventory|src/Orm/Broker/FleetInventory.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetInventory.pm|644
