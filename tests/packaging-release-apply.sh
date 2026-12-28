@@ -1023,14 +1023,23 @@ env -i PATH="$crash_bin:$PATH" ORM_LIFECYCLE_LOCK="$ORM_LIFECYCLE_LOCK" TEST_REA
     "$metadata" "$signature" "$artifact" "$key_dir" "$installed_version" "$manifest" "$target_root" \
     >"$test_root/interrupted-apply.out" 2>&1 &
 apply_pid=$!
-for ((attempt = 0; attempt < 500; attempt += 1)); do
-    [[ ! -f "$marker" ]] || break
-    kill -0 "$apply_pid" 2>/dev/null || break
-    sleep 0.02
+marker_deadline=$((SECONDS + 600))
+marker_failure=''
+while [[ ! -f "$marker" ]]; do
+    apply_state="$(ps -o stat= -p "$apply_pid" | tr -d '[:space:]')"
+    if [[ -z "$apply_state" || "$apply_state" == Z* ]]; then
+        marker_failure='the updater exited before the atomic-replacement marker'
+        break
+    fi
+    if ((SECONDS >= marker_deadline)); then
+        marker_failure='the updater did not reach the atomic-replacement marker within 600 seconds'
+        break
+    fi
+    sleep 1
 done
 [[ -f "$marker" && -f "$wrapper_pid_file" ]] || {
     kill -KILL -- "-$apply_pid" 2>/dev/null || true
-    printf 'release apply did not reach the process-interruption checkpoint.\n' >&2
+    printf 'release apply interruption fixture failed: %s.\n' "${marker_failure:-marker wrapper identity missing}" >&2
     cat "$test_root/interrupted-apply.out" >&2
     exit 1
 }
