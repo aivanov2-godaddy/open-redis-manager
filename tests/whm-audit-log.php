@@ -122,6 +122,16 @@ $assert($terminalAudit['record_count'] === 2
     && $terminalAudit['records'][0]['state'] === 'failed'
     && $terminalAudit['records'][1]['state'] === 'succeeded',
     'Read success and verified-rollback terminal outcomes from WHM reconciliation audit events.');
+$maintenanceAudit = new WhmAuditLog(static fn (string $identifier): array => [
+    'status' => 'ok', 'lines' => $identifier === 'orm-broker' ? [
+        $journal('orm-broker', 'fleet_operation actor_uid=0 account=global action=maintenance.scan result=partial state=unavailable', $now - 8),
+    ] : [],
+]);
+$maintenanceRecords = $maintenanceAudit->read($now - 3600, $now, ['action' => 'maintenance.scan']);
+$assert($maintenanceRecords['record_count'] === 1
+    && $maintenanceRecords['records'][0]['account'] === 'global'
+    && $maintenanceRecords['records'][0]['result'] === 'partial',
+    'Recognize metadata-only global fleet maintenance outcome.');
 $assert($result['sources'][2]['status'] === 'partial' && $result['sources'][2]['unrecognized_rows'] === 1,
     'Mark the updater source partial when its protected file contains an unexpected schema.');
 $assert($result['records'][12]['action'] === 'instance.stop' && $result['records'][12]['actor'] === '1000'
