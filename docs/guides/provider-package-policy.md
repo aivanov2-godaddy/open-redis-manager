@@ -42,6 +42,12 @@ The root administrator can select one global exposure level. Exposure changes wh
 | Developer | Simple plus workload presets, live and historical metrics, bounded configuration, all application helpers, and diagnostics |
 | Advanced | Developer plus snapshot creation, download, and restore |
 
+## CLI and raw socket access
+
+ORM does not expose an account terminal or provide a user CLI entitlement. Direct Redis/Valkey client access is governed by the account's operating-system identity and its private Unix socket. The ORM service runs as the cPanel account, and the generated server configuration gives the socket owner-only access (`unixsocketperm 700`). An application process and a client tool running as that same account can use the same socket, so ORM cannot disable client access without also breaking application connectivity. cPanel exposure only hides ORM page controls; package and reseller policy does not grant or revoke raw socket access for existing accounts.
+
+The Redis/Valkey command console in WHM is a separate root-only broker operation. It runs Redis protocol commands against ORM-managed instances, not operating-system commands, and can expose, change, or delete cache data. It does not target cPanel EA Podman containers. Those sockets remain under cPanel ownership; ORM offers fixed lifecycle controls and does not change their client-access policy. ORM deliberately provides no global or package-level user CLI switch because it cannot distinguish an account's application process from a client tool at this boundary.
+
 ## Provider branding
 
 Root WHM can set the cPanel product name, upload a logo, add an HTTPS support URL, choose a one-click color preset, edit four honestly labelled colors, and show or hide the product/support footer. Presets are color palettes only; a provider's product name, logo, and support URL remain their own. The WHM editor includes a live cPanel-style preview. The settings are mirrored through the account-scoped broker operation; cPanel receives display data only and no package limits, reseller usage, or provider policy values.

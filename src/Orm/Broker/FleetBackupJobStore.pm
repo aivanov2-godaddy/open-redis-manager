@@ -372,14 +372,16 @@ sub _valid_index {
     return 1;
 }
 
-sub _next_directory_entry { return scalar(readdir($_[1])) }
+sub _next_directory_entry { return scalar(readdir($_[1])); }
 
-sub _read_directory_entries {
+sub _directory_entries {
     my ($self, $maximum) = @_;
     opendir(my $dir, $self->{directory}) or return undef;
     my @entries;
     $! = 0;
-    while (defined(my $name = $self->_next_directory_entry($dir))) {
+    while (1) {
+        my $name = $self->_next_directory_entry($dir);
+        last if !defined($name);
         next if $name eq '.' || $name eq '..';
         push @entries, $name;
         if (@entries > $maximum) {
@@ -387,9 +389,9 @@ sub _read_directory_entries {
             return undef;
         }
     }
-    my $read_errno = 0 + $!;
+    my $read_error = 0 + $!;
     my $closed = closedir($dir);
-    return undef if $read_errno || !$closed;
+    return undef if $read_error || !$closed;
     return \@entries;
 }
 
@@ -397,9 +399,9 @@ sub _audit_locked {
     my ($self, $initialize) = @_;
     my ($index, $state) = $self->_read_json('index.json', $MAX_INDEX);
     if ($state eq 'absent' && $initialize) {
-        my $names = $self->_read_directory_entries(2);
-        return (undef, 'unsafe') if !defined($names)
-            || @$names != 1 || $names->[0] ne 'queue.lock';
+        my $names = $self->_directory_entries(1);
+        return (undef, 'unsafe') if !defined($names) || @$names != 1
+            || $names->[0] ne 'queue.lock';
         $index = { schema => $INDEX_SCHEMA, active => undef, history => [] };
         return (undef, 'unsafe') if !$self->_write_json('index.json', $index, $MAX_INDEX);
     } elsif ($state ne 'valid' || !_valid_index($index)) {
@@ -481,7 +483,7 @@ sub _audit_locked {
         $jobs{$id} = { record => $record, names => $names, rows => $rows,
             progress => $progress, outcomes => $outcomes };
     }
-    my $entries = $self->_read_directory_entries(3 + 5 * ($MAX_HISTORY + 1));
+    my $entries = $self->_directory_entries(3 + 5 * ($MAX_HISTORY + 1));
     return (undef, 'unsafe') if !defined($entries)
         || (grep { !$allowed{$_} } @$entries);
     return ({ index => $index, jobs => \%jobs }, 'valid');
