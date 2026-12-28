@@ -55,6 +55,7 @@ src/Orm/Backend/BackendPolicyStore.php
 bin/orm-broker.pl
 bin/orm-fleet-backup-names.pl
 bin/orm-fleet-backup-preflight.pl
+bin/orm-fleet-backup-target.pl
 bin/orm-instance-launcher.pl
 bin/orm-metrics-collect.pl
 bin/orm-provider-events-worker.pl
@@ -67,6 +68,7 @@ src/Orm/Broker/BackupRateLedger.pm
 src/Orm/Broker/FleetBackupJobStore.pm
 src/Orm/Broker/FleetBackupNameWorker.pm
 src/Orm/Broker/FleetBackupPreflightWorker.pm
+src/Orm/Broker/FleetBackupTargetWorker.pm
 src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm
