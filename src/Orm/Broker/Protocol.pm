@@ -26,6 +26,9 @@ sub parse_request {
     if ($frame =~ /\A\{"operation":"fleet\.transport\.status","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.transport.status', username => $1, version => 1 };
     }
+    if ($frame =~ /\A\{"operation":"fleet\.persistence\.status","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        return { operation => 'fleet.persistence.status', username => $1, version => 1 };
+    }
     if ($frame =~ /\A\{"confirmation":"partial_results_possible","issued_at":([1-9][0-9]{9}),"operation":"fleet\.backup\.job\.submit","request_id":"([a-f0-9]{32})","version":1\}\n\z/) {
         return { issued_at => 0 + $1, operation => 'fleet.backup.job.submit',
             request_id => $2, version => 1 };
