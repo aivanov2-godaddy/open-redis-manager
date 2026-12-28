@@ -81,7 +81,7 @@ try {
             'wrong_error_for_early_failure' => [array_replace($noOutcomeFailure,
                 ['error' => $kind === 'create' ? 'service_failed' : 'cleanup_pending']), 'outcome_unconfirmed', 'valid'],
             'wrong_error_for_normal_failure' => [array_replace($failed,
-                ['error' => $kind === 'create' ? 'account_unavailable' : 'operation_failed']), 'outcome_unconfirmed', 'valid'],
+                ['error' => $kind === 'create' ? 'not_authorized' : 'operation_failed']), 'outcome_unconfirmed', 'valid'],
             'extra_field' => [array_replace($structured, ['extra' => 'ignored']), 'outcome_unconfirmed', 'valid'],
             'numeric_extra_field' => [array_replace($structured, [1 => 'ignored']), 'outcome_unconfirmed', 'valid'],
             'rate_limited' => [['version' => 1, 'success' => false, 'error' => 'rate_limited'], 'broker_rejected', 'valid'],
@@ -91,6 +91,8 @@ try {
             'malformed_reply' => ['{bad', 'delivery_unconfirmed', 'valid'],
         ];
         if ($kind === 'create') {
+            $cases['known_account_failure'] = [array_replace($failed,
+                ['error' => 'account_unavailable']), null, 'valid'];
             $cases['missing_state'] = [array_diff_key($structured, ['state' => true]), 'outcome_unconfirmed', 'valid'];
             $cases['unknown_state'] = [array_replace($structured, ['state' => 'unexpected']), 'outcome_unconfirmed', 'valid'];
             $cases['failure_missing_state'] = [array_diff_key($failed, ['state' => true]), 'outcome_unconfirmed', 'valid'];

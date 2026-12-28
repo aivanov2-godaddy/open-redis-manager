@@ -27,6 +27,8 @@ install/upgrade/rollback fixtures, root-only permissions, broker behavior,
 systemd units, and Redis/Valkey runtime matrix. Do not run these privileged
 fixtures on a shared cPanel host. An installed cPanel/WHM release gate also
 requires its own isolated fixture and authenticated workflow evidence.
+The [isolated Linux runner](isolated-linux-quality.md) provides an Actions-free
+entry point for the former fixture matrix, subject to its guest preflight.
 
 Attach a redacted validation record with the exact source SHA, platform and
 runtime versions, commands, results, skips, and untested gates. The repository
