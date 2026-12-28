@@ -171,6 +171,22 @@ preview="$(bash "$repo_root/packaging/preview-release.sh" \
     "$metadata" "$signature" "$artifact" "$key_dir" '0.1.0-dev' "$installed_manifest" "$target_root")" \
     || { printf 'valid signed release did not produce a preview.\n' >&2; exit 1; }
 raw_inventory="$("$ORM_PERL" "$repo_root/packaging/inspect-release-archive.pl" "$artifact" '0.2.0' --json)"
+near_neighbor_inventory="$(printf '%s\n' "$raw_inventory" | "$ORM_PERL" -MJSON::PP -e '
+    local $/;
+    my $inventory = decode_json(<STDIN>);
+    my @recovery = grep { ($_->{key} // q{}) eq "release_recover_uninstall" } @{$inventory->{installMap}};
+    die "recovery target missing or repeated\n" unless @recovery == 1;
+    $recovery[0]{target} .= ".bak";
+    print JSON::PP->new->canonical->encode($inventory), "\n";
+')"
+if printf '%s\n' "$near_neighbor_inventory" | "$ORM_PERL" \
+    "$repo_root/packaging/compare-release-preview.pl" "$installed_manifest" '0.1.0-dev' "$metadata" "$target_root" \
+    >"$test_root/near-neighbor-preview.log" 2>&1; then
+    printf 'raw comparator accepted an unapproved recovery script neighbor.\n' >&2
+    exit 1
+fi
+grep -Fq 'release install map contains a duplicate or unsafe target' "$test_root/near-neighbor-preview.log" \
+    || { printf 'raw comparator did not reject the unsafe recovery target.\n' >&2; exit 1; }
 computed_preview="$(printf '%s\n' "$raw_inventory" | "$ORM_PERL" \
     "$repo_root/packaging/compare-release-preview.pl" "$installed_manifest" '0.1.0-dev' "$metadata" "$target_root")" \
     || { printf 'raw target comparison could not be computed.\n' >&2; exit 1; }
@@ -218,6 +234,9 @@ printf '%s\n' "$preview" | "$ORM_PERL" -MJSON::PP -e '
     exit 1 unless $preview->{release}{maximumFromVersion} eq "0.1.0-dev";
     exit 1 unless ref($preview->{migrationActions}) eq "ARRAY" && !$preview->{migrationPlanAvailable};
     exit 1 unless $preview->{summary}{replace} == 1 && $preview->{summary}{add} == $expected_add;
+    for my $key (qw(release_recover_uninstall_timer release_recover_uninstall)) {
+        exit 1 unless grep { $_->{key} eq $key && $_->{action} eq "add" } @{$preview->{fileActions}};
+    }
     exit 1 unless $preview->{summary}{adopt} == 1;
     exit 1 unless $preview->{summary}{conflict} == 2 && $preview->{summary}{retire} == 1;
     exit 1 unless grep { $_->{key} eq "cpanel_entry" && $_->{action} eq "replace" } @{$preview->{fileActions}};
