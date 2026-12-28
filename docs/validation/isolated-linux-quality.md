@@ -76,7 +76,8 @@ Git worktree. The runner verifies that its directory chain and tracked files
 cannot be written by the guest's unprivileged `nobody` account. The source
 suite and PHP compatibility checks run as that account with private homes in
 `/run`. The source suite uses a guest-local Git config that trusts only the
-exact root-owned checkout. It runs from a separate writable, no-hardlink clone
+exact root-owned checkout and its verified in-tree `.git` directory. It runs
+from a separate writable, no-hardlink clone
 of the attested commit inside a checked, executable `/tmp` guest fixture. The
 runner verifies the clone's exact HEAD and tree, cleanliness, ownership, Git
 object directory confinement, and lack of linked tracked files and objects

@@ -632,23 +632,31 @@ def verify_unprivileged_clone(checkout: Path, head: str, tree: str,
         raise GateError("private source clone differs from attested source")
 
 
+def configure_private_git_trust(config: Path, source: Path) -> None:
+    # Local upload-pack opens the in-tree Git directory directly, while other
+    # read-only Git commands enter through the worktree. Trust exactly both
+    # verified source paths, never a parent directory or wildcard.
+    try:
+        for trusted in (source, source / ".git"):
+            subprocess.run(
+                ["git", "config", "--file", str(config), "--add", "safe.directory", str(trusted)],
+                cwd=source, env=safe_environment(), check=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise GateError("guest-local Git source trust setup failed") from exc
+
+
 def source_suite_unprivileged(head: str, tree: str) -> None:
     uid, gid = require_unprivileged_source()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
     cache_fixture = None
     try:
         # Git refuses a root-owned checkout when called by nobody. Trust only
-        # this exact, verified read-only checkout in a guest-local HOME. No
-        # system or persistent user Git configuration is changed.
+        # the verified checkout and its in-tree Git directory in a guest-local
+        # HOME. No system or persistent user Git configuration is changed.
         config = fixture / ".gitconfig"
-        try:
-            subprocess.run(
-                ["git", "config", "--file", str(config), "--add", "safe.directory", str(ROOT)],
-                cwd=ROOT, env=safe_environment(), check=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-            )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            raise GateError("guest-local Git source trust setup failed") from exc
+        configure_private_git_trust(config, ROOT)
         set_fixture_ownership(config, uid, gid)
         config.chmod(0o600)
         set_fixture_ownership(fixture, uid, gid)

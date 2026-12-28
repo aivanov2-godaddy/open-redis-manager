@@ -39,6 +39,14 @@ def main() -> None:
         head = git("rev-parse", "HEAD", cwd=source)
         tree = git("rev-parse", "HEAD^{tree}", cwd=source)
         git("checkout", "-q", "--detach", head, cwd=source)
+        state = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                   "scripts/check-isolated-linux.py"))
+        config = root / "gitconfig"
+        state["configure_private_git_trust"](config, source)
+        trusted = git("config", "--file", str(config), "--get-all", "safe.directory",
+                      cwd=root).splitlines()
+        if trusted != [str(source), str(source / ".git")]:
+            raise SystemExit("private Git trust is not limited to both exact source paths")
 
         clone = root / "clone"
         git("clone", "-q", "--no-local", "--no-hardlinks", "--no-checkout", "--",
@@ -51,8 +59,6 @@ def main() -> None:
             raise SystemExit("detached source clone is dirty")
         if (clone / ".git/objects/info/alternates").exists():
             raise SystemExit("detached source clone borrows objects")
-        state = runpy.run_path(str(Path(__file__).resolve().parents[1] /
-                                   "scripts/check-isolated-linux.py"))
         verify_objects = state["verify_unprivileged_objects"]
         git_dir = clone / ".git"
         objects = git_dir / "objects"
