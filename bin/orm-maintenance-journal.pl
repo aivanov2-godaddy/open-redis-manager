@@ -150,7 +150,7 @@ sub write_json_atomic {
 sub valid_unit {
     my ($unit) = @_;
     return defined($unit) && !ref($unit) && length($unit) <= 160
-        && $unit =~ m{\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z};
+        && $unit =~ m{\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z};
 }
 
 sub validate_journal {
