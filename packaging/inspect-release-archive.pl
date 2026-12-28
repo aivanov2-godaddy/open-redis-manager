@@ -284,6 +284,11 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-journal.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-recovery.pl
     /usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_verifier.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_worker.py
+    /usr/local/cpanel/3rdparty/orm/bin/native_package_online_worker.py
     /usr/local/cpanel/3rdparty/orm/packaging/lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/release-lib.sh
     /usr/local/cpanel/3rdparty/orm/packaging/inspect-release-archive.pl

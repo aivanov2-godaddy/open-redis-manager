@@ -7,6 +7,7 @@ namespace Orm\Security {
     final class SessionRequestGuard {
         public static function rejectsMutation(array $server): bool { return false; }
         public static function allowsMutation(array $server): bool { return ($server['REQUEST_METHOD'] ?? '') === 'POST'; }
+        public static function allowsWhmRead(array $server): bool { return false; }
     }
     final class WhmAcl { public static function allowsAdministrativeAccess(?string $user): bool { return $user === 'root'; } }
     final class WhmSecurityReport { public static function registerMaintenanceAdmissionShutdown(): bool { return true; } }

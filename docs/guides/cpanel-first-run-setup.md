@@ -14,7 +14,7 @@ When native binaries are missing or incomplete, the wizard gives the account own
 
 The page's binary discovery is readiness guidance, not an automatic choice. WHM currently requires an explicit Redis or Valkey selection. The version-2 Auto-detect policy reader fails closed because no host/package combination has been approved for it; the cPanel page cannot override that policy. See the [backend behavior guide](redis-valkey.md#new-installs-and-upgrades).
 
-A future root-WHM package installer is tracked in [issue #396](https://github.com/aivanov2-godaddy/open-redis-manager/issues/396). Separate [container](../validation/records/2026-12-01-native-valkey-container-package-probe.md) and [systemd VM](../validation/records/2026-12-01-native-valkey-vm-install.md) probes describe one distribution's package effects; they do not establish ORM installer support.
+The [root WHM native package installer scaffold](native-backend-install.md) is disabled by default while installed package transaction validation remains open under [issue #396](https://github.com/aivanov2-godaddy/open-redis-manager/issues/396). Separate [container](../validation/records/2026-12-01-native-valkey-container-package-probe.md) and [systemd VM](../validation/records/2026-12-01-native-valkey-vm-install.md) probes describe package effects and their limits.
 
 ### cPanel EA Podman
 

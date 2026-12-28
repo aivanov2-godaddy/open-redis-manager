@@ -622,6 +622,8 @@ final class ReleaseApplyJob
     private static function targetRequiresMaintenance(string $target): bool
     {
         return $target === '/usr/local/cpanel/3rdparty/orm/bin/orm-broker.pl'
+            || (str_starts_with($target, '/usr/local/cpanel/3rdparty/orm/bin/native_package_')
+                && str_ends_with($target, '.py'))
             || str_starts_with($target, '/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/')
             || str_starts_with($target, '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/Broker')
             || str_starts_with($target, '/etc/systemd/system/orm-');

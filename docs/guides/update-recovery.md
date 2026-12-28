@@ -16,6 +16,12 @@ ORM updates have two recovery layers: the file transaction workspace and, for br
 
 Current install, upgrade, uninstall, and manifest adoption refuse to run while a signed-update transaction workspace remains or its state directory cannot be verified. Recovery remains available. Older installed packaging code does not enforce this check, and the check does not prove that the interrupted updater or its helpers have stopped.
 
+After taking the lifecycle lock, install, upgrade, uninstall, manifest adoption, signed apply, and recovery inspect the fixed native-package job directory. They refuse pending, interrupted, malformed, locked, or otherwise unverifiable state. An existing job directory also requires the native installer files to match their fixed paths, modes and digests in a trusted v3 install manifest. An empty journal or a canonical `succeeded` record is eligible to pass this check. Do not remove a record merely to bypass it: review the native package operation and all remaining processes and systemd jobs first. This gate alone does not establish that DNF descendants or delegated work stopped. The updater lock supervisor can die while work it started continues; verify that all update processes have stopped before starting a native package job.
+
+During signed-update recovery, a partially replaced native helper can temporarily differ from the installed manifest. The native job gate still verifies the journal and helper paths, ownership and modes; recovery then validates each target against the protected old manifest and journal-derived candidate before changing any file. Unexpected content remains blocked for administrator review.
+
+Older packaging code does not know this gate. Before upgrading to a version that uses it, ensure no older lifecycle operation or native package job is running. During a signed update, the already-running old updater continues to use its old loaded code even after new files are installed; do not start a native package job until the update and any recovery are fully complete.
+
 1. Do not start another update, install, upgrade, or uninstall operation.
 2. Confirm no updater process is still running and take a server snapshot using the host's normal procedure.
 3. As root, inspect the retained workspace, `journal`, `actions.txt`, `backup/`, and `install-manifest.old`. Do not follow symlinks or run commands copied from the workspace.
