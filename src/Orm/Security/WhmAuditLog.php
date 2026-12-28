@@ -27,7 +27,7 @@ final class WhmAuditLog
         'instance.provision', 'instance.configure', 'instance.start', 'instance.stop', 'instance.restart', 'auto_provision', 'account.remove.cleanup',
         'diagnostics.read', 'cli.execute', 'diagnostics.ping', 'diagnostics.info_server', 'diagnostics.info_memory',
         'diagnostics.info_clients', 'diagnostics.info_stats', 'diagnostics.info_commandstats', 'diagnostics.slowlog', 'diagnostics.dbsize', 'diagnostics.export',
-        'recovery.scan', 'recovery.start', 'recovery.config_rebuild', 'recovery.config_reset', 'recovery.ownership_fix', 'auth.enable', 'auth.rotate', 'auth.disable',
+        'maintenance.scan', 'recovery.scan', 'recovery.start', 'recovery.config_rebuild', 'recovery.config_reset', 'recovery.ownership_fix', 'auth.enable', 'auth.rotate', 'auth.disable',
         'provider.default', 'provider.package.save', 'provider.package.remove',
         'provider.reseller.save', 'provider.reseller.remove', 'provider.branding.save',
         'backend.select', 'provider.events.configure', 'policy.violation', 'security.report', 'security.thresholds.update',

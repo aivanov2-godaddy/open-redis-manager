@@ -23,6 +23,9 @@ sub parse_request {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.backup.plan', version => 1 };
     }
+    if ($frame =~ /\A\{"operation":"fleet\.transport\.status","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
+        return { operation => 'fleet.transport.status', username => $1, version => 1 };
+    }
     if ($frame =~ /\A\{"offset":(0|[1-9][0-9]{0,4}),"operation":"fleet\.search","query":"([a-zA-Z0-9_-]{0,16})","state":"(all|running|starting|stopping|stopped|failed|unhealthy)","version":1\}\n\z/) {
         return undef if $1 > 10000;
         return { offset => 0 + $1, operation => 'fleet.search', query => $2, state => $3, version => 1 };
@@ -38,6 +41,16 @@ sub parse_request {
     }
     if ($frame =~ /\A\{"operation":"fleet\.history","range":"(24h|7d)","version":1\}\n\z/) {
         return { operation => 'fleet.history', range => $1, version => 1 };
+    }
+    if ($frame eq "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n") {
+        return { operation => 'fleet.maintenance.start', version => 1 };
+    }
+    if ($frame =~ /\A\{"after_scanned":(0|[1-9][0-9]{0,4}),"job_id":"([a-f0-9]{32})","operation":"fleet\.maintenance\.next","version":1\}\n\z/
+        && $1 <= 10000) {
+        return { after_scanned => 0 + $1, job_id => $2, operation => 'fleet.maintenance.next', version => 1 };
+    }
+    if ($frame =~ /\A\{"job_id":"([a-f0-9]{32})","operation":"fleet\.maintenance\.cancel","version":1\}\n\z/) {
+        return { job_id => $1, operation => 'fleet.maintenance.cancel', version => 1 };
     }
     if ($frame =~ /\A\{"operation":"fleet\.auto_provision","username":"([a-zA-Z0-9_-]{1,16})","version":1\}\n\z/) {
         return { operation => 'fleet.auto_provision', username => $1, version => 1 };

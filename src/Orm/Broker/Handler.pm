@@ -121,6 +121,17 @@ sub handle_frame {
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
+        if ($request->{operation} eq 'fleet.transport.status') {
+            if ($peer_uid != 0) {
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $transport = eval { $fleet_inventory->transport_status($request->{username}) };
+                $response = ref($transport) eq 'HASH' ? $transport
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
         if ($request->{operation} eq 'fleet.search') {
             if ($peer_uid != 0) {
                 $response = _not_authorized();
@@ -151,6 +162,24 @@ sub handle_frame {
             } else {
                 my $history = eval { $fleet_inventory->history($request->{range}) };
                 $response = ref($history) eq 'HASH' ? $history
+                    : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            }
+        }
+        if ($request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/) {
+            if ($peer_uid != 0) {
+                # The broker handles this fixed denial and its best-effort
+                # audit in a separate private worker before reaching here.
+                $response = _not_authorized();
+            } elsif (!defined($fleet_inventory)) {
+                $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
+            } else {
+                my $method = $request->{operation} eq 'fleet.maintenance.start' ? 'maintenance_start'
+                    : $request->{operation} eq 'fleet.maintenance.next' ? 'maintenance_next'
+                    : 'maintenance_cancel';
+                my @args = $request->{operation} eq 'fleet.maintenance.next'
+                    ? ($request->{job_id}, $request->{after_scanned}) : ($request->{job_id});
+                my $result = eval { $fleet_inventory->$method(@args) };
+                $response = ref($result) eq 'HASH' ? $result
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             }
         }
@@ -323,7 +352,7 @@ sub handle_frame {
                 $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 };
             } else {
                 my $batch_response = eval {
-                    $fleet_inventory->backup_batch($action, $request->{targets}, $request->{rate_limited_targets})
+                    $fleet_inventory->backup_batch($action, $request->{targets})
                 };
                 $response = ref($batch_response) eq 'HASH' ? $batch_response
                     : { error => 'operation_failed', success => JSON::PP::false, version => 1 };
