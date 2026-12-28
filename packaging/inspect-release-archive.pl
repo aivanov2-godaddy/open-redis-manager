@@ -277,6 +277,8 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh
     /usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh
     /usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh
+    /usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh
+    /usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh
     /usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh
     /usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh
     /usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl

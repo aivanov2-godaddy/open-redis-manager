@@ -75,9 +75,11 @@ summary="$(perl "$repo_root/packaging/inspect-release-archive.pl" "$archive" "$v
     || { printf 'valid archive did not return bounded inventory counts.\n' >&2; exit 1; }
 for step_target in \
     /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl \
-    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm; do
+    /usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/FleetBackupStepWorker.pm \
+    /usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh \
+    /usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh; do
     grep -Fq -- "|$step_target|" "$release_root/packaging/release-install-map.txt" \
-        || { printf 'fleet step target missing from valid release map.\n' >&2; exit 1; }
+        || { printf 'required target missing from valid release map: %s\n' "$step_target" >&2; exit 1; }
 done
 
 prepare_release
@@ -132,6 +134,15 @@ sed -i '1s#|/usr/local/cpanel/base/frontend/jupiter/orm/index.live.php|644$#|/us
     "$release_root/packaging/release-install-map.txt"
 make_archive
 expect_rejected 'an unmanaged file inside the ORM install tree'
+
+prepare_release
+sed -i 's#|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh|755$#|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh.bak|755#' \
+    "$release_root/packaging/release-install-map.txt"
+grep -Fq -- '|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh.bak|755' \
+    "$release_root/packaging/release-install-map.txt" \
+    || { printf 'the near-neighbor recovery target was not injected.\n' >&2; exit 1; }
+make_archive
+expect_rejected 'an unapproved file beside the permitted recovery scripts'
 
 prepare_release
 tar -czf "$archive" -C "$test_root" \
