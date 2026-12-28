@@ -56,6 +56,7 @@ bin/orm-broker.pl
 bin/orm-fleet-backup-names.pl
 bin/orm-fleet-backup-preflight.pl
 bin/orm-fleet-backup-target.pl
+bin/orm-fleet-backup-step.pl
 bin/orm-instance-launcher.pl
 bin/orm-metrics-collect.pl
 bin/orm-provider-events-worker.pl
@@ -69,6 +70,7 @@ src/Orm/Broker/FleetBackupJobStore.pm
 src/Orm/Broker/FleetBackupNameWorker.pm
 src/Orm/Broker/FleetBackupPreflightWorker.pm
 src/Orm/Broker/FleetBackupTargetWorker.pm
+src/Orm/Broker/FleetBackupStepWorker.pm
 src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm
@@ -93,6 +95,8 @@ packaging/systemd/orm-metrics-collect@.service
 packaging/systemd/orm-metrics-collect@.timer
 packaging/systemd/orm-podman-metrics.service
 packaging/systemd/orm-podman-metrics.timer
+packaging/systemd/orm-fleet-backup-step.service
+packaging/systemd/orm-fleet-backup-step.timer
 src/Orm/Backend/ProviderPolicyStore.php
 src/Orm/Broker/ProviderPolicy.pm
 src/Orm/Update/ReleasePreview.php

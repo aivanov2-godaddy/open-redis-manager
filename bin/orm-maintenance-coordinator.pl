@@ -400,7 +400,7 @@ sub unit_enablement_digest {
 sub valid_timer_unit {
     my ($unit, $allow_template) = @_;
     return 0 if !defined($unit);
-    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
+    return 1 if $unit =~ /\A(?:orm-(?:provider-events|podman-metrics|fleet-backup-step)\.timer|orm-metrics-collect\@[A-Za-z0-9_.-]+\.timer)\z/;
     return $allow_template && $unit eq 'orm-metrics-collect@.timer';
 }
 
@@ -461,6 +461,7 @@ sub wait_for_oneshots {
             my ($unit, $load, $active, $sub) = split /\s+/, $line, 5;
             defined($sub) && $load eq 'loaded' or return 0;
             if ($unit eq 'orm-provider-events.service' || $unit eq 'orm-podman-metrics.service'
+                || $unit eq 'orm-fleet-backup-step.service'
                 || $unit =~ /\Aorm-metrics-collect\@[A-Za-z0-9_.-]+\.service\z/) {
                 return 0 if $active =~ /\A(?:failed|activating|deactivating|reloading|maintenance|refreshing)\z/;
                 $busy = 1 if $active eq 'active';

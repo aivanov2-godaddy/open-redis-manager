@@ -1,6 +1,6 @@
 # Queued whole-fleet backup design
 
-Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). The repository has a root-only job store and one-target-per-invocation worker built from name sealing, bounded inventory preflight, durable claims, guarded execution, and independent retained-snapshot proof. No WHM action or scheduled backup is available. The issue stays open pending integrated and installed validation.
+Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). The implementation branch has a root-only job store, one-target-per-invocation worker, and a [one-stage dispatcher](fleet-backup-step.md) built from name sealing, bounded inventory preflight, durable claims, guarded execution, and independent retained-snapshot proof. No scheduled backup is available. The issue stays open pending integrated and installed validation.
 
 The per-account publication journal is described in [backup-transaction.md](backup-transaction.md), and its root-only operator recovery command is documented in [backups-recovery.md](../guides/backups-recovery.md). The [job store foundation](fleet-backup-job-store.md) seals bounded metadata but does not supply an executable fleet job.
 

@@ -139,4 +139,45 @@ SKIP: {
     is($restored_state, 'valid', 'valid state readable after fixture repair');
 }
 
+SKIP: {
+    skip 'root Linux filesystem checks run in the isolated Linux fixture', 13
+        if $^O ne 'linux' || $> != 0;
+    require File::Temp;
+    my $base = File::Temp::tempdir('orm-fleet-uninstall-XXXXXXXX',
+        DIR => '/root', CLEANUP => 1);
+    my $store = Orm::Broker::FleetBackupJobStore->new(
+        directory => File::Spec->catdir($base, 'jobs'));
+    my ($allowed, $state) = $store->uninstall_readiness();
+    is($state, 'absent', 'audited absent queue permits uninstall');
+    ok($allowed, 'absent queue passes the refusal gate');
+    my ($job, $created) = $store->create_job();
+    is($created, 'valid', 'fixture creates a queued job');
+    (undef, $state) = $store->uninstall_readiness();
+    is($state, 'active', 'queued job blocks uninstall');
+    my ($unknown, $marked) = $store->mark_inventory_unknown($job->{id}, 0);
+    is($marked, 'valid', 'fixture retains a terminal unknown job');
+    (undef, $state) = $store->uninstall_readiness();
+    is($state, 'unsafe', 'unresolved terminal outcome blocks uninstall');
+    my $index_path = File::Spec->catfile($base, 'jobs', 'index.json');
+    chmod(0644, $index_path) or die $!;
+    (undef, $state) = $store->uninstall_readiness();
+    is($state, 'unsafe', 'unverifiable queue blocks uninstall');
+    my $finished = Orm::Broker::FleetBackupJobStore->new(
+        directory => File::Spec->catdir($base, 'finished'));
+    my ($empty, $empty_state) = $finished->create_job();
+    is($empty_state, 'valid', 'empty inventory fixture creates a job');
+    is(($finished->seal_names($empty->{id}, [], 0))[1], 'valid',
+        'empty account list is sealed');
+    is(($finished->seal_inventory($empty->{id}, []))[1], 'valid',
+        'empty inventory is sealed');
+    my ($done, $done_state) = $finished->with_worker_lock(sub {
+        my ($worker) = @_;
+        return $finished->finish_job($empty->{id}, $worker);
+    });
+    is($done_state, 'valid', 'empty job reaches terminal state');
+    is($done->{state}, 'complete', 'terminal fixture is complete');
+    ($allowed, $state) = $finished->uninstall_readiness();
+    ok($allowed && $state eq 'ready', 'fully audited terminal queue permits uninstall');
+}
+
 done_testing();

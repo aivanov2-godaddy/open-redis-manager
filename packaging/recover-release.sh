@@ -319,6 +319,12 @@ if [[ "$operation" == --preview ]]; then
     exit 0
 fi
 [[ "$operation" == --confirm ]] || orm_die 'expected --preview or --confirm.'
+if [[ -z "$test_target_root" ]]; then
+    orm_acquire_direct_maintenance_admission "$state_root" \
+        || orm_die 'signed recovery could not hold exclusive broker-maintenance admission.'
+    orm_fleet_backup_package_mutation_ready \
+        || orm_die 'fleet backup timer or job state is active, unresolved, or unverifiable; recovery did not change package files.'
+fi
 printf 'Confirmed rollback of %s: %s -> %s.\n' "$transaction_id" "$candidate_version" "$installed_version"
 
 # Restore from verified backups in reverse package order. Each operation is

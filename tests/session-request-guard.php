@@ -91,7 +91,7 @@ $actionReadCount = static function (string $page): int {
 };
 $assert($actionReadCount($cpanelPage) === 1,
     'review every cPanel orm_action request read before adding another dispatch path');
-$assert($actionReadCount($whmPage) === 22,
+$assert($actionReadCount($whmPage) === 23,
     'review every WHM orm_action request read before adding another dispatch path');
 
 $actionsForInput = static function (string $page, string $inputName): array {
@@ -190,7 +190,9 @@ foreach ([false, true] as $restartDispatchAttempted) {
 
 $whmActions = $actionsForInput($whmPage, 'orm_action');
 $assert($whmActions === [
-    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch', 'fleet.command', 'fleet.control', 'fleet.diagnostics',
+    'backend.select', 'fleet.auth.rotate', 'fleet.backup', 'fleet.backup.batch',
+    'fleet.backup.jobs.history', 'fleet.backup.jobs.status', 'fleet.backup.jobs.submit',
+    'fleet.command', 'fleet.control', 'fleet.diagnostics',
     'fleet.history', 'fleet.maintenance.cancel', 'fleet.maintenance.next', 'fleet.maintenance.start',
     'fleet.migrate', 'fleet.migration.preflight', 'fleet.recovery.repair', 'fleet.recovery.scan',
     'fleet.settings.apply', 'fleet.settings.preview', 'fleet.summary', 'fleet.support_export', 'fleet.transport.status',
@@ -225,6 +227,13 @@ foreach ($guardedActions as $guardedAction => $guardedRequest) {
     $assert(str_contains($whmPage, $guardedCondition),
         "require root authorization and the WHM session guard for {$guardedAction}");
 }
+$assert(str_contains($whmPage, '$fleetJobPost = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
+    && str_contains($whmPage, "in_array(\$fleetJobAction, ['fleet.backup.jobs.history', 'fleet.backup.jobs.status',")
+    && str_contains($whmPage, "'fleet.backup.jobs.submit'], true)")
+    && str_contains($whmPage, "if (\$fleetJobAction === 'fleet.backup.jobs.history')")
+    && str_contains($whmPage, "elseif (\$fleetJobAction === 'fleet.backup.jobs.status')")
+    && str_contains($whmPage, "(\$fleetJobCapabilities['submit_ready'] ?? false) !== true"),
+    'guard root-only fleet job actions and verify worker readiness before submission');
 $assert(str_contains($whmPage, '$fleetDiagnosticsRequest = $rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation($_SERVER)')
     && str_contains($whmPage, "&& (\$_POST['orm_action'] ?? null) === 'fleet.diagnostics'"),
     'require root authorization and the WHM session guard for fleet.diagnostics');
