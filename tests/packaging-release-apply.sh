@@ -324,7 +324,8 @@ for path_var in ORM_CPANEL_ROOT ORM_INSTALL_PLUGIN ORM_UNINSTALL_PLUGIN \
     ORM_METRICS_COLLECTOR ORM_METRICS_SERVICE ORM_METRICS_TIMER \
     ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX \
     ORM_PROVIDER_EVENTS_SERVICE ORM_PROVIDER_EVENTS_TIMER \
-    ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER; do
+    ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER \
+    ORM_FLEET_BACKUP_STEP_SERVICE ORM_FLEET_BACKUP_STEP_TIMER; do
     printf -v "$path_var" '%s%s' "$ORM_TEST_TARGET_ROOT" "${!path_var}"
     export "$path_var"
 done
@@ -386,6 +387,10 @@ orm_validate_install_manifest() {
     orm_validate_install_manifest_fixture_impl "$translated" "$validation_mode" || status=$?
     rm -f -- "$translated"
     return "$status"
+}
+orm_require_root_and_platform || {
+    printf 'signed candidate fixture package targets escaped the disposable root.\n' >&2
+    exit 1
 }
 if ! orm_installation_matches_current_package; then
     failed_checks=''
