@@ -66,6 +66,8 @@ configure_case() {
     ORM_PROVIDER_EVENTS_TIMER="$test_root/etc/systemd/system/orm-provider-events.timer"
     ORM_PODMAN_METRICS_SERVICE="$test_root/etc/systemd/system/orm-podman-metrics.service"
     ORM_PODMAN_METRICS_TIMER="$test_root/etc/systemd/system/orm-podman-metrics.timer"
+    ORM_FLEET_BACKUP_STEP_SERVICE="$test_root/etc/systemd/system/orm-fleet-backup-step.service"
+    ORM_FLEET_BACKUP_STEP_TIMER="$test_root/etc/systemd/system/orm-fleet-backup-step.timer"
     ORM_BROKER_SOCKET="$test_root/run/orm/broker.sock"
     TMPDIR="$TEST_TMPDIR"
     PATH="$test_root/bin:$base_path"
@@ -79,6 +81,7 @@ configure_case() {
     export ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX
     export ORM_PROVIDER_EVENTS_SERVICE ORM_PROVIDER_EVENTS_TIMER
     export ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER
+    export ORM_FLEET_BACKUP_STEP_SERVICE ORM_FLEET_BACKUP_STEP_TIMER
 
     mkdir -p "$test_root/bin" "$ORM_CPANEL_ROOT/bin" "$test_root/cpanel/php" "$test_root/var/cpanel/apps" \
         "$test_root/etc/systemd/system" "$test_root/var/lib" "$test_root/run" "$TEST_TMPDIR"
@@ -177,6 +180,7 @@ MOCK
     cat >"$ORM_SYSTEMCTL" <<'MOCK'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+printf '%s\n' "$*" >>"$TEST_ROOT/systemctl.log"
 case "$1" in
     list-unit-files) exit 0 ;;
     daemon-reload) exit 0 ;;
@@ -256,6 +260,8 @@ write_installer_runner() {
             "$ORM_PROVIDER_EVENTS_SERVICE" "$ORM_PROVIDER_EVENTS_TIMER"
         printf 'export ORM_PODMAN_METRICS_SERVICE=%q\nexport ORM_PODMAN_METRICS_TIMER=%q\n' \
             "$ORM_PODMAN_METRICS_SERVICE" "$ORM_PODMAN_METRICS_TIMER"
+        printf 'export ORM_FLEET_BACKUP_STEP_SERVICE=%q\nexport ORM_FLEET_BACKUP_STEP_TIMER=%q\n' \
+            "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_FLEET_BACKUP_STEP_TIMER"
         printf 'export TEST_FAIL_REGISTER=%q\n' "$TEST_FAIL_REGISTER"
         cat <<'MOCK'
 orm_require_root_and_platform() {
@@ -268,7 +274,8 @@ orm_require_root_and_platform() {
         "$ORM_BROKER_UNIT" "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" "$ORM_INSTANCE_UNIT" \
         "$ORM_METRICS_SERVICE" "$ORM_METRICS_TIMER" "$ORM_PROVIDER_EVENTS_CONFIG" \
         "$ORM_PROVIDER_EVENTS_ROOT" "$ORM_PROVIDER_EVENTS_OUTBOX" "$ORM_PROVIDER_EVENTS_SERVICE" "$ORM_PROVIDER_EVENTS_TIMER" \
-        "$ORM_PODMAN_METRICS_SERVICE" "$ORM_PODMAN_METRICS_TIMER"; do
+        "$ORM_PODMAN_METRICS_SERVICE" "$ORM_PODMAN_METRICS_TIMER" \
+        "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_FLEET_BACKUP_STEP_TIMER"; do
         [[ "$path" == "$TEST_ROOT/"* ]] || orm_die "test target escaped its isolated root: $path"
     done
     while IFS='|' read -r key source target mode; do
@@ -321,6 +328,17 @@ export TEST_FAIL_REGISTER
 write_installer_runner
 bash "$TEST_ROOT/run-installer.sh"
 orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" || { printf 'fresh install manifest did not validate.\n' >&2; exit 1; }
+for path in "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_FLEET_BACKUP_STEP_TIMER"; do
+    [[ -f "$path" && ! -L "$path" && "$(stat -c '%u:%a' -- "$path")" == 0:644 ]] \
+        || { printf 'fresh install did not stage a safe fleet backup step unit: %s\n' "$path" >&2; exit 1; }
+done
+cmp -s -- "$repo_root/packaging/systemd/orm-fleet-backup-step.service" "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+    && cmp -s -- "$repo_root/packaging/systemd/orm-fleet-backup-step.timer" "$ORM_FLEET_BACKUP_STEP_TIMER" \
+    || { printf 'fresh install changed a fleet backup step unit.\n' >&2; exit 1; }
+if grep -Eq '^(enable|start) .*orm-fleet-backup-step\.(service|timer)$' "$TEST_ROOT/systemctl.log"; then
+    printf 'fresh install activated the fleet backup step without an operator decision.\n' >&2
+    exit 1
+fi
 [[ "$(orm_install_manifest_version "$ORM_INSTALL_MANIFEST")" == "$(cat "$ORM_VERSION_FILE")" ]] \
     || { printf 'fresh install manifest did not record the package version.\n' >&2; exit 1; }
 [[ "$(cat "$TEST_PLUGIN_STATE")" == installed && "$(cat "$TEST_APPCONFIG_STATE")" == 1 ]] \

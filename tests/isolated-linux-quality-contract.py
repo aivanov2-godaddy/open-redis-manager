@@ -36,6 +36,33 @@ def complete_inventory(name: str, paths: list[str], expected: set[str]) -> None:
             raise SystemExit(f"{name} fixture is unavailable: {path}")
 
 
+def installer_destination_contract() -> None:
+    package_lib = (ROOT / "packaging" / "lib.sh").read_text(encoding="utf-8")
+    file_map = package_lib.split("orm_package_file_map() {", 1)[1].split("\n}", 1)[0]
+    targets = re.findall(
+        r'(?m)^\s*[a-z0-9_]+ "[^"\n]+" "([^"\n]+)" [0-9]{3}(?: \\)?$', file_map
+    )
+    if len(targets) < 70:
+        raise SystemExit("installer package map was not fully parsed")
+    destination_vars = {
+        name for target in targets for name in re.findall(r"\$(ORM_[A-Za-z0-9_]+)", target)
+    }
+    fixture = (ROOT / "tests" / "packaging-install.sh").read_text(encoding="utf-8")
+    configure = fixture.split("configure_case() {", 1)[1].split("\nwrite_installer_runner() {", 1)[0]
+    configured = set(re.findall(r"(?m)^    (ORM_[A-Za-z0-9_]+)=", configure))
+    runner = fixture.split("write_installer_runner() {", 1)[1].split("\nconfigure_case success", 1)[0]
+    forwarded = set(re.findall(r"export (ORM_[A-Za-z0-9_]+)=%q", runner))
+    missing = destination_vars - configured
+    unforwarded = destination_vars - forwarded
+    if missing or unforwarded:
+        raise SystemExit(
+            f"installer fixture destination remaps need review: "
+            f"unconfigured={sorted(missing)}, unforwarded={sorted(unforwarded)}"
+        )
+    if "done < <(orm_package_file_map)" not in runner:
+        raise SystemExit("installer runner lost its destination containment check")
+
+
 def main() -> None:
     state = runpy.run_path(str(RUNNER))
     fixture_path = ROOT / "tests" / "isolated-linux-quality-contract.py"
@@ -76,6 +103,7 @@ def main() -> None:
         raise SystemExit("installed-cPanel-only shell exclusions changed without review")
     all_shell = ordinary_shell + [path for path, _, _ in grouped_cases] + excluded_shell
     complete_inventory("shell", all_shell, tracked("tests/*.sh"))
+    installer_destination_contract()
     for path in ordinary_shell + [path for path, _, _ in grouped_cases]:
         source = (ROOT / path).read_text(encoding="utf-8")
         if re.search(r"(?m)^\s*\w+=\"?\$\(mktemp[^\n]*/run/", source):
