@@ -44,6 +44,32 @@ cleanup_test_root() {
 }
 trap cleanup_test_root EXIT
 
+assert_fixture_targets_confined() {
+    local path key source target mode resolved count=0
+    [[ -n "${TEST_ROOT:-}" && -d "$TEST_ROOT" && ! -L "$TEST_ROOT" \
+        && "$(realpath -e -- "$TEST_ROOT")" == "$TEST_ROOT" \
+        && "$(stat -c '%u:%a' -- "$TEST_ROOT")" == '0:700' ]] \
+        || { printf 'packaging test root is not a verified private root.\n' >&2; return 1; }
+    while IFS='|' read -r key source target mode; do
+        [[ -n "$key" && -n "$target" ]] || continue
+        count=$((count + 1))
+        resolved="$(realpath -m -- "$target")" || return 1
+        [[ "$target" == "$TEST_ROOT/"* && "$resolved" == "$TEST_ROOT/"* ]] \
+            || { printf 'packaging test target escapes the fixture: %s\n' "$key" >&2; return 1; }
+    done < <(orm_package_file_map)
+    [[ "$count" -gt 0 ]] || { printf 'packaging test package map is empty.\n' >&2; return 1; }
+    for path in "$ORM_CPANEL_ROOT" "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" \
+        "$ORM_UPDATE_STATE_ROOT" "$ORM_LIFECYCLE_LOCK" "$ORM_BROKER_SOCKET" \
+        "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" "$ORM_PROVIDER_EVENTS_ROOT" \
+        "$ORM_PROVIDER_EVENTS_OUTBOX" "$ORM_PODMAN_STATE_ROOT" \
+        "$ORM_RESTART_CPANELD" "$ORM_SYSTEMCTL"; do
+        resolved="$(realpath -m -- "$path")" || return 1
+        [[ ( "$path" == "$TEST_ROOT" || "$path" == "$TEST_ROOT/"* ) \
+            && ( "$resolved" == "$TEST_ROOT" || "$resolved" == "$TEST_ROOT/"* ) ]] \
+            || { printf 'packaging test auxiliary path escapes the fixture.\n' >&2; return 1; }
+    done
+}
+
 prepare_case() {
     local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode
     test_root="$(mktemp -d "$BASE_TMPDIR/orm-upgrade-${case_name}.XXXXXXXX")"
@@ -389,7 +415,12 @@ MOCK
     ORM_PROVIDER_EVENTS_TIMER="$test_root/etc/systemd/system/orm-provider-events.timer"
     ORM_PODMAN_METRICS_SERVICE="$test_root/etc/systemd/system/orm-podman-metrics.service"
     ORM_PODMAN_METRICS_TIMER="$test_root/etc/systemd/system/orm-podman-metrics.timer"
+    ORM_FLEET_BACKUP_STEP_SERVICE="$test_root/etc/systemd/system/orm-fleet-backup-step.service"
+    ORM_FLEET_BACKUP_STEP_TIMER="$test_root/etc/systemd/system/orm-fleet-backup-step.timer"
+    ORM_PODMAN_STATE_ROOT="$test_root/var/lib/orm-podman"
+    ORM_RESTART_CPANELD="$test_root/bin/restartsrv_cpsrvd"
     ORM_BROKER_SOCKET="$TEST_SOCKET"
+    assert_fixture_targets_confined
     mkdir -p -- "$test_root/etc/systemd/system" "$test_root/var/lib"
     mkdir -p -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
     printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" \
@@ -457,6 +488,8 @@ MOCK
     export ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX
     export ORM_PROVIDER_EVENTS_SERVICE ORM_PROVIDER_EVENTS_TIMER
     export ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER
+    export ORM_FLEET_BACKUP_STEP_SERVICE ORM_FLEET_BACKUP_STEP_TIMER
+    export ORM_PODMAN_STATE_ROOT ORM_RESTART_CPANELD
     if [[ "$baseline" == managed ]]; then
         mkdir -p -- "$TEST_MANAGED_FIXTURE_ROOT"
         tar -xzf "$managed_v1_root/fixtures.tar.gz" -C "$TEST_MANAGED_FIXTURE_ROOT"
@@ -515,6 +548,12 @@ MOCK
             "$ORM_PROVIDER_EVENTS_SERVICE" "$ORM_PROVIDER_EVENTS_TIMER"
         printf 'ORM_PODMAN_METRICS_SERVICE=%q\nORM_PODMAN_METRICS_TIMER=%q\n' \
             "$ORM_PODMAN_METRICS_SERVICE" "$ORM_PODMAN_METRICS_TIMER"
+        printf 'ORM_FLEET_BACKUP_STEP_SERVICE=%q\nORM_FLEET_BACKUP_STEP_TIMER=%q\n' \
+            "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_FLEET_BACKUP_STEP_TIMER"
+        printf 'ORM_PODMAN_STATE_ROOT=%q\nORM_RESTART_CPANELD=%q\n' \
+            "$ORM_PODMAN_STATE_ROOT" "$ORM_RESTART_CPANELD"
+        declare -f assert_fixture_targets_confined
+        printf 'assert_fixture_targets_confined\n'
         printf '# ORM_SCRIPT_BODY\n'
         tail -n +4 "$repo_root/packaging/upgrade.sh"
     } >"$runner"
