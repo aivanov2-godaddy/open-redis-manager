@@ -73,11 +73,13 @@ inventory and disposal plan are still required.
 Clone as root into a Linux-native path such as `/opt/orm-qa` with normal
 root-owned, world-readable source modes. Use a full clone rather than a linked
 Git worktree. The runner verifies that its directory chain and tracked files
-cannot be written by the guest's unprivileged `nobody` account. PHP syntax and
-contracts and the complete source suite run under that account with private
-temporary homes in `/run`. The source suite uses a guest-local Git config that
-trusts only the exact root-owned checkout and a private pre-commit cache;
-the packaging and broker fixtures run as root only after the guest preflight.
+cannot be written by the guest's unprivileged `nobody` account. The source
+suite and PHP compatibility checks run as that account with private homes in
+`/run`. The source suite uses a guest-local Git config that trusts only the
+exact root-owned checkout. Its private pre-commit and XDG caches live in a
+checked, executable `/tmp` guest fixture; `/run` remains `noexec`. The runner
+removes only its scoped fixtures after the source suite. Packaging and broker
+fixtures run as root only after the guest preflight.
 
 For a current-`main` baseline, clone and check out the exact reviewed main
 commit in the guest. Record `git rev-parse HEAD HEAD^{tree}` and compare both
@@ -104,6 +106,9 @@ Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `ps`/`pgrep`,
 8.4, and 8.5 with their test dependencies.
 Install the source-suite tools on system paths executable by `nobody`; its
 private pre-commit cache may need to fetch hook environments on the first run.
+The guest's `/tmp` must be a root-owned sticky directory on a reviewed local
+filesystem, mounted with execution permitted. The runner checks these conditions
+before it creates the cache fixture.
 The unversioned `php` command must be
 8.1 to match the former Quality job. Confirm Docker's daemon and socket live
 **inside this guest**; Docker Desktop integration or a bind-mounted/remote

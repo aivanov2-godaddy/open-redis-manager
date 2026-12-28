@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import runpy
 import re
+import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -40,6 +42,22 @@ def main() -> None:
     with mock.patch.object(state["os"], "chown", create=True) as chown:
         state["set_fixture_ownership"](fixture_path, 1234, 5678)
         chown.assert_called_once_with(fixture_path, 1234, 5678)
+    cache_mount = state["require_executable_guest_tmp"]
+    with (mock.patch.object(Path, "lstat", return_value=SimpleNamespace(
+              st_mode=stat.S_IFDIR | 0o1777, st_uid=0)),
+          mock.patch.dict(cache_mount.__globals__, {"check_mounts": lambda: [("/", "ext4")]}),
+          mock.patch.object(state["os"], "ST_NOEXEC", 8, create=True),
+          mock.patch.object(state["os"], "statvfs", create=True) as statvfs):
+        statvfs.return_value = SimpleNamespace(f_flag=0)
+        if cache_mount() != Path("/tmp"):
+            raise SystemExit("executable guest cache mount was not accepted")
+        statvfs.return_value = SimpleNamespace(f_flag=8)
+        try:
+            cache_mount()
+        except state["GateError"]:
+            pass
+        else:
+            raise SystemExit("noexec guest cache mount was accepted")
     ordinary_perl = list(state["PERL_FIXTURES"])
     broker_cases = list(state["PERL_REAL_BROKER_FIXTURES"])
     all_perl = ordinary_perl + [path for path, _ in broker_cases] + [state["LIVE_PERL_FIXTURE"]]

@@ -543,9 +543,50 @@ def set_fixture_ownership(path: Path, uid: int, gid: int) -> None:
     os.chown(path, uid, gid)
 
 
+def require_executable_guest_tmp() -> Path:
+    cache_parent = Path("/tmp")
+    try:
+        info = cache_parent.lstat()
+    except OSError as exc:
+        raise GateError("/tmp guest directory is unavailable") from exc
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o1777):
+        raise GateError("/tmp must be a root-owned sticky guest directory")
+    mounts = check_mounts()
+    covering = max(
+        ((point, filesystem) for point, filesystem in mounts
+         if cache_parent.is_relative_to(Path(point))),
+        key=lambda row: len(row[0]), default=None,
+    )
+    if covering is None or covering[1].lower() not in {
+        "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "tmpfs",
+    }:
+        raise GateError("/tmp is not on a reviewed local guest filesystem")
+    noexec = getattr(os, "ST_NOEXEC", None)
+    if noexec is None:
+        raise GateError("/tmp execution mount flag is unavailable")
+    try:
+        flags = os.statvfs(cache_parent).f_flag
+    except OSError as exc:
+        raise GateError("/tmp execution mount cannot be inspected") from exc
+    if flags & noexec:
+        raise GateError("/tmp must allow execution for private pre-commit hooks")
+    return cache_parent
+
+
+def remove_unprivileged_fixture(root: Path, parent: Path, prefix: str, uid: int) -> None:
+    if root.parent != parent or not root.name.startswith(prefix):
+        raise GateError("unprivileged fixture escaped reviewed guest scope")
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
+        raise GateError("unprivileged fixture changed type or owner")
+    shutil.rmtree(root)
+
+
 def source_suite_unprivileged() -> None:
     uid, gid = require_unprivileged_source()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
+    cache_fixture = None
     try:
         # Git refuses a root-owned checkout when called by nobody. Trust only
         # this exact, verified read-only checkout in a guest-local HOME. No
@@ -563,23 +604,26 @@ def source_suite_unprivileged() -> None:
         config.chmod(0o600)
         set_fixture_ownership(fixture, uid, gid)
         fixture.chmod(0o700)
+        cache_parent = require_executable_guest_tmp()
+        cache_fixture = Path(tempfile.mkdtemp(prefix="orm-quality-precommit.", dir=cache_parent))
+        set_fixture_ownership(cache_fixture, uid, gid)
+        cache_fixture.chmod(0o700)
         env = safe_environment({
             "HOME": str(fixture),
             "TMPDIR": str(fixture),
-            "XDG_CACHE_HOME": str(fixture / "cache"),
-            "PRE_COMMIT_HOME": str(fixture / "pre-commit"),
+            "XDG_CACHE_HOME": str(cache_fixture / "cache"),
+            "PRE_COMMIT_HOME": str(cache_fixture / "pre-commit"),
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_OPTIONAL_LOCKS": "0",
         })
         command("local source suite", [sys.executable, "scripts/check-source.py"],
                 timeout=1200, uid=uid, gid=gid, env=env)
     finally:
-        if fixture.parent != Path("/run") or not fixture.name.startswith("orm-quality-source."):
-            raise GateError("unprivileged source fixture escaped reviewed /run scope")
-        info = fixture.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
-            raise GateError("unprivileged source fixture changed type or owner")
-        shutil.rmtree(fixture)
+        try:
+            if cache_fixture is not None:
+                remove_unprivileged_fixture(cache_fixture, Path("/tmp"), "orm-quality-precommit.", uid)
+        finally:
+            remove_unprivileged_fixture(fixture, Path("/run"), "orm-quality-source.", uid)
 
 
 def php_compatibility(php_bins: dict[str, str]) -> None:
