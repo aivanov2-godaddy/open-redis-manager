@@ -539,6 +539,10 @@ def require_unprivileged_source() -> tuple[int, int]:
     return account.pw_uid, account.pw_gid
 
 
+def set_fixture_ownership(path: Path, uid: int, gid: int) -> None:
+    os.chown(path, uid, gid)
+
+
 def source_suite_unprivileged() -> None:
     uid, gid = require_unprivileged_source()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
@@ -555,9 +559,9 @@ def source_suite_unprivileged() -> None:
             )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             raise GateError("guest-local Git source trust setup failed") from exc
-        config.chown(uid, gid)
+        set_fixture_ownership(config, uid, gid)
         config.chmod(0o600)
-        fixture.chown(uid, gid)
+        set_fixture_ownership(fixture, uid, gid)
         fixture.chmod(0o700)
         env = safe_environment({
             "HOME": str(fixture),
@@ -584,7 +588,7 @@ def php_compatibility(php_bins: dict[str, str]) -> None:
     files = tracked_php()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-user.", dir="/run"))
     try:
-        fixture.chown(uid, gid)
+        set_fixture_ownership(fixture, uid, gid)
         fixture.chmod(0o700)
         env = safe_environment({"HOME": str(fixture), "TMPDIR": str(fixture)})
         for version, binary in php_bins.items():

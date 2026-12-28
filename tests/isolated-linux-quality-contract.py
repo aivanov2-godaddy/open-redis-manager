@@ -7,6 +7,7 @@ import runpy
 import re
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,10 @@ def complete_inventory(name: str, paths: list[str], expected: set[str]) -> None:
 
 def main() -> None:
     state = runpy.run_path(str(RUNNER))
+    fixture_path = ROOT / "tests" / "isolated-linux-quality-contract.py"
+    with mock.patch.object(state["os"], "chown", create=True) as chown:
+        state["set_fixture_ownership"](fixture_path, 1234, 5678)
+        chown.assert_called_once_with(fixture_path, 1234, 5678)
     ordinary_perl = list(state["PERL_FIXTURES"])
     broker_cases = list(state["PERL_REAL_BROKER_FIXTURES"])
     all_perl = ordinary_perl + [path for path, _ in broker_cases] + [state["LIVE_PERL_FIXTURE"]]
