@@ -5,8 +5,12 @@ set -Eeuo pipefail
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../packaging" && pwd -P)/lib.sh"
 source "$ORM_PACKAGE_ROOT/release-lib.sh"
-grep -Fxq 'ReadWritePaths=/etc/orm-instances /var/lib/orm-instances -/var/lib/orm-events' "$ORM_PACKAGE_ROOT/systemd/orm-broker.service" || {
+grep -Fxq 'ReadWritePaths=/etc/orm-instances /var/lib/orm-instances -/var/lib/orm-events /var/lib/orm-backup-rate' "$ORM_PACKAGE_ROOT/systemd/orm-broker.service" || {
     printf 'broker writable paths must be limited to ORM instance and provider event state.\n' >&2
+    exit 1
+}
+grep -Fxq 'StateDirectory=orm-backup-rate' "$ORM_PACKAGE_ROOT/systemd/orm-broker.service" || {
+    printf 'broker must preserve its root-private backup cooldown state across restarts.\n' >&2
     exit 1
 }
 grep -Fxq 'ReadWritePaths=-/var/lib/orm-events' "$ORM_PACKAGE_ROOT/systemd/orm-provider-events.service" || {

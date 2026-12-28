@@ -112,7 +112,10 @@ sub _valid_record {
     return 0 if ref($planned) ne 'ARRAY' || @{$planned} != @{$r->{retire}}
         || (grep { $planned->[$_] ne $r->{retire}->[$_] } 0 .. $#{$planned});
     my $dir = $self->_directory_identity() or return 0;
-    return $r->{directory_dev} == $dir->[0] && $r->{directory_ino} == $dir->[1] ? 1 : 0;
+    # Compare decimal identity text exactly. Numeric comparison can round a
+    # large inode and accidentally accept a different directory.
+    return "$r->{directory_dev}" eq "$dir->[0]"
+        && "$r->{directory_ino}" eq "$dir->[1]" ? 1 : 0;
 }
 
 sub read {
@@ -143,13 +146,31 @@ sub read {
     return ($record, 'valid');
 }
 
+sub _next_directory_entry {
+    my ($self, $dir) = @_;
+    return scalar(readdir($dir));
+}
+
 sub status {
     my ($self, $allowed_restore_stage) = @_;
     return 'unsafe' if !$self->_directory_identity();
     opendir(my $dir, $self->{directory}) or return 'unsafe';
-    my @names = readdir($dir);
-    closedir($dir) or return 'unsafe';
-    return 'unsafe' if @names > 32;
+    my @names;
+    while (1) {
+        $! = 0;
+        my $name = $self->_next_directory_entry($dir);
+        if (!defined($name)) {
+            my $read_error = 0 + $!;
+            my $closed = closedir($dir);
+            return 'unsafe' if $read_error || !$closed;
+            last;
+        }
+        push @names, $name;
+        if (@names > 32) {
+            closedir($dir);
+            return 'unsafe';
+        }
+    }
     my $residue = grep {
         /\A(?:$STAGE|[.]retired-$ID|[.]backup-txn-[0-9]{1,10}-[a-f0-9]{8}[.]tmp)\z/
             || (/\A[.](?:restore|rollback)-[0-9]{1,10}-[a-f0-9]{8}[.]tmp\z/
