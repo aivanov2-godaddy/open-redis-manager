@@ -76,10 +76,14 @@ Git worktree. The runner verifies that its directory chain and tracked files
 cannot be written by the guest's unprivileged `nobody` account. The source
 suite and PHP compatibility checks run as that account with private homes in
 `/run`. The source suite uses a guest-local Git config that trusts only the
-exact root-owned checkout. Its private pre-commit and XDG caches live in a
-checked, executable `/tmp` guest fixture; `/run` remains `noexec`. The runner
-removes only its scoped fixtures after the source suite. Packaging and broker
-fixtures run as root only after the guest preflight.
+exact root-owned checkout. It runs from a separate writable, no-hardlink clone
+of the attested commit inside a checked, executable `/tmp` guest fixture. The
+runner verifies the clone's exact HEAD and tree, cleanliness, ownership, and
+lack of linked tracked files and Git objects before and after source checks.
+Its private pre-commit and XDG caches also live in that fixture; `/run` remains
+`noexec`. The runner removes only its scoped fixtures after the source suite.
+The primary checkout remains root-owned and read-only to `nobody`. Packaging
+and broker fixtures run as root only after the guest preflight.
 
 For a current-`main` baseline, clone and check out the exact reviewed main
 commit in the guest. Record `git rev-parse HEAD HEAD^{tree}` and compare both

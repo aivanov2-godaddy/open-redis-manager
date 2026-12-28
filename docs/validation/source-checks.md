@@ -9,6 +9,7 @@ python scripts/check-source.py
 
 The command runs `pre-commit run --all-files`, the release line-ending and
 approved cPanel icon checks, the isolated-runner fixture inventory contract,
+the detached no-hardlink Git clone contract,
 syntax checks for every tracked shell and Perl file, 34 explicitly allowlisted
 PHP contracts, and `git diff --check`. It
 executes no installer, updater, account, service, or live backend command.

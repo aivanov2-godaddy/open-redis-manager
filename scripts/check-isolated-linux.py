@@ -223,12 +223,13 @@ def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None,
             announce: bool = True, forbid_tap_skip: bool = False,
-            uid: int | None = None, gid: int | None = None) -> str:
+            uid: int | None = None, gid: int | None = None,
+            cwd: Path | None = None) -> str:
     """Run a fixed argv in a new process group; never interpolate shell input."""
     try:
         process = subprocess.Popen(
             args,
-            cwd=ROOT,
+            cwd=ROOT if cwd is None else cwd,
             env=env or safe_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -583,7 +584,43 @@ def remove_unprivileged_fixture(root: Path, parent: Path, prefix: str, uid: int)
     shutil.rmtree(root)
 
 
-def source_suite_unprivileged() -> None:
+def verify_unprivileged_clone(checkout: Path, head: str, tree: str,
+                              uid: int, gid: int, env: dict[str, str]) -> None:
+    info = checkout.lstat()
+    git_dir = checkout / ".git"
+    git_info = git_dir.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or not stat.S_IMODE(info.st_mode) & 0o200
+            or not stat.S_ISDIR(git_info.st_mode) or git_info.st_uid != uid):
+        raise GateError("private source clone is not an owned writable full checkout")
+    alternates = git_dir / "objects/info/alternates"
+    if alternates.exists() or alternates.is_symlink():
+        raise GateError("private source clone borrows Git objects")
+    for path in (git_dir / "objects").rglob("*"):
+        object_info = path.lstat()
+        if stat.S_ISLNK(object_info.st_mode) or (stat.S_ISREG(object_info.st_mode)
+                                                 and object_info.st_nlink != 1):
+            raise GateError("private source clone has linked Git objects")
+    for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
+        source = (ROOT / os.fsdecode(relative)).lstat()
+        copy = (checkout / os.fsdecode(relative)).lstat()
+        if (not stat.S_ISREG(copy.st_mode) or copy.st_uid != uid or copy.st_nlink != 1
+                or not stat.S_IMODE(copy.st_mode) & 0o200
+                or (source.st_dev, source.st_ino) == (copy.st_dev, copy.st_ino)):
+            raise GateError("private source clone has an unwritable or linked tracked file")
+    if command("private source clone cleanliness", ["git", "status", "--porcelain=v1",
+                                                     "--untracked-files=all"], cwd=checkout,
+               uid=uid, gid=gid, env=env, announce=False).strip():
+        raise GateError("private source clone is dirty")
+    actual_head = command("private source clone HEAD", ["git", "rev-parse", "HEAD"],
+                          cwd=checkout, uid=uid, gid=gid, env=env, announce=False).strip()
+    actual_tree = command("private source clone tree", ["git", "rev-parse", "HEAD^{tree}"],
+                          cwd=checkout, uid=uid, gid=gid, env=env, announce=False).strip()
+    if (actual_head, actual_tree) != (head, tree):
+        raise GateError("private source clone differs from attested source")
+
+
+def source_suite_unprivileged(head: str, tree: str) -> None:
     uid, gid = require_unprivileged_source()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
     cache_fixture = None
@@ -614,10 +651,19 @@ def source_suite_unprivileged() -> None:
             "XDG_CACHE_HOME": str(cache_fixture / "cache"),
             "PRE_COMMIT_HOME": str(cache_fixture / "pre-commit"),
             "PYTHONDONTWRITEBYTECODE": "1",
-            "GIT_OPTIONAL_LOCKS": "0",
         })
-        command("local source suite", [sys.executable, "scripts/check-source.py"],
-                timeout=1200, uid=uid, gid=gid, env=env)
+        checkout = cache_fixture / "checkout"
+        command("private source clone", ["git", "clone", "--no-local", "--no-hardlinks",
+                                         "--no-checkout", "--", str(ROOT), str(checkout)],
+                timeout=600, uid=uid, gid=gid, env=env, cwd=cache_fixture)
+        command("private source checkout", ["git", "checkout", "--detach", head],
+                timeout=180, uid=uid, gid=gid, env=env, cwd=checkout)
+        verify_unprivileged_clone(checkout, head, tree, uid, gid, env)
+        command("local source suite", [sys.executable, str(checkout / "scripts/check-source.py")],
+                timeout=1200, uid=uid, gid=gid, env=env, cwd=checkout)
+        verify_unprivileged_clone(checkout, head, tree, uid, gid, env)
+        if source_identity() != (head, tree):
+            raise GateError("attested primary source changed during source checks")
     finally:
         try:
             if cache_fixture is not None:
@@ -803,7 +849,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     check_local_docker(mounts)
     print(f"SOURCE HEAD {head} TREE {tree} GUEST {guest}; raw logs stay private")
     CURRENT_GROUP = "source"
-    source_suite_unprivileged()
+    source_suite_unprivileged(head, tree)
     CURRENT_GROUP = "php"
     php_compatibility(php_bins)
     CURRENT_GROUP = "perl"
