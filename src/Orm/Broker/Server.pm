@@ -17,6 +17,7 @@ use Orm::Broker::InstanceManager;
 use Orm::Broker::FleetInventory;
 use Orm::Broker::MaintenanceWorker;
 use Orm::Broker::MaintenanceDenialAudit;
+use Orm::Broker::FleetBackupJobStore;
 use Orm::Broker::ProviderPolicy;
 use Orm::Broker::ProviderEventConfig;
 use Orm::Broker::ProviderEventQueue;
@@ -67,6 +68,7 @@ sub run {
         instance_manager => $instance_manager,
         provider_policy => $provider_policy,
     );
+    my $fleet_backup_job_store = Orm::Broker::FleetBackupJobStore->new();
     # Hold shared admission from before bind through listener validation. This
     # fences systemd restarts across the socket creation window.
     my $server = _with_maintenance_admission(
@@ -286,7 +288,7 @@ sub run {
                 }
                 my $limit = $request->{operation} eq 'identity'
                     ? $IDENTITY_RATE_LIMIT_PER_SECOND
-                    : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.backup.plan' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
+                    : $request->{operation} eq 'fleet.list' || $request->{operation} eq 'fleet.search' || $request->{operation} eq 'fleet.backup.plan' || $request->{operation} eq 'fleet.backup.job.status' || $request->{operation} eq 'fleet.summary' || $request->{operation} eq 'fleet.summary.v2' || $request->{operation} eq 'fleet.summary.v3' || $request->{operation} eq 'fleet.history'
                         || $request->{operation} =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/
                         || $request->{operation} eq 'fleet.diagnostics' || $request->{operation} eq 'fleet.support_export'
                         || $request->{operation} eq 'fleet.transport.status'
@@ -303,6 +305,7 @@ sub run {
                         || $request->{operation} eq 'fleet.settings.apply'
                         || $request->{operation} eq 'fleet.backup.create'
                         || $request->{operation} eq 'fleet.backup.restore'
+                        || $request->{operation} eq 'fleet.backup.job.submit'
                         || $request->{operation} =~ /\Afleet\.backup\.batch\./
                         || $request->{operation} eq 'fleet.auto_provision'
                         || $request->{operation} eq 'fleet.account_removed'
@@ -319,11 +322,11 @@ sub run {
                         || $request->{operation} eq 'fleet.settings.apply'
                         || $request->{operation} eq 'fleet.migration.preflight' ? 5
                     : $request->{operation} eq 'fleet.support_export' ? 10
-                    : $request->{operation} eq 'fleet.maintenance.start' ? 5
+                    : ($request->{operation} eq 'fleet.maintenance.start' || $request->{operation} eq 'fleet.backup.job.submit') ? 5
                     : $request->{operation} eq 'fleet.recovery.scan' ? 15
                     : ($request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
                     || $request->{operation} eq 'fleet.recovery.repair') ? 60 : 1;
-                my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.maintenance\.(?:start|next|cancel)|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.transport\.status|fleet\.settings\.(?:preview|apply)|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
+                my $root_read = _root_operation_allowed($request->{operation});
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
                 if (!_rate_allowed(\%rates, $peer_uid, $now, $limit, $root_read, $rate_window, $rate_bucket)) {
                     if ($maintenance_request) {
@@ -423,7 +426,7 @@ sub run {
                 }
                 my $response = Orm::Broker::Handler->handle_frame(
                     $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
-                    $event_config, $event_queue, $event_emitter
+                    $event_config, $event_queue, $event_emitter, $fleet_backup_job_store
                 );
                 close($admission_lock);
                 _write_and_close_encoded($selector, \%clients, $fd, $response);
@@ -626,6 +629,12 @@ sub _maintenance_startup_authorized {
     return 1;
 }
 
+sub _root_operation_allowed {
+    my ($operation) = @_;
+    return 0 if !defined($operation) || ref($operation);
+    return $operation =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.maintenance\.(?:start|next|cancel)|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.transport\.status|fleet\.settings\.(?:preview|apply)|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore|job\.(?:submit|status))|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
+}
+
 sub _rate_allowed {
     my ($rates, $uid, $now, $limit, $allow_root, $window_seconds, $bucket) = @_;
     $window_seconds = 1 if !defined($window_seconds) || $window_seconds < 1;
@@ -677,6 +686,8 @@ sub _rate_bucket_for {
     return 'fleet.list' if $operation eq 'fleet.search';
     return 'fleet.backup.plan' if $operation eq 'fleet.backup.plan';
     return 'fleet.transport.status:' . $username if $operation eq 'fleet.transport.status';
+    return 'fleet.backup.job.submit' if $operation eq 'fleet.backup.job.submit';
+    return 'fleet.backup.job.status' if $operation eq 'fleet.backup.job.status';
     return 'fleet.summary' if $operation eq 'fleet.summary' || $operation eq 'fleet.summary.v2' || $operation eq 'fleet.summary.v3';
     return 'fleet.history' if $operation eq 'fleet.history';
     return 'fleet.maintenance' if $operation =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/;

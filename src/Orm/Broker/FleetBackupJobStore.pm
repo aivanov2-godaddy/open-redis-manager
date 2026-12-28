@@ -10,12 +10,14 @@ use JSON::PP ();
 use Scalar::Util qw(refaddr);
 
 my $SCHEMA = 'orm-fleet-backup-job-v1';
+my $REPLAY_SCHEMA = 'orm-fleet-backup-job-v2';
 my $INDEX_SCHEMA = 'orm-fleet-backup-index-v1';
 my $NAMES_SCHEMA = 'orm-fleet-backup-names-v1';
 my $INVENTORY_SCHEMA = 'orm-fleet-backup-inventory-v1';
 my $PROGRESS_SCHEMA = 'orm-fleet-backup-progress-v1';
 my $OUTCOMES_SCHEMA = 'orm-fleet-backup-outcomes-v1';
 my $ID = qr/[a-f0-9]{32}/;
+my $REQUEST_WINDOW = 15 * 60;
 my $ACCOUNT = qr/[a-zA-Z0-9_-]{1,16}/;
 my $DIGEST = qr/[a-f0-9]{64}/;
 my $MAX_NAMES = 10_000;
@@ -37,6 +39,10 @@ sub new {
     return bless { directory => $args{directory} // '/var/cpanel/orm/fleet-backup-jobs',
         worker_tokens => {} }, $class;
 }
+
+# A newer broker must check this before submit: an older Store silently ignores
+# extra create_job arguments and would otherwise enqueue without a replay key.
+sub supports_idempotent_submit { return 1 }
 
 sub _exact_keys {
     my ($value, @keys) = @_;
@@ -68,14 +74,22 @@ sub _valid_counts {
 
 sub _valid_record {
     my ($record) = @_;
-    return 0 if !_exact_keys($record, qw(schema id state created updated names_sha256 inventory_sha256 outcomes_sha256 counts))
-        || ($record->{schema} // '') ne $SCHEMA
+    my $schema = ref($record) eq 'HASH' ? ($record->{schema} // '') : '';
+    my @keys = qw(schema id state created updated names_sha256 inventory_sha256 outcomes_sha256 counts);
+    return 0 if $schema ne $SCHEMA && $schema ne $REPLAY_SCHEMA;
+    push @keys, qw(request_id issued_at) if $schema eq $REPLAY_SCHEMA;
+    return 0 if !_exact_keys($record, @keys)
         || ($record->{id} // '') !~ /\A$ID\z/
         || ($record->{state} // '') !~ /\A(?:queued|inventory|ready|running|complete|partial|unknown)\z/
         || !_uint($record->{created}, 9_999_999_999)
         || !_uint($record->{updated}, 9_999_999_999)
         || $record->{updated} < $record->{created}
         || !_valid_counts($record->{counts});
+    return 0 if $schema eq $REPLAY_SCHEMA
+        && (ref($record->{request_id}) || ($record->{request_id} // '') !~ /\A$ID\z/
+            || !_uint($record->{issued_at}, 9_999_999_999)
+            || $record->{issued_at} > $record->{created}
+            || $record->{created} - $record->{issued_at} > $REQUEST_WINDOW);
     my $state = $record->{state};
     return 0 if defined($record->{names_sha256}) && (ref($record->{names_sha256}) || $record->{names_sha256} !~ /\A$DIGEST\z/);
     return 0 if defined($record->{inventory_sha256}) && (ref($record->{inventory_sha256}) || $record->{inventory_sha256} !~ /\A$DIGEST\z/);
@@ -415,11 +429,14 @@ sub _audit_locked {
         $allowed{'worker.lock'} = 1;
     }
     my %jobs;
+    my %requests;
     my @ids = (defined($index->{active}) ? ($index->{active}) : (), @{$index->{history}});
     for my $id (@ids) {
         my ($record, $record_state) = $self->_read_json("job-$id.json", $MAX_RECORD);
         return (undef, 'unsafe') if $record_state ne 'valid' || !_valid_record($record)
             || $record->{id} ne $id;
+        return (undef, 'unsafe') if $record->{schema} eq $REPLAY_SCHEMA
+            && $requests{$record->{request_id}}++;
         return (undef, 'unsafe') if $id eq ($index->{active} // '')
             && $record->{state} =~ /\A(?:complete|partial|unknown)\z/;
         return (undef, 'unsafe') if $id ne ($index->{active} // '')
@@ -553,10 +570,29 @@ sub _worker_token_held {
 }
 
 sub create_job {
-    my ($self) = @_;
+    my ($self, @request) = @_;
+    return (undef, 'invalid') if @request && @request != 2;
+    my ($request_id, $issued_at) = @request;
+    return (undef, 'invalid') if @request
+        && (!defined($request_id) || ref($request_id) || $request_id !~ /\A$ID\z/
+            || !_uint($issued_at, 9_999_999_999));
     return $self->_with_lock(1, sub {
         my ($store, $state) = $self->_audit_locked(1);
         return (undef, $state) if $state ne 'valid';
+        if (@request) {
+            my @ids = (defined($store->{index}{active}) ? ($store->{index}{active}) : (),
+                @{$store->{index}{history}});
+            for my $id (@ids) {
+                my $record = $store->{jobs}{$id}{record};
+                next if $record->{schema} ne $REPLAY_SCHEMA
+                    || $record->{request_id} ne $request_id;
+                return (undef, 'invalid') if $record->{issued_at} != $issued_at;
+                return ($record, 'valid');
+            }
+        }
+        my $now = time();
+        return (undef, 'invalid') if @request
+            && ($issued_at > $now || $now - $issued_at > $REQUEST_WINDOW);
         return (undef, 'active') if defined($store->{index}{active});
         return (undef, 'capacity') if @{$store->{index}{history}} >= $MAX_HISTORY;
         for my $id (@{$store->{index}{history}}) {
@@ -567,11 +603,15 @@ sub create_job {
         }
         my $id = _random_id() // return (undef, 'unsafe');
         return (undef, 'unsafe') if exists($store->{jobs}{$id});
-        my $now = time();
-        my $record = { schema => $SCHEMA, id => $id, state => 'queued', created => $now,
+        my $record = { schema => (@request ? $REPLAY_SCHEMA : $SCHEMA),
+            id => $id, state => 'queued', created => $now,
             updated => $now, names_sha256 => undef, inventory_sha256 => undef,
             outcomes_sha256 => undef,
             counts => _empty_counts() };
+        if (@request) {
+            $record->{request_id} = $request_id;
+            $record->{issued_at} = 0 + $issued_at;
+        }
         return (undef, 'unsafe') if !$self->_write_json("job-$id.json", $record, $MAX_RECORD);
         $store->{index}{active} = $id;
         return (undef, 'unsafe') if !$self->_write_json('index.json', $store->{index}, $MAX_INDEX);
