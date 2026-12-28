@@ -44,6 +44,7 @@ chmod 0755 "$package/bin/orm-maintenance-journal.pl" "$package/bin/orm-maintenan
 # coordinator metadata. This catches guard comparisons that omit a stat field.
 wrapper="$root/wrapper"
 install -d -o root -g root -m 0755 "$wrapper/packaging" "$wrapper/bin"
+install -d -o root -g root -m 0700 "$root/updates"
 cp -- "$repo_root/packaging/maintain-release.sh" "$wrapper/packaging/maintain-release.sh"
 cat >"$wrapper/packaging/lib.sh" <<'SH'
 ORM_3RDPARTY="$ORM_MAINTENANCE_TEST_ROOT/wrapper"
@@ -51,15 +52,36 @@ ORM_PERL=/usr/bin/perl
 ORM_UPDATE_STATE_ROOT="$ORM_MAINTENANCE_TEST_ROOT/updates"
 orm_die() { printf 'ORM installer: %s\n' "$*" >&2; exit 1; }
 orm_acquire_lifecycle_lock() { :; }
-orm_prepare_maintenance_admission() { :; }
+orm_no_unresolved_uninstall_timer_journal() {
+    : >"$ORM_MAINTENANCE_TEST_ROOT/journal-guard-called"
+    [[ -d "$ORM_UPDATE_STATE_ROOT" && ! -L "$ORM_UPDATE_STATE_ROOT" \
+        && "$(stat -c '%u:%g:%a' -- "$ORM_UPDATE_STATE_ROOT")" == 0:0:700 ]] || return 1
+    local entry
+    for entry in "$ORM_UPDATE_STATE_ROOT"/uninstall-timer-journal* "$ORM_UPDATE_STATE_ROOT"/uninstall-transaction*; do
+        [[ ! -e "$entry" && ! -L "$entry" ]] || return 1
+    done
+}
+orm_prepare_maintenance_admission() { : >"$ORM_MAINTENANCE_TEST_ROOT/admission-called"; }
 SH
 cat >"$wrapper/bin/orm-maintenance-coordinator.pl" <<'PL'
 print "coordinator reached\n";
 PL
 chmod 0755 "$wrapper/packaging/maintain-release.sh" "$wrapper/bin/orm-maintenance-coordinator.pl"
+: >"$root/updates/uninstall-timer-journal"
+if ORM_MAINTENANCE_TEST_ROOT="$root" bash "$wrapper/packaging/maintain-release.sh" \
+    44444444444444444444444444444444 >"$root/journal-denial.log" 2>&1; then
+    printf 'maintenance wrapper accepted an unresolved uninstall timer journal.\n' >&2
+    exit 1
+fi
+[[ -f "$root/journal-guard-called" && ! -e "$root/admission-called" ]] \
+    && grep -Fq 'unresolved uninstall timer journal' "$root/journal-denial.log" \
+    && ! grep -Fq 'coordinator reached' "$root/journal-denial.log" \
+    || { printf 'maintenance wrapper did not deny before admission and coordinator execution.\n' >&2; exit 1; }
+rm -- "$root/updates/uninstall-timer-journal" "$root/journal-guard-called"
 wrapper_output="$(ORM_MAINTENANCE_TEST_ROOT="$root" bash "$wrapper/packaging/maintain-release.sh" \
     44444444444444444444444444444444)"
-[[ "$wrapper_output" == 'coordinator reached' ]]
+[[ "$wrapper_output" == 'coordinator reached' && -f "$root/journal-guard-called" \
+    && -f "$root/admission-called" ]]
 
 cat >"$package/packaging/lib.sh" <<'SH'
 orm_validate_install_manifest() { [[ -f "$1" ]]; }
