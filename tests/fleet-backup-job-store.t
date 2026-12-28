@@ -47,6 +47,7 @@ ok(!$valid_inventory->([$eligible, { %$skipped, reason => 'metadata_unsafe' }], 
 my $counts = { map { $_ => 0 } qw(discovered eligible skipped unknown pending completed failed in_progress malformed cap_exceeded) };
 my $queued = { schema => 'orm-fleet-backup-job-v1', id => $id, state => 'queued',
     created => 1, updated => 1, names_sha256 => undef, inventory_sha256 => undef,
+    outcomes_sha256 => undef,
     counts => $counts };
 ok($valid_record->($queued), 'minimal queued record accepted');
 ok(!$valid_record->({ %$queued, secret => 'no' }), 'unknown record field rejected');
