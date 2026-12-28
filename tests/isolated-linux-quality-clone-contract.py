@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import os
+import runpy
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 
 ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
@@ -47,6 +51,27 @@ def main() -> None:
             raise SystemExit("detached source clone is dirty")
         if (clone / ".git/objects/info/alternates").exists():
             raise SystemExit("detached source clone borrows objects")
+        state = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                                   "scripts/check-isolated-linux.py"))
+        verify_objects = state["verify_unprivileged_objects"]
+        git_dir = clone / ".git"
+        objects = git_dir / "objects"
+        object_uid = objects.lstat().st_uid
+        verify_objects(git_dir, object_uid)
+        real_lstat = Path.lstat
+        for unsafe in (objects, objects / "info"):
+            def substituted_lstat(path: Path) -> object:
+                if path == unsafe:
+                    return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=object_uid)
+                return real_lstat(path)
+
+            with mock.patch.object(Path, "lstat", substituted_lstat):
+                try:
+                    verify_objects(git_dir, object_uid)
+                except state["GateError"]:
+                    pass
+                else:
+                    raise SystemExit("linked Git object directory was accepted")
         for path in (clone / ".git/objects").rglob("*"):
             if path.is_file() and path.stat().st_nlink != 1:
                 raise SystemExit("detached source clone has hardlinked objects")

@@ -584,6 +584,25 @@ def remove_unprivileged_fixture(root: Path, parent: Path, prefix: str, uid: int)
     shutil.rmtree(root)
 
 
+def verify_unprivileged_objects(git_dir: Path, uid: int) -> None:
+    objects = git_dir / "objects"
+    info = objects / "info"
+    for path, parent in ((objects, git_dir), (info, objects)):
+        details = path.lstat()
+        if (not stat.S_ISDIR(details.st_mode) or details.st_uid != uid
+                or path.resolve(strict=True).parent != parent.resolve(strict=True)):
+            raise GateError("private source clone has an unsafe Git object directory")
+    alternates = info / "alternates"
+    if alternates.exists() or alternates.is_symlink():
+        raise GateError("private source clone borrows Git objects")
+    for path in objects.rglob("*"):
+        details = path.lstat()
+        if ((not stat.S_ISDIR(details.st_mode) and not stat.S_ISREG(details.st_mode))
+                or details.st_uid != uid
+                or (stat.S_ISREG(details.st_mode) and details.st_nlink != 1)):
+            raise GateError("private source clone has linked or unsafe Git objects")
+
+
 def verify_unprivileged_clone(checkout: Path, head: str, tree: str,
                               uid: int, gid: int, env: dict[str, str]) -> None:
     info = checkout.lstat()
@@ -593,14 +612,7 @@ def verify_unprivileged_clone(checkout: Path, head: str, tree: str,
             or not stat.S_IMODE(info.st_mode) & 0o200
             or not stat.S_ISDIR(git_info.st_mode) or git_info.st_uid != uid):
         raise GateError("private source clone is not an owned writable full checkout")
-    alternates = git_dir / "objects/info/alternates"
-    if alternates.exists() or alternates.is_symlink():
-        raise GateError("private source clone borrows Git objects")
-    for path in (git_dir / "objects").rglob("*"):
-        object_info = path.lstat()
-        if stat.S_ISLNK(object_info.st_mode) or (stat.S_ISREG(object_info.st_mode)
-                                                 and object_info.st_nlink != 1):
-            raise GateError("private source clone has linked Git objects")
+    verify_unprivileged_objects(git_dir, uid)
     for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
         source = (ROOT / os.fsdecode(relative)).lstat()
         copy = (checkout / os.fsdecode(relative)).lstat()

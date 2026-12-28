@@ -78,8 +78,9 @@ suite and PHP compatibility checks run as that account with private homes in
 `/run`. The source suite uses a guest-local Git config that trusts only the
 exact root-owned checkout. It runs from a separate writable, no-hardlink clone
 of the attested commit inside a checked, executable `/tmp` guest fixture. The
-runner verifies the clone's exact HEAD and tree, cleanliness, ownership, and
-lack of linked tracked files and Git objects before and after source checks.
+runner verifies the clone's exact HEAD and tree, cleanliness, ownership, Git
+object directory confinement, and lack of linked tracked files and objects
+before and after source checks.
 Its private pre-commit and XDG caches also live in that fixture; `/run` remains
 `noexec`. The runner removes only its scoped fixtures after the source suite.
 The primary checkout remains root-owned and read-only to `nobody`. Packaging
