@@ -1,5 +1,6 @@
 use strict;
 use warnings;
+use Errno qw(EIO);
 use Fcntl qw(:mode);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -141,6 +142,18 @@ sub fixture {
     });
 }
 
+sub fail_removed_scan_after {
+    my ($manager, $directory, $first_name) = @_;
+    my $reads = 0;
+    $manager->{removed_readdir_call} = sub {
+        my ($handle, $opened_directory) = @_;
+        return scalar(readdir($handle)) if $opened_directory ne $directory;
+        return $first_name if $reads++ == 0;
+        $! = EIO;
+        return undef;
+    };
+}
+
 {
     package Local::RemovalResolver;
     sub username_in_use {
@@ -200,6 +213,53 @@ my $cross_config = $cross_config_manager->remove_removed_account($cross_config_p
 ok(!$cross_config->{success} && $cross_config->{error} eq 'storage_unavailable'
     && -f $cross_config_paths->{redis_conf} && -f $cross_config_paths->{manifest},
     'refuse a configuration file whose device differs from its account directory');
+
+my ($data_eio_manager, $data_eio_state, $data_eio_paths) = fixture('data-read-error');
+my $data_eio_file = File::Spec->catfile($data_eio_paths->{data_dir}, 'dump.rdb');
+fail_removed_scan_after($data_eio_manager, $data_eio_paths->{data_dir}, 'dump.rdb');
+my $data_eio = $data_eio_manager->remove_removed_account($data_eio_paths->{account});
+ok(!$data_eio->{success} && $data_eio->{error} eq 'storage_unavailable'
+    && -f $data_eio_file && -f $data_eio_paths->{manifest} && -f $data_eio_paths->{redis_conf},
+    'data directory read error retains every file and the manifest');
+delete $data_eio_manager->{removed_readdir_call};
+my $data_retry = $data_eio_manager->remove_removed_account($data_eio_paths->{account});
+ok($data_retry->{success} && $data_retry->{outcome} eq 'removed',
+    'data cleanup succeeds on retry after the read error clears');
+
+my ($backup_eio_manager, $backup_eio_state, $backup_eio_paths) = fixture('backup-read-error');
+my $backup_eio_root = File::Spec->catdir($backup_eio_paths->{data_root}, '.orm-backups');
+my $backup_eio_dir = File::Spec->catdir($backup_eio_root, $backup_eio_paths->{account});
+mkdir($backup_eio_root, 0750) or die "mkdir $backup_eio_root: $!";
+mkdir($backup_eio_dir, 0750) or die "mkdir $backup_eio_dir: $!";
+chmod(0750, $backup_eio_root) && chown($owner_uid, $owner_gid, $backup_eio_root)
+    or die "secure $backup_eio_root: $!";
+chmod(0750, $backup_eio_dir) && chown($owner_uid, $owner_gid, $backup_eio_dir)
+    or die "secure $backup_eio_dir: $!";
+my $backup_eio_name = 'snapshot-1796080184-deadbeef.rdb';
+my $backup_eio_file = File::Spec->catfile($backup_eio_dir, $backup_eio_name);
+write_owned_file($backup_eio_file, "fixture backup\n", 0640, $owner_uid, $owner_gid);
+fail_removed_scan_after($backup_eio_manager, $backup_eio_dir, $backup_eio_name);
+my $backup_eio = $backup_eio_manager->remove_removed_account($backup_eio_paths->{account});
+ok(!$backup_eio->{success} && $backup_eio->{error} eq 'storage_unavailable'
+    && -f $backup_eio_file
+    && -f File::Spec->catfile($backup_eio_paths->{data_dir}, 'dump.rdb')
+    && -f $backup_eio_paths->{manifest},
+    'backup directory read error retains the backup, data, and manifest');
+delete $backup_eio_manager->{removed_readdir_call};
+my $backup_retry = $backup_eio_manager->remove_removed_account($backup_eio_paths->{account});
+ok($backup_retry->{success} && $backup_retry->{outcome} eq 'removed',
+    'backup cleanup succeeds on retry after the read error clears');
+
+my ($config_eio_manager, $config_eio_state, $config_eio_paths) = fixture('config-read-error');
+fail_removed_scan_after($config_eio_manager, $config_eio_paths->{config_dir}, 'manifest.json');
+my $config_eio = $config_eio_manager->remove_removed_account($config_eio_paths->{account});
+ok(!$config_eio->{success} && $config_eio->{error} eq 'storage_unavailable'
+    && -f $config_eio_paths->{manifest} && -f $config_eio_paths->{redis_conf},
+    'config directory read error retains the manifest and configuration');
+delete $config_eio_manager->{removed_readdir_call};
+my $config_retry = $config_eio_manager->remove_removed_account($config_eio_paths->{account});
+ok($config_retry->{success} && $config_retry->{outcome} eq 'removed',
+    'config cleanup succeeds on retry after the read error clears');
 
 my ($cross_backup_manager, $cross_backup_state, $cross_backup_paths) = fixture('cross-device-backup');
 my $backup_root = File::Spec->catdir($cross_backup_paths->{data_root}, '.orm-backups');
@@ -292,6 +352,22 @@ ok(!$process_failed->{success} && $process_failed->{error} eq 'service_unavailab
     'make remaining files private before returning for a lingering UID process');
 
 my ($unknown_manager, $unknown_state, $unknown_paths) = fixture('unknown-tree');
+my ($journal_manager, $journal_state, $journal_paths) = fixture('unresolved-backup');
+my $journal_root = File::Spec->catdir($journal_paths->{data_root}, '.orm-backups');
+my $journal_account = File::Spec->catdir($journal_root, $journal_paths->{account});
+mkdir($journal_root, 0711) or die "mkdir backup root: $!";
+mkdir($journal_account, 0750) or die "mkdir backup account: $!";
+chown($owner_uid, $owner_gid, $journal_root) && chmod(0711, $journal_root)
+    or die "secure backup root: $!";
+chown($owner_uid, $owner_gid, $journal_account) && chmod(0750, $journal_account)
+    or die "secure backup account: $!";
+write_owned_file(File::Spec->catfile($journal_account, '.backup-transaction.json'),
+    "{\"schema\":\"interrupted\"}\n", 0600, $owner_uid, $owner_uid);
+my $journal_removed = $journal_manager->remove_removed_account($journal_paths->{account});
+ok(!$journal_removed->{success} && $journal_removed->{error} eq 'storage_unavailable'
+    && -f File::Spec->catfile($journal_paths->{data_dir}, 'dump.rdb')
+    && -f $journal_paths->{manifest},
+    'unresolved backup journal blocks account removal before deleting Redis data or manifest');
 my $nested = File::Spec->catdir($unknown_paths->{data_dir}, 'unexpected');
 mkdir($nested, 0700) or die "mkdir $nested: $!";
 chmod(0700, $nested) && chown($owner_uid, $owner_gid, $nested) or die "secure $nested: $!";

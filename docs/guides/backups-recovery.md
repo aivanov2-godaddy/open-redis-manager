@@ -2,7 +2,32 @@
 
 ## Backup behavior
 
-The cPanel page creates, lists, downloads, and restores explicit RDB snapshots for the signed-in account. Root WHM can list up to three retained snapshots for displayed accounts and run a bounded batch create or restore for at most two running accounts on the current page. Each restore target must use a retained snapshot listed for that account. Operations run account by account and return separate outcomes, including partial success when one account fails. The broker stores snapshots in root-controlled per-account directories, validates their ownership and size, and keeps the newest three. A snapshot is not Redis persistence: ORM does not schedule backups or enable persistence. Transfer is limited to 128 MiB and 60 seconds. An unlimited or all-fleet batch is not supported, and disposable-host validation remains required.
+The cPanel page creates, lists, downloads, and restores explicit RDB snapshots for the signed-in account. Root WHM can list up to three retained snapshots for displayed accounts and run a bounded batch create or restore for at most two running accounts on the current page. Each restore target must use a retained snapshot listed for that account. Operations run account by account and return separate outcomes, including partial success when one account fails. The broker stores snapshots in root-controlled per-account directories, checks staged RDB ownership and size, and validates each new RDB with the installed backend's `redis-check-rdb` or `valkey-check-rdb` before publishing it. A missing trusted checker is reported as a validation-unavailable failure; an invalid RDB is rejected. ORM keeps at most three snapshots. A snapshot is not Redis persistence: ORM does not schedule backups or enable persistence. Transfer is limited to 128 MiB and 60 seconds. An unlimited or all-fleet batch is not supported, and disposable-host validation remains required.
+
+Backup creation writes a root-owned per-account transaction record before staging the RDB. If the broker or host stops during publication or retention, inspect the account's backup state before attempting another backup. Do not treat a failed or interrupted response as proof that no snapshot was created or that retention finished.
+
+If an account reports `backup_recovery_required`, the broker found an interrupted or inconsistent backup transaction or leftover backup/restore stage. Snapshot listing, creation, and restore are blocked for that account. The hosting operator must inspect the private transaction journal and snapshot files before reconciling them; repeating the request or deleting the journal blindly can discard the only recoverable copy. The root-only reconciliation command below handles only provable interrupted *backup creation* transactions. See the [backup transaction design](../design/backup-transaction.md).
+
+## Interrupted backup transaction reconciliation
+
+Run the installed command as root with the exact cPanel account name:
+
+```sh
+/usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl --preview ACCOUNT
+```
+
+The preview takes shared maintenance admission, then the instance and backup locks. It reads the existing locks without creating them, checks the active cPanel UID/GID and root-owned manifest, verifies the backup directory inode and the journal's planned snapshot, baseline, preserved restore snapshot, and exact precomputed retirement plan. It inventories only the expected files with strict ownership, mode, link count, size, content hashes, and the trusted backend RDB checker for bytes that would remain. It returns an opaque digest and zero or more permitted actions. A missing, malformed, or ambiguous journal or orphan restore/rollback stage provides no reconciliation action. The command does not start Redis, retry a backup, restore an RDB, or change account files in preview mode.
+
+If the preview offers `abort` or `finalize`, inspect the private backups and decide which result you intend. Confirm one action with the preview's exact digest:
+
+```sh
+/usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl --apply ACCOUNT abort DIGEST
+/usr/local/cpanel/3rdparty/orm/bin/orm-backup-recovery.pl --apply ACCOUNT finalize DIGEST
+```
+
+`abort` is available only while every baseline snapshot remains in its original place. It keeps all baseline snapshots and preserves any staged or newly published snapshot in a private quarantine. `finalize` requires the new snapshot and every snapshot that should remain to be present and checked. It preserves any excluded retired snapshot in that quarantine. The action reacquires all locks and recomputes the digest. A changed identity, inode, journal, file, validated manifest field, effective setting, or plan fails the confirmation. The command writes and syncs each excluded byte copy and a fixed private audit receipt before unlinking original excluded files. It archives and syncs the quarantine below the root-only backup recovery directory before removing the journal fence as the final step. Keep that archive for operator review; ORM does not delete it automatically.
+
+An interrupted apply can leave an `.active` quarantine directory or an archived receipt while the journal still exists. In that case the command does not resume or retry automatically. Preserve the journal and quarantine for manual inspection. Never remove an active directory, archive, or the journal simply to make the broker accept another backup. The command handles only active, identity-verified accounts; an account removed or reused during the attempt remains blocked. Test a new release on a disposable host before using reconciliation on customer backups.
 
 ## Whole-fleet backup planning boundary
 
