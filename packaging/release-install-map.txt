@@ -82,6 +82,8 @@ release_version|VERSION|/usr/local/cpanel/3rdparty/orm/VERSION|644
 release_preview|packaging/preview-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh|755
 release_apply|packaging/apply-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/apply-release.sh|755
 release_recover|packaging/recover-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-release.sh|755
+release_recover_uninstall_timer|packaging/recover-uninstall-timer.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh|755
+release_recover_uninstall|packaging/recover-uninstall.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh|755
 release_worker|bin/orm-update-worker.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-update-worker.pl|755
 release_maintenance_shell|packaging/maintain-release.sh|/usr/local/cpanel/3rdparty/orm/packaging/maintain-release.sh|755
 release_maintenance_coordinator|bin/orm-maintenance-coordinator.pl|/usr/local/cpanel/3rdparty/orm/bin/orm-maintenance-coordinator.pl|755

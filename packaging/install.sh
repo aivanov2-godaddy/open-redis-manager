@@ -9,6 +9,7 @@ fi
 [[ $# -eq 0 ]] || orm_die 'unexpected arguments.'
 orm_require_root_and_platform
 orm_acquire_lifecycle_lock "$0" "$@"
+orm_no_unresolved_uninstall_timer_journal || orm_die 'an unresolved uninstall timer journal requires explicit recovery or administrator review.'
 orm_no_retained_update_transaction || orm_die 'a retained or unverifiable signed update transaction requires recovery review before packaging operations.'
 orm_prepare_maintenance_admission || orm_die 'the persistent broker-maintenance admission state is unavailable or unsafe.'
 orm_native_install_is_idle || orm_die 'native package job state is active or unverified; review it before packaging operations.'

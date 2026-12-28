@@ -47,6 +47,10 @@ else
 fi
 
 orm_acquire_lifecycle_lock "$0" "$@"
+if [[ -n "${test_target_root:-}" ]]; then
+    ORM_UPDATE_STATE_ROOT="${test_target_root%/}/var/cpanel/orm/updates"
+fi
+orm_no_unresolved_uninstall_timer_journal || orm_die 'an unresolved uninstall timer journal requires explicit recovery or administrator review.'
 orm_native_install_is_idle "$test_target_root" || orm_die 'native package job state is active or unverified; review it before packaging operations.'
 [[ -n "$test_target_root" ]] || orm_require_root_and_platform
 
