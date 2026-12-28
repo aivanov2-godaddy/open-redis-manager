@@ -2,7 +2,7 @@
 
 Status: design for [issue #428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). This document does not add a queue, worker, WHM action, or scheduled backup. The issue stays open.
 
-The per-account publication journal is described in [backup-transaction.md](backup-transaction.md). It does not supply an operator reconciliation command or an executable fleet job.
+The per-account publication journal is described in [backup-transaction.md](backup-transaction.md), and its root-only operator recovery command is documented in [backups-recovery.md](../guides/backups-recovery.md). The [job store foundation](fleet-backup-job-store.md) seals bounded metadata but does not supply an executable fleet job.
 
 ## Decision and current boundary
 
