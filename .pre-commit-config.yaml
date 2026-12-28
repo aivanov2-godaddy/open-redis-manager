@@ -41,6 +41,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-backend-policy-store
+        name: Versioned backend policy checks
+        entry: php tests/backend-policy-store.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-application-discovery
         name: cPanel application discovery checks
         entry: php tests/cpanel-application-discovery.php
@@ -98,6 +104,30 @@ repos:
       - id: php-whm-fleet-maintenance
         name: WHM fleet maintenance client checks
         entry: php tests/whm-fleet-maintenance.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-fleet-maintenance-worker
+        name: Fleet maintenance worker protocol and isolation checks
+        entry: perl -I src tests/fleet-maintenance-worker.t
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-fleet-maintenance-server-syntax
+        name: Fleet maintenance server deadline fixture syntax
+        entry: perl -I src -c tests/fleet-maintenance-server.t
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-fleet-maintenance-denial-budget
+        name: Fleet maintenance denial audit budget checks
+        entry: perl -I src tests/fleet-maintenance-denial-audit.t
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: perl-fleet-maintenance-denial-server-syntax
+        name: Fleet maintenance denial broker fixture syntax
+        entry: perl -I src -c tests/fleet-maintenance-denial-server.t
         language: system
         pass_filenames: false
         always_run: true
