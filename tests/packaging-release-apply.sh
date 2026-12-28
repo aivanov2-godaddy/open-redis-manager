@@ -1026,7 +1026,7 @@ apply_pid=$!
 marker_deadline=$((SECONDS + 600))
 marker_failure=''
 while [[ ! -f "$marker" ]]; do
-    apply_state="$(ps -o stat= -p "$apply_pid" | tr -d '[:space:]')"
+    apply_state="$(ps -o stat= -p "$apply_pid" 2>/dev/null | tr -d '[:space:]')" || apply_state=''
     if [[ -z "$apply_state" || "$apply_state" == Z* ]]; then
         marker_failure='the updater exited before the atomic-replacement marker'
         break
