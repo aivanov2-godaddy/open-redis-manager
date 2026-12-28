@@ -4,12 +4,15 @@ set -Eeuo pipefail
 [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || { echo 'isolated Linux root required' >&2; exit 1; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo/packaging/lib.sh"
-root="$(mktemp -d /run/orm-retained-fixture_XXXXXXXX)"
-[[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && ! -L "$root" \
+root="$(mktemp -d /tmp/orm-retained-fixture_XXXXXXXX)"
+[[ "$root" =~ ^/tmp/orm-retained-fixture_[A-Za-z0-9]{8}$ && ! -L "$root" \
     && "$(stat -c '%u:%a' -- "$root")" == 0:700 ]] || exit 1
 cleanup() {
-    [[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
+    [[ "$root" =~ ^/tmp/orm-retained-fixture_[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
         && "$(stat -c '%u:%a' -- "$root" 2>/dev/null)" == 0:700 ]] || return 1
+    local mountpoint_status=0
+    mountpoint -q -- "$root" || mountpoint_status=$?
+    [[ "$mountpoint_status" == 32 ]] || return 1
     rm -rf -- "$root"
 }
 trap cleanup EXIT

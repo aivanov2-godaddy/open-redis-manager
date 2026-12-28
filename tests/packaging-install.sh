@@ -7,10 +7,18 @@ repo_root="$(cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
 python3 "$repo_root/tests/cpanel-icon-assets.py"
 base_path="$PATH"
-# Keep this fixture below a root-owned, non-world-writable parent; the production path guard rejects /tmp.
-test_case_root="$(mktemp -d "/run/orm-install-test.XXXXXXXX")"
+# The guest runner verifies that /tmp is local and executable before shell tests.
+test_case_root="$(mktemp -d "/tmp/orm-install-test.XXXXXXXX")"
 test_root=""
-trap '[[ -z "$test_case_root" || ! -d "$test_case_root" ]] || rm -rf -- "$test_case_root"' EXIT
+cleanup_fixture() {
+    [[ "$test_case_root" =~ ^/tmp/orm-install-test\.[A-Za-z0-9]{8}$ && -d "$test_case_root" \
+        && ! -L "$test_case_root" && "$(stat -c '%u:%a' -- "$test_case_root")" == 0:700 ]] || return 1
+    local mountpoint_status=0
+    mountpoint -q -- "$test_case_root" || mountpoint_status=$?
+    [[ "$mountpoint_status" == 32 ]] || return 1
+    rm -rf -- "$test_case_root"
+}
+trap cleanup_fixture EXIT
 
 configure_case() {
     local case_name="$1"

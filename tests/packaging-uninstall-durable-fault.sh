@@ -31,9 +31,17 @@ esac
 run_group() { [[ "$group" == all || "$group" == "$1" ]]; }
 checkpoint() { printf 'durable fixture checkpoint: %s\n' "$1"; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-fixture="$(mktemp -d /run/orm-fleet-uninstall-XXXXXXXX)"
+fixture="$(mktemp -d /tmp/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
-trap 'rm -rf -- "$fixture"' EXIT
+cleanup_fixture() {
+    [[ "$fixture" =~ ^/tmp/orm-fleet-uninstall-[A-Za-z0-9]{8}$ && -d "$fixture" \
+        && ! -L "$fixture" && "$(stat -c '%u:%a' -- "$fixture")" == 0:700 ]] || return 1
+    local mountpoint_status=0
+    mountpoint -q -- "$fixture" || mountpoint_status=$?
+    [[ "$mountpoint_status" == 32 ]] || return 1
+    rm -rf -- "$fixture"
+}
+trap cleanup_fixture EXIT
 command -v mountpoint >/dev/null 2>&1 && mountpoint -q -- /proc || {
     printf 'The util-linux mountpoint command is required.\n' >&2; exit 1;
 }

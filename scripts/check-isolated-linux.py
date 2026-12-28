@@ -732,17 +732,20 @@ def perl_fixtures() -> None:
 
 
 def shell_fixtures() -> None:
+    # Mock system binaries must live on an executable guest filesystem. Keep
+    # even TMPDIR-based fixtures away from the guest's noexec /run mount.
+    env = safe_environment({"TMPDIR": str(require_executable_guest_tmp())})
     for path in SHELL_FIXTURES:
         if not (ROOT / path).is_file():
             raise GateError(f"reviewed shell fixture missing: {path}")
         timeout = 2700 if path == "tests/packaging-upgrade.sh" else 900
-        command(f"shell fixture {path}", ["bash", path], timeout=timeout)
+        command(f"shell fixture {path}", ["bash", path], timeout=timeout, env=env)
     for path, groups, timeout in GROUPED_SHELL_FIXTURES:
         if not (ROOT / path).is_file():
             raise GateError(f"reviewed grouped shell fixture missing: {path}")
         for group in groups:
             command(f"shell fixture {path} group {group}",
-                    ["bash", path, "--group", group], timeout=timeout)
+                    ["bash", path, "--group", group], timeout=timeout, env=env)
 
 
 def supplemental_cases() -> None:

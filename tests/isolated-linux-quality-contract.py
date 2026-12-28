@@ -76,6 +76,20 @@ def main() -> None:
         raise SystemExit("installed-cPanel-only shell exclusions changed without review")
     all_shell = ordinary_shell + [path for path, _, _ in grouped_cases] + excluded_shell
     complete_inventory("shell", all_shell, tracked("tests/*.sh"))
+    for path in ordinary_shell + [path for path, _, _ in grouped_cases]:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if re.search(r"(?m)^\s*\w+=\"?\$\(mktemp[^\n]*/run/", source):
+            raise SystemExit(f"executable shell fixture may use the noexec /run mount: {path}")
+    shell_commands: list[dict[str, str] | None] = []
+    shell_globals = state["shell_fixtures"].__globals__
+    with mock.patch.dict(shell_globals, {
+        "require_executable_guest_tmp": lambda: Path("/tmp"),
+        "command": lambda *args, **kwargs: shell_commands.append(kwargs.get("env")),
+    }):
+        state["shell_fixtures"]()
+    if not shell_commands or any(env is None or env.get("TMPDIR") != str(Path("/tmp"))
+                                 for env in shell_commands):
+        raise SystemExit("runner shell fixtures need the verified executable guest TMPDIR")
     for path, groups, timeout in grouped_cases:
         text = (ROOT / path).read_text(encoding="utf-8")
         if not groups or len(groups) != len(set(groups)) or timeout <= 0 or "--group" not in text:
