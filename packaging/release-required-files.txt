@@ -66,6 +66,7 @@ src/Orm/Broker/AccountResolver.pm
 src/Orm/Broker/BackendPolicy.pm
 src/Orm/Broker/BackupRecovery.pm
 src/Orm/Broker/BackupTransaction.pm
+src/Orm/Broker/AutoBackendResolver.pm
 src/Orm/Broker/BackupRateLedger.pm
 src/Orm/Broker/FleetBackupJobStore.pm
 src/Orm/Broker/FleetBackupNameWorker.pm
@@ -75,6 +76,8 @@ src/Orm/Broker/FleetBackupStepWorker.pm
 src/Orm/Broker/Handler.pm
 src/Orm/Broker/InstanceManager.pm
 src/Orm/Broker/FleetInventory.pm
+src/Orm/Broker/MaintenanceWorker.pm
+src/Orm/Broker/MaintenanceDenialAudit.pm
 src/Orm/Broker/PeerCredentials.pm
 src/Orm/Broker/Protocol.pm
 src/Orm/Broker/Server.pm

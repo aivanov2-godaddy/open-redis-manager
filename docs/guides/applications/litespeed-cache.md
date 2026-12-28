@@ -2,6 +2,14 @@
 
 LiteSpeed Cache can use a Redis-compatible object cache when the required WordPress plugin and PHP Redis client are available. The web server's cache features and Redis object cache are separate configuration layers.
 
+## What ORM can detect
+
+From the authenticated cPanel page, choose **Scan for common applications** to check account-owned domain roots. ORM first looks for its fixed WordPress markers, then checks the [LiteSpeed Cache for WordPress plugin entry file](https://github.com/litespeedtech/lscache_wp/blob/master/litespeed-cache.php) at `wp-content/plugins/litespeed-cache/litespeed-cache.php` within the same root. It uses filesystem metadata only and never opens WordPress configuration, plugin settings, cache keys, sessions, or page content. The scan is bounded to 32 roots and a 150 ms cooperative deadline. A found marker is reported as detected; an absent marker is reported only when at least one verified WordPress root was checked with complete root coverage. If no verified WordPress root exists, the result is not applicable. A domain record without a document root, or other missing, malformed, unsafe, or incomplete root coverage, leaves absence unknown. Observed symlinks and special files are rejected. Path-based metadata checks cannot eliminate a concurrent filesystem rename race.
+
+A marker suggests that the plugin file is present. It does **not** prove the plugin is active, LiteSpeed Web Server is running, WooCommerce is installed, or the site is connected to Redis or Valkey. ORM labels the connection **unverified**. The account owner can keep the marker result, report the plugin present, or dismiss an incorrect suggestion. This choice is stored as a fixed enum in private account-owned ORM metadata; a self-report is labelled as such and does not change the raw scan result or any application file. If storage or account identity cannot be verified, the preference control fails closed.
+
+This detection has source-level tests. The installed cPanel page and alternate account layouts, including CageFS, still require validation on an isolated disposable account before a supported-host claim.
+
 ## Setup checklist
 
 1. Enable the Redis extension for the PHP version selected by the site. On CloudLinux, use PHP Selector; on EasyApache, install the matching PHP extension package through the server administrator.
