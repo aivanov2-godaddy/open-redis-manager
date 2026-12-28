@@ -194,10 +194,7 @@ sub run {
                         || $request->{operation} eq 'fleet.migration.preflight' ? 5
                     : $request->{operation} eq 'fleet.support_export' ? 10
                     : $request->{operation} eq 'fleet.recovery.scan' ? 15
-                    : $request->{operation} =~ /\Afleet\.backup\.batch\./ ? 5
-                    : ($request->{operation} eq 'backup.create' || $request->{operation} eq 'backup.restore'
-                    || $request->{operation} eq 'fleet.backup.create' || $request->{operation} eq 'fleet.backup.restore'
-                    || $request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
+                    : ($request->{operation} eq 'fleet.migrate' || $request->{operation} eq 'fleet.auth.rotate'
                     || $request->{operation} eq 'fleet.recovery.repair') ? 60 : 1;
                 my $root_read = $request->{operation} =~ /\A(?:fleet\.list|fleet\.search|fleet\.summary(?:\.v[23])?|fleet\.history|fleet\.auto_provision|fleet\.account_removed|fleet\.diagnostics|fleet\.support_export|fleet\.command|fleet\.migration\.preflight|fleet\.recovery\.(?:scan|repair)|fleet\.control|fleet\.backup\.(?:plan|create|restore)|fleet\.backup\.batch\.(?:create|restore)|fleet\.migrate|fleet\.auth\.rotate|provider\.resellers)\z/ ? 1 : 0;
                 my $rate_bucket = _rate_bucket_for($request, $rate_window);
@@ -233,15 +230,6 @@ sub run {
                     });
                     close($admission_lock);
                     next;
-                }
-                if ($request->{operation} =~ /\Afleet\.backup\.batch\./) {
-                    my %rate_limited;
-                    for my $target (@{$request->{targets}}) {
-                        my $bucket = 'fleet.backup:' . $target->{username};
-                        $rate_limited{$target->{username}} = 1
-                            if !_rate_allowed(\%rates, $peer_uid, $now, 1, $root_read, 60, $bucket);
-                    }
-                    $request->{rate_limited_targets} = \%rate_limited;
                 }
                 my $response = Orm::Broker::Handler->handle_frame(
                     $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,

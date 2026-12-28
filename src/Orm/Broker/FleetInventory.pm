@@ -18,8 +18,6 @@ my $HISTORY_WORK_BUDGET_SECONDS = 8;
 my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $BACKUP_PLAN_PAGE_SIZE = 16;
 my $MAX_BACKUP_BATCH_TARGETS = 2;
-my $BACKUP_BATCH_COOLDOWN_SECONDS = 5;
-my $BACKUP_ACCOUNT_COOLDOWN_SECONDS = 60;
 my $MAX_BACKUP_BYTES = 134_217_728;
 
 sub new {
@@ -39,8 +37,6 @@ sub new {
         read_names => $args{read_names},
         audit => $args{audit},
         clock => $args{clock} // sub { time },
-        backup_account_last_at => {},
-        backup_batch_last_at => undef,
     }, $class;
 }
 
@@ -163,7 +159,7 @@ sub account_removed {
 }
 
 sub backup {
-    my ($self, $username, $action, $backup_id) = @_;
+    my ($self, $username, $action, $backup_id, $reservation) = @_;
     return _failure('invalid_request') if !defined($username) || ref($username)
         || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/ || !defined($action) || ref($action)
         || $action !~ /\A(?:backup\.create|backup\.restore)\z/
@@ -179,7 +175,11 @@ sub backup {
 
     my $manager = $self->{instance_manager};
     my $method = $action eq 'backup.create' ? 'create_backup' : 'restore_backup';
-    my $result = eval { $manager->$method($account, $backup_id) }
+    my $result = eval {
+        $action eq 'backup.create'
+            ? $manager->$method($account, $reservation)
+            : $manager->$method($account, $backup_id, $reservation)
+    }
         if defined($manager) && eval { $manager->can($method) };
     if (ref($result) ne 'HASH') {
         my $audited = _audit_event($self, 0, $username, $action, 'operation_failed', 'unavailable');
@@ -228,7 +228,7 @@ sub backup {
 }
 
 sub backup_batch {
-    my ($self, $action, $targets, $rate_limited_targets) = @_;
+    my ($self, $action, $targets) = @_;
     return _failure('invalid_request') if !defined($action) || ref($action)
         || $action !~ /\A(?:create|restore)\z/ || ref($targets) ne 'ARRAY'
         || @{$targets} < 1 || @{$targets} > $MAX_BACKUP_BATCH_TARGETS;
@@ -242,25 +242,38 @@ sub backup_batch {
             || ($action eq 'restore' && (join(',', sort keys %{$target}) ne 'backup_id,username'
                 || !_valid_backup_id($target->{backup_id})));
     }
-    my $now = eval { $self->{clock}->() };
-    return _failure('operation_failed') if !defined($now) || ref($now) || $now !~ /\A[0-9]+(?:\.[0-9]+)?\z/;
-    my $globallyLimited = defined($self->{backup_batch_last_at})
-        && $now - $self->{backup_batch_last_at} < $BACKUP_BATCH_COOLDOWN_SECONDS;
-    $self->{backup_batch_last_at} = $now if !$globallyLimited;
-
     my $eventAction = 'backup.' . $action;
+    my %resolved;
+    my @accounts;
+    for my $target (@{$targets}) {
+        my $username = $target->{username};
+        my $account = eval { $self->{resolver}->resolve_name($username) };
+        next if ref($account) ne 'HASH' || ($account->{name} // '') ne $username;
+        $resolved{$username} = $account;
+        push @accounts, $account;
+    }
+    my $manager = $self->{instance_manager};
+    my $reservation = eval { $manager->reserve_backup_batch(\@accounts) }
+        if @accounts && defined($manager) && eval { $manager->can('reserve_backup_batch') };
+    $reservation = { status => 'unavailable' } if ref($reservation) ne 'HASH';
     my @results;
     for my $target (@{$targets}) {
         my $username = $target->{username};
-        my $previous = $self->{backup_account_last_at}->{$username};
-        my $serverLimited = ref($rate_limited_targets) eq 'HASH' && $rate_limited_targets->{$username};
-        if ($serverLimited || $globallyLimited || (defined($previous) && $now - $previous < $BACKUP_ACCOUNT_COOLDOWN_SECONDS)) {
-            my $audited = _audit_event($self, 0, $username, $eventAction, 'rate_limited', 'unavailable');
-            push @results, _fleet_failure('rate_limited', $username, $eventAction, $audited);
+        if (!$resolved{$username}) {
+            my $audited = _audit_event($self, 0, $username, $eventAction, 'account_unavailable', 'unavailable');
+            push @results, _fleet_failure('account_unavailable', $username, $eventAction, $audited);
             next;
         }
-        $self->{backup_account_last_at}->{$username} = $now;
-        my $result = eval { $self->backup($username, $eventAction, $target->{backup_id}) };
+        if ($reservation->{status} ne 'ok' || !$reservation->{tokens}->{$username}) {
+            my $error = $reservation->{status} eq 'rate_limited' || $reservation->{limited}->{$username}
+                ? 'rate_limited' : 'backup_storage_unavailable';
+            my $audited = _audit_event($self, 0, $username, $eventAction, $error, 'unavailable');
+            push @results, _fleet_failure($error, $username, $eventAction, $audited);
+            next;
+        }
+        my $token = $reservation->{tokens}->{$username};
+        my $result = eval { $self->backup($username, $eventAction, $target->{backup_id}, $token) };
+        eval { $manager->release_backup_reservation($token) };
         if (ref($result) ne 'HASH') {
             my $audited = _audit_event($self, 0, $username, $eventAction, 'operation_failed', 'unavailable');
             $result = _fleet_failure('operation_failed', $username, $eventAction, $audited);
