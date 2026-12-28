@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use Errno qw(EIO);
 use File::Spec;
 use FindBin;
 use lib "$FindBin::Bin/../src";
@@ -58,7 +59,7 @@ ok(!$valid_record->({ %$ready, counts => { %$ready_counts, pending => 0 } }), 'u
 ok(!$valid_record->({ %$ready, counts => { %$ready_counts, discovered => 3 } }), 'unreconciled discovery rejected');
 
 SKIP: {
-    skip 'root Linux filesystem checks run in the isolated Linux fixture', 14
+    skip 'root Linux filesystem checks run in the isolated Linux fixture', 16
         if $^O ne 'linux' || $> != 0;
     require File::Temp;
     my $base = File::Temp::tempdir('orm-fleet-store-XXXXXXXX', DIR => '/root', CLEANUP => 1);
@@ -81,6 +82,25 @@ SKIP: {
     my ($sealed, $sealed_state) = $store->read_seals($job_id);
     is($sealed_state, 'valid', 'worker can read validated seals');
     is($sealed->{rows}[0]{name}, 'alpha', 'sealed row retains verified identity order');
+    my $next_entry = \&Orm::Broker::FleetBackupJobStore::_next_directory_entry;
+    {
+        no warnings 'redefine';
+        local *Orm::Broker::FleetBackupJobStore::_next_directory_entry = sub {
+            my ($self, $dir) = @_;
+            my $name = $next_entry->($self, $dir);
+            if (defined($name) && $name ne '.' && $name ne '..') {
+                $! = EIO;
+                return undef;
+            }
+            return $name;
+        };
+        my (undef, $read_error_state) = $store->read_job($job_id);
+        is($read_error_state, 'unsafe', 'partial directory read blocks audit');
+        my $fresh = Orm::Broker::FleetBackupJobStore->new(
+            directory => File::Spec->catdir($base, 'fresh-jobs'));
+        my (undef, $initial_error_state) = $fresh->create_job();
+        is($initial_error_state, 'unsafe', 'partial initial directory read blocks queue creation');
+    }
     my $orphan = File::Spec->catfile($base, 'jobs', '.fleet-job-orphan.tmp');
     open(my $file, '>', $orphan) or die $!;
     print {$file} "orphan\n";

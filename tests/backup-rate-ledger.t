@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use Errno qw(EIO);
 use File::Temp qw(tempdir);
 use lib 'src';
 use Orm::Broker::BackupRateLedger;
@@ -26,6 +27,7 @@ sub ledger {
 my $a = { name => 'acct01', uid => 10001, gid => 1000 };
 my $b = { name => 'acct02', uid => 10002, gid => 1000 };
 my $c = { name => 'acct03', uid => 10003, gid => 1000 };
+my $d = { name => 'acct04', uid => 10004, gid => 1000 };
 my $one = ledger();
 my $first = $one->reserve([$a], 0);
 is($first->{status}, 'ok', 'initial account reservation is durable');
@@ -59,6 +61,19 @@ $now += 5_000;
 my $second_batch = ledger()->reserve([$b, $c], 1);
 ok($second_batch->{status} eq 'ok' && $second_batch->{limited}->{acct02} && $second_batch->{tokens}->{acct03},
     'second batch keeps per-target outcomes after global cooldown');
+$now += 5_000;
+open(my $before_account_denial, '<', "$root/ledger.json") or die $!;
+my $account_denial_state = do { local $/; <$before_account_denial> };
+close($before_account_denial);
+is(ledger()->reserve([$c])->{status}, 'rate_limited',
+    'account-only cooldown denial returns rate limited after global window');
+open(my $after_account_denial, '<', "$root/ledger.json") or die $!;
+my $after_account_denial_state = do { local $/; <$after_account_denial> };
+close($after_account_denial);
+is($after_account_denial_state, $account_denial_state,
+    'account-only denial does not refresh the global cooldown');
+is(ledger()->reserve([$d])->{status}, 'ok',
+    'another account is not starved by an account-only denial');
 $now -= 1;
 is(ledger()->reserve([$a], 0)->{status}, 'unavailable', 'monotonic clock rollback fails closed');
 $now += 61_000;
@@ -136,8 +151,35 @@ for my $case (qw(symlink malformed oversized residue bad_mode)) {
 my $fault_root = separate_root();
 my $faulted = ledger(root => $fault_root, fault => sub { die 'simulated crash' if $_[0] eq 'file_sync' });
 is($faulted->reserve([$a], 0)->{status}, 'unavailable', 'write interruption is an unavailable reservation');
+my @orphans = glob("$fault_root/.ledger-*.tmp");
+is(scalar(@orphans), 1, 'interrupted write leaves an orphan temporary state');
+{
+    no warnings 'redefine';
+    my $reads = 0;
+    local *Orm::Broker::BackupRateLedger::_next_directory_entry = sub {
+        return 'ledger.lock' if !$reads++;
+        $! = EIO;
+        return undef;
+    };
+    is(ledger(root => $fault_root)->reserve([$a], 0)->{status}, 'unavailable',
+        'directory EIO before the orphan is read cannot admit a reservation');
+}
+ok(-f $orphans[0] && !-e "$fault_root/ledger.json",
+    'failed directory enumeration neither removes the orphan nor writes new state');
 is(ledger(root => $fault_root)->reserve([$a], 0)->{status}, 'unavailable',
     'orphan temporary state blocks later reservations');
+
+my $crowded_root = separate_root();
+{
+    no warnings 'redefine';
+    my $reads = 0;
+    local *Orm::Broker::BackupRateLedger::_next_directory_entry = sub {
+        return $reads++ < 9 ? 'ledger.lock' : undef;
+    };
+    is(ledger(root => $crowded_root)->reserve([$a], 0)->{status}, 'unavailable',
+        'directory enumeration stops and fails closed at the entry cap');
+}
+ok(!-e "$crowded_root/ledger.json", 'overfull directory cannot create new state');
 
 my $race_root = separate_root();
 $now += 61_000;
