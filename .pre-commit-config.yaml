@@ -77,6 +77,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-socket-probe
+        name: PHP socket probe checks
+        entry: php tests/php-socket-probe.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-whm-health-guidance
         name: WHM health guidance checks
         entry: php tests/whm-health-guidance.php
