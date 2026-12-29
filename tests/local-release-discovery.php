@@ -42,6 +42,12 @@ foreach ([
 }
 $assert(LocalReleaseDiscovery::run('reseller', [])['ok'] === false, 'deny non-root');
 $assert(LocalReleaseDiscovery::run('root', [])['ok'] === false, 'deny missing session');
+$assert(LocalReleaseDiscovery::run('root', [], true)['ok'] === false, 'deny metadata check without session');
+$page = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
+$assert(is_string($page) && str_contains($page, "name=\"verify_metadata\" value=\"1\"")
+    && str_contains($page, "(\$_POST['verify_metadata'] ?? null) === '1'")
+    && str_contains($page, 'The archive has not been verified or staged.'),
+    'expose only explicit metadata verification without claiming archive verification');
 $events = [];
 $writer = static function (string $identifier, string $message) use (&$events): bool {
     $events[] = [$identifier, $message];

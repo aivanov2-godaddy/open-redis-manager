@@ -358,7 +358,9 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         header('X-Content-Type-Options: nosniff');
     }
     if ($updateAction === 'update.discovery') {
-        $releaseDiscovery = \Orm\Update\LocalReleaseDiscovery::run($authenticatedUser ?? '', $_SERVER);
+        $releaseDiscovery = \Orm\Update\LocalReleaseDiscovery::run(
+            $authenticatedUser ?? '', $_SERVER, ($_POST['verify_metadata'] ?? null) === '1'
+        );
         $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updateDiscovery(($releaseDiscovery['ok'] ?? false) === true);
     } elseif ($updateAction === 'update.preview') {
         $updatePreview = \Orm\Update\ReleasePreview::run($authenticatedUser ?? '', $_SERVER);
@@ -1488,6 +1490,9 @@ WHM::header('Open Redis Manager', 0, 0);
           <p role="status">Index signature verified. Generation <?= (int) $releaseDiscovery['generation'] ?>, expires <?= htmlspecialchars($releaseDiscovery['expiresAt'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
           <?php if (is_array($releaseDiscovery['latestAdvertisedCompatible'] ?? null)): ?>
             <p>Latest advertised compatible stable release: <strong><?= htmlspecialchars($releaseDiscovery['latestAdvertisedCompatible']['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. The bundle has not been verified.</p>
+            <?php if (is_array($releaseDiscovery['metadataBinding'] ?? null)): ?>
+              <p role="status">Matching release metadata signature verified. The archive has not been verified or staged.</p>
+            <?php endif; ?>
           <?php else: ?>
             <p>No compatible stable release was advertised. Bundle availability remains unverified.</p>
           <?php endif; ?>
@@ -1496,6 +1501,11 @@ WHM::header('Open Redis Manager', 0, 0);
       <form method="post">
         <input type="hidden" name="orm_action" value="update.discovery">
         <button type="submit">Check local signed index</button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="orm_action" value="update.discovery">
+        <input type="hidden" name="verify_metadata" value="1">
+        <button type="submit">Verify advertised release metadata</button>
       </form>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
       <p role="note">Signed updates do not verify or register the cPanel account-create and account-removal hooks. After updating, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md#reviewed-no-migration-release-contract">hook registration instructions</a> to verify and register them if needed. If registration fails, inspect the registry before retrying; one hook may already be registered.</p>
