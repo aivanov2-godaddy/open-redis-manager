@@ -581,6 +581,18 @@ namespace {
         'username' => 'ormfixture', 'target_databases' => '4']);
     $assert(str_contains($preview, 'Removing database indexes can discard data')
         && str_contains($preview, 'This preview makes no changes'), 'render read-only database impact');
+    foreach (['none', 'rdb', 'aof', 'both'] as $mode) {
+        $modePlan = \Orm\Backend\PersistenceChangePreview::persistenceMode($sample, $mode, $now);
+        $assert(($modePlan['mode'] ?? null) === $mode && !empty($modePlan['consequence']), 'classify persistence scenario');
+    }
+    $assert(\Orm\Backend\PersistenceChangePreview::persistenceMode($stale, 'aof', $now) === null
+        && \Orm\Backend\PersistenceChangePreview::persistenceMode($drift, 'rdb', $now) === null
+        && \Orm\Backend\PersistenceChangePreview::persistenceMode($sample, 'invalid', $now) === null,
+        'reject stale, drifted and unknown persistence scenarios');
+    $modePreview = $render([], 'root', ['orm_action' => 'fleet.persistence.status',
+        'username' => 'ormfixture', 'target_persistence_mode' => 'aof']);
+    $assert(str_contains($modePreview, 'AOF requires an explicit fsync policy')
+        && str_contains($modePreview, 'This advisory makes no changes'), 'render read-only persistence impact');
     \Orm\Cpanel\BrokerClient::$persistenceDrift = true;
     $beforeCalls = \Orm\Cpanel\BrokerClient::$persistenceCalls;
     $render([], 'root', ['orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture', 'target_databases' => '17']);

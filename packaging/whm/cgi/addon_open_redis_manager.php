@@ -230,6 +230,7 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
 $persistenceStatus = null;
 $persistenceMessage = null;
 $persistencePlan = null;
+$persistenceModePlan = null;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.persistence.status') {
     header('Cache-Control: private, no-store, max-age=0');
@@ -237,7 +238,11 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     header('Referrer-Policy: no-referrer');
     $persistenceAccount = $_POST['username'] ?? null;
     $requestedDatabases = $_POST['target_databases'] ?? null;
-    if ($requestedDatabases !== null && (!is_string($requestedDatabases)
+    $requestedMode = $_POST['target_persistence_mode'] ?? null;
+    if ($requestedMode !== null && (!is_string($requestedMode)
+        || !in_array($requestedMode, ['none', 'rdb', 'aof', 'both'], true) || $requestedDatabases !== null)) {
+        $persistenceMessage = 'Choose one recognized persistence preview mode.';
+    } elseif ($requestedDatabases !== null && (!is_string($requestedDatabases)
         || preg_match('/\A(?:[1-9]|1[0-6])\z/', $requestedDatabases) !== 1)) {
         $persistenceMessage = 'Choose a database count from 1 through 16.';
     } elseif (!is_string($persistenceAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $persistenceAccount) !== 1) {
@@ -248,6 +253,12 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
             $persistenceMessage = 'The direct-instance persistence settings could not be verified. The account may be unconfigured, unavailable, or served by an older broker.';
         } else {
             $persistenceStatus = $result;
+            if (is_string($requestedMode)) {
+                $persistenceModePlan = \Orm\Backend\PersistenceChangePreview::persistenceMode($result, $requestedMode, time());
+                if ($persistenceModePlan === null) {
+                    $persistenceMessage = 'A fresh, matching running configuration is required for a persistence preview.';
+                }
+            }
             if (is_string($requestedDatabases)) {
                 $persistencePlan = \Orm\Backend\PersistenceChangePreview::databaseCount($result, $requestedDatabases, time());
                 if ($persistencePlan === null) {
@@ -1827,6 +1838,7 @@ WHM::header('Open Redis Manager', 0, 0);
           <?php if ($persistenceStatus !== null && ($persistenceStatus['sampled_at'] < time() - 60 || $persistenceStatus['sampled_at'] > time() + 5)) {
               $persistenceStatus = null;
               $persistencePlan = null;
+              $persistenceModePlan = null;
               $persistenceMessage = 'The persistence observation aged out before this page rendered. Inspect the account again.';
           } ?>
           <?php if ($persistenceMessage !== null): ?><p role="alert"><?= htmlspecialchars($persistenceMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
@@ -1861,7 +1873,25 @@ WHM::header('Open Redis Manager', 0, 0);
                 </select>
                 <button type="submit">Preview database-count impact</button>
               </form>
+              <form method="post">
+                <input type="hidden" name="orm_action" value="fleet.persistence.status">
+                <input type="hidden" name="username" value="<?= htmlspecialchars($persistenceStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                <label for="orm-target-persistence">Persistence scenario</label>
+                <select id="orm-target-persistence" name="target_persistence_mode" required>
+                  <option value="none">Neither scheduled RDB nor AOF</option>
+                  <option value="rdb">Scheduled RDB</option>
+                  <option value="aof">AOF</option>
+                  <option value="both">Scheduled RDB and AOF</option>
+                </select>
+                <button type="submit">Preview persistence impact</button>
+              </form>
               <?php endif; ?>
+            <?php endif; ?>
+            <?php if ($persistenceModePlan !== null): ?>
+              <p role="status">Persistence scenario: <?= htmlspecialchars($persistenceModePlan['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
+                <?= htmlspecialchars($persistenceModePlan['consequence'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+                This advisory makes no changes. Persistence editing remains disabled.
+              </p>
             <?php endif; ?>
             <?php if ($persistencePlan !== null): ?>
               <p role="status">Proposed count: <?= $persistencePlan['current'] ?> → <?= $persistencePlan['proposed'] ?>.
