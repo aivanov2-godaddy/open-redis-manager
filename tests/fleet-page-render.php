@@ -686,7 +686,7 @@ namespace {
     $healthPage = $render([], 'root');
     $assert(str_contains($healthPage, '100/100 · 3/4 checks evaluated')
         && str_contains($healthPage, '33/100 · 3/4 checks evaluated')
-        && str_contains($healthPage, 'recent sample (&lt;15 min)')
+        && str_contains($healthPage, 'recent verified sample (up to 15 min)')
         && str_contains($healthPage, 'Service and configuration generation:')
         && str_contains($healthPage, 'matched to this sample')
         && !str_contains($healthPage, 'Strong signals')
