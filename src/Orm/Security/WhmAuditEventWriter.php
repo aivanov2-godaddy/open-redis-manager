@@ -48,6 +48,12 @@ final class WhmAuditEventWriter
             . ($success ? 'success' : 'failure') . ' state=' . ($success ? 'updated' : 'rejected'));
     }
 
+    public static function updateDiscovery(bool $verified, ?callable $testWriter = null): bool
+    {
+        return self::write('update_operation actor_uid=0 account=global action=update.discovery result='
+            . ($verified ? 'success' : 'failure') . ' state=' . ($verified ? 'verified' : 'rejected'), $testWriter);
+    }
+
     public static function updatePreview(bool $verified, ?callable $testWriter = null): bool
     {
         return self::write('update_operation actor_uid=0 account=global action=update.preview result='
