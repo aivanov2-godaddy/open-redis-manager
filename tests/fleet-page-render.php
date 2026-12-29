@@ -33,6 +33,7 @@ namespace Orm\Cpanel {
         public static int $transportSampleAge = 0;
         public static array $persistenceCalls = [];
         public static int $persistenceSampleAge = 0;
+        public static bool $persistenceDrift = true;
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
         public static array $jobCalls = [];
@@ -142,7 +143,7 @@ namespace Orm\Cpanel {
         public function requestFleetPersistenceStatus(string $username): ?array {
             self::$persistenceCalls[] = $username;
             return [
-                'backend' => 'valkey', 'live_aof' => 'changed', 'live_databases' => 'matched',
+                'backend' => 'valkey', 'live_aof' => self::$persistenceDrift ? 'changed' : 'matched', 'live_databases' => 'matched',
                 'live_scheduled_rdb' => 'matched', 'sampled_at' => time() - self::$persistenceSampleAge,
                 'saved_databases' => 8, 'service_state' => 'running', 'success' => true,
                 'username' => $username, 'version' => 1,
@@ -236,6 +237,7 @@ namespace Orm\Cpanel {
     }
 }
 namespace {
+    require dirname(__DIR__) . '/src/Orm/Backend/PersistenceChangePreview.php';
     require dirname(__DIR__) . '/src/Orm/Security/WhmSupportReport.php';
     require dirname(__DIR__) . '/src/Orm/Cpanel/HealthGuidance.php';
     final class WHM { public static function header(...$args): void {} public static function footer(): void {} }
@@ -555,6 +557,36 @@ namespace {
     $render([], 'reseller', ['orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture']);
     $assert(\Orm\Cpanel\BrokerClient::$persistenceCalls === ['ormfixture', 'ormfixture'],
         'invalid names and non-root WHM users cannot inspect persistence settings');
+    $now = time();
+    $sample = ['success' => true, 'backend' => 'redis', 'service_state' => 'running',
+        'saved_databases' => 8, 'sampled_at' => $now, 'live_databases' => 'matched',
+        'live_scheduled_rdb' => 'matched', 'live_aof' => 'matched'];
+    foreach (['1' => 'decrease', '8' => 'unchanged', '16' => 'increase'] as $target => $direction) {
+        $plan = \Orm\Backend\PersistenceChangePreview::databaseCount($sample, (string) $target, $now);
+        $assert(($plan['direction'] ?? null) === $direction, 'classify database-count impact');
+    }
+    foreach (['0', '17', '01', '-1', '1e1', ' 2'] as $target) {
+        $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($sample, $target, $now) === null,
+            'reject invalid proposed database counts');
+    }
+    $stale = $sample;
+    $stale['sampled_at'] = $now - 61;
+    $drift = $sample;
+    $drift['live_aof'] = 'unknown';
+    $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($stale, '4', $now) === null
+        && \Orm\Backend\PersistenceChangePreview::databaseCount($drift, '4', $now) === null,
+        'reject stale or incomplete persistence observations');
+    \Orm\Cpanel\BrokerClient::$persistenceDrift = false;
+    $preview = $render([], 'root', ['orm_action' => 'fleet.persistence.status',
+        'username' => 'ormfixture', 'target_databases' => '4']);
+    $assert(str_contains($preview, 'Removing database indexes can discard data')
+        && str_contains($preview, 'This preview makes no changes'), 'render read-only database impact');
+    \Orm\Cpanel\BrokerClient::$persistenceDrift = true;
+    $beforeCalls = \Orm\Cpanel\BrokerClient::$persistenceCalls;
+    $render([], 'root', ['orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture', 'target_databases' => '17']);
+    $render([], 'reseller', ['orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture', 'target_databases' => '4']);
+    $assert(\Orm\Cpanel\BrokerClient::$persistenceCalls === $beforeCalls,
+        'invalid proposals and non-root users cannot inspect a preview');
     $settingsGet = $render([], 'root');
     $assert(substr_count($settingsGet, '<summary>Account settings</summary>') === 1
         && str_contains($settingsGet, 'Inspect current settings')

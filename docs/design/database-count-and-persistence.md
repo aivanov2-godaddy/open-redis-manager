@@ -16,6 +16,16 @@ The WHM response is private and expires after 60 seconds. It contains only accou
 
 The root-only observation runs in a separate process group after broker admission. The parent broker monitors the child through a bounded pipe while continuing its normal client selector loop. A 12-second monotonic deadline covers account resolution, identity/configuration checks, systemd reads, and all three CLI queries inside the child; timeout returns only a fixed error and terminates the confirmed child group. The parent checks the public response shape before forwarding it and keeps its maintenance admission lock until completion. This source guard does not time-bound the broker's pre-dispatch admission checks, and its process-group timeout, descendant cleanup, and concurrent-client behavior still require isolated Linux and installed-package evidence under [issue #451](https://github.com/aivanov2-godaddy/open-redis-manager/issues/451) and the [Actions-free Linux quality gate](https://github.com/aivanov2-godaddy/open-redis-manager/issues/471).
 
+## Read-only database-count impact preview
+
+After inspecting a running direct instance with matching live settings, root
+WHM can preview a proposed count from 1 through 16. The preview refreshes the
+observation and rejects stale, changed, or unknown settings. It explains the
+potential interruption for an increase and the data-loss risk for a decrease.
+It does not check the package ceiling, inspect database contents, pause writers,
+create a snapshot, or authorize an apply. Database and persistence editing
+remain host-controlled until the release gates below are satisfied.
+
 ## Candidate transitions
 
 | Change | Preconditions before any mutation | Consequence and proposed handling |

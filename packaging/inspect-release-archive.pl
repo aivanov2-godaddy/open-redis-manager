@@ -195,6 +195,7 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php
     /usr/local/cpanel/whostmgr/docroot/addon_plugins/orm-whm.png
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/PersistenceChangePreview.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php
     /usr/local/cpanel/3rdparty/orm/bin/native_package_cli.py
     /usr/local/cpanel/3rdparty/orm/bin/native_package_journal.py

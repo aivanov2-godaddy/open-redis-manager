@@ -1172,6 +1172,7 @@ orm_package_file_map() {
         cpanel_feature_icon_svg "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.svg" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.svg" 644 \
         cpanel_feature_icon_png "$ORM_PACKAGE_ROOT/cpanel/icons/orm-cpanel-feature-v4.png" "$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/assets/application_icons/orm-cpanel-feature-v4.png" 644 \
         backend_discovery "$ORM_REPO_ROOT/src/Orm/Backend/BackendDiscovery.php" "$ORM_3RDPARTY/src/Orm/Backend/BackendDiscovery.php" 644 \
+        persistence_change_preview "$ORM_REPO_ROOT/src/Orm/Backend/PersistenceChangePreview.php" "$ORM_3RDPARTY/src/Orm/Backend/PersistenceChangePreview.php" 644 \
         native_install_ui "$ORM_REPO_ROOT/src/Orm/Backend/NativeInstall.php" "$ORM_3RDPARTY/src/Orm/Backend/NativeInstall.php" 644 \
         whm_acl "$ORM_REPO_ROOT/src/Orm/Security/WhmAcl.php" "$ORM_3RDPARTY/src/Orm/Security/WhmAcl.php" 644 \
         session_request_guard "$ORM_REPO_ROOT/src/Orm/Security/SessionRequestGuard.php" "$ORM_3RDPARTY/src/Orm/Security/SessionRequestGuard.php" 644 \
@@ -1522,6 +1523,7 @@ orm_release_install_map_is_compatible() {
     local candidate="$1" installed="$2" line added_row approved
     local -a approved_additions=() added_rows=()
     approved_additions+=(
+        'persistence_change_preview|src/Orm/Backend/PersistenceChangePreview.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/PersistenceChangePreview.php|644'
         'broker_backup_recovery|src/Orm/Broker/BackupRecovery.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupRecovery.pm|644'
         'broker_backup_transaction|src/Orm/Broker/BackupTransaction.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/BackupTransaction.pm|644'
         'broker_auto_backend_resolver|src/Orm/Broker/AutoBackendResolver.pm|/usr/local/cpanel/3rdparty/orm/lib/Orm/Broker/AutoBackendResolver.pm|644'
