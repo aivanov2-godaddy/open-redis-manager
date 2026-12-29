@@ -2,6 +2,14 @@
 set -Eeuo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { printf 'packaging upgrade tests must run as root.\n' >&2; exit 1; }
+case "$#:${1:-}:${2:-}" in
+    0::) scenario_group=all ;;
+    2:--group:basic|2:--group:retire|2:--group:complete|2:--group:rolledback|2:--group:data|2:--group:lifecycle|2:--group:uninstall|2:--group:rollback|2:--group:recovery|2:--group:appconfig|2:--group:drift|2:--group:managed|2:--group:managed-faults)
+        scenario_group="$2" ;;
+    *) printf 'usage: %s [--group basic|retire|complete|rolledback|data|lifecycle|uninstall|rollback|recovery|appconfig|drift|managed|managed-faults]\n' "$0" >&2; exit 2 ;;
+esac
+upgrade_group() { [[ "$scenario_group" == all || "$scenario_group" == "$1" ]]; }
+
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo_root/packaging/lib.sh"
@@ -971,6 +979,7 @@ expect_preflight_refusal() {
     [[ ! -s "$TEST_LOG" ]] || { printf 'preflight refusal ran a mutating command.\n' >&2; exit 1; }
 }
 
+if upgrade_group basic; then
 prepare_case success
 EXPECTED_ENABLED=enabled
 EXPECTED_ACTIVE=active
@@ -1039,6 +1048,9 @@ bash "$test_root/uninstall-test.sh"
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group retire; then
 printf 'Testing atomic retirement after completed upgrade.\n'
 prepare_case success-retire-interrupted
 EXPECTED_ENABLED=enabled
@@ -1071,6 +1083,9 @@ cleanup_output="$(bash "$test_root/upgrade-test.sh")" \
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group complete; then
 printf 'Testing recovery of the durable complete journal phase.\n'
 prepare_case crash-after-complete-journal
 EXPECTED_ENABLED=enabled
@@ -1108,6 +1123,9 @@ orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group rolledback; then
 printf 'Testing recovery of the durable rolled-back journal phase.\n'
 prepare_case crash-after-rolled-back-journal
 EXPECTED_ENABLED=enabled
@@ -1131,6 +1149,9 @@ assert_legacy_restored
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group data; then
 prepare_case uninstall-preserve-populated disabled inactive managed
 run_upgrade_expect_success
 metadata_path="$ORM_INSTANCE_ROOT/accounts/test-account/metadata.json"
@@ -1248,6 +1269,9 @@ assert_instance_data_preserved \
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group lifecycle; then
 prepare_case active-instance-unit
 run_upgrade_expect_success
 prepare_empty_instance_roots
@@ -1280,6 +1304,9 @@ fi
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group uninstall; then
 for failure in uninstall-plugin unregister-appconfig; do
     prepare_case "uninstall-rollback-$failure"
     run_upgrade_expect_success
@@ -1339,6 +1366,9 @@ wait "$busy_cleanup_pid" || { printf 'the drain test did not expose an in-flight
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group rollback; then
 prepare_case plugin-rollback
 export TEST_FAIL_CURRENT_PLUGIN_ONCE=1
 if bash "$test_root/upgrade-test.sh"; then
@@ -1451,6 +1481,9 @@ cleanup_test_root
 trap - EXIT
 unset TEST_FAIL_FILE_INSTALL_ONCE TEST_FAIL_RESTORE_ONCE
 
+fi
+
+if upgrade_group recovery; then
 printf 'Testing crash recovery after cPanel candidate registration.\n'
 prepare_case crash-after-cpanel-candidate
 EXPECTED_ENABLED=enabled
@@ -1512,6 +1545,9 @@ python3 "$repo_root/packaging/recover-legacy-upgrade.py" --cleanup-tombstones --
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group appconfig; then
 for recovery_interrupt in after-unregister after-register after-restart; do
     printf 'Testing AppConfig recovery interruption: %s.\n' "$recovery_interrupt"
     prepare_case "crash-appconfig-$recovery_interrupt"
@@ -1627,6 +1663,9 @@ assert_legacy_restored
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group drift; then
 printf 'Testing exact runtime-enabled timer recovery.\n'
 prepare_case crash-runtime-enabled
 EXPECTED_ENABLED=enabled
@@ -1744,6 +1783,9 @@ cleanup_test_root
 trap - EXIT
 unset TEST_FAIL_REGISTRATION_CHECK
 
+fi
+
+if upgrade_group managed; then
 prepare_case managed-success enabled active managed
 run_upgrade_expect_success
 orm_validate_install_manifest "$ORM_INSTALL_MANIFEST" \
@@ -1778,6 +1820,9 @@ run_upgrade_expect_success
 cleanup_test_root
 trap - EXIT
 
+fi
+
+if upgrade_group managed-faults; then
 for failure in plugin file reload start; do
     printf 'Testing managed-v1 rollback after %s failure.\n' "$failure"
     prepare_case "managed-rollback-$failure" enabled active managed
@@ -1831,5 +1876,7 @@ for drift in manifest target extra-file empty-directory appconfig appconfig-mode
     cleanup_test_root
     trap - EXIT
 done
+
+fi
 
 printf 'Packaging upgrade integrity, idempotent retry, and rollback tests passed.\n'

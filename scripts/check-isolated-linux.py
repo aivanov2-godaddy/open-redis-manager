@@ -119,7 +119,6 @@ SHELL_FIXTURES = (
     "tests/packaging-release-build.sh",
     "tests/packaging-release-archive.sh",
     "tests/packaging-release-apply-job.sh",
-    "tests/packaging-upgrade.sh",
     "tests/packaging-stale-updates.sh",
     "tests/account-create-hook-registration.sh",
     "tests/account-remove-hook-registration.sh",
@@ -133,6 +132,11 @@ SHELL_FIXTURES = (
 # has a named result. Together the groups exercise every fixture case; this
 # does not claim that their no-argument aggregate path ran.
 GROUPED_SHELL_FIXTURES = (
+    # The upgrade aggregate exceeded its 2700s deadline under CPU emulation.
+    # These groups cover the same scenarios with fresh private fixture roots.
+    ("tests/packaging-upgrade.sh",
+     ("basic", "retire", "complete", "rolledback", "data", "lifecycle", "uninstall",
+      "rollback", "recovery", "appconfig", "drift", "managed", "managed-faults"), 2700),
     # The full release-apply aggregate exceeded 1200s under QEMU TCG before
     # it finished the pre-hook cases. These five independent groups cover its
     # entire scenario body and report the exact stage that stalls.
