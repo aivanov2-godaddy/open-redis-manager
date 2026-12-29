@@ -664,6 +664,33 @@ SH
     assert_preserved
     checkpoint "passed rollback-link-$swap_kind"
 done
+if [[ -z "$selected_case" ]]; then
+    checkpoint 'start recovery-target-race'
+    configure_case recovery-target-race
+    job_state complete
+    before_digest="$(digest_tree)"
+    TEST_KILL_AFTER_RELOAD=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 || true
+    [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" && ! -e "$ORM_BROKER_UNIT" ]]
+    real_ln="$(command -v ln)"
+    cat >"$TEST_ROOT/bin/ln" <<'SH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -T && "${2:-}" == -- && "${4:-}" == "$TEST_RACE_TARGET" ]]; then
+    printf 'foreign target\n' >"$TEST_RACE_TARGET"
+    : >"$TEST_RACE_MARKER"
+fi
+exec "$TEST_REAL_LN" "$@"
+SH
+    chmod 0755 -- "$TEST_ROOT/bin/ln"
+    if TEST_REAL_LN="$real_ln" TEST_RACE_TARGET="$ORM_BROKER_UNIT" \
+        TEST_RACE_MARKER="$TEST_ROOT/race-injected" PATH="$TEST_ROOT/bin:$PATH" \
+        bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1; then
+        printf 'Recovery replaced a concurrently created target.\n' >&2; exit 1
+    fi
+    [[ -f "$TEST_ROOT/race-injected" && "$(cat "$ORM_BROKER_UNIT")" == 'foreign target' ]]
+    [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+    assert_preserved
+    checkpoint 'passed recovery-target-race'
+fi
 fi
 
 if run_group absent-units; then

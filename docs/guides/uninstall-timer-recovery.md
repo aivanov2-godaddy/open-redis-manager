@@ -32,4 +32,4 @@ The cleanup command requires the lifecycle lock, a root-owned private update dir
 
 This transaction requires util-linux `mountpoint` with its standard exit statuses (0 for a mount, 32 for a non-mount). The uninstall checks those semantics before creating the durable journal, and retirement fails closed if they later become unavailable. The disposable Alpine fixture needs `util-linux-misc`.
 
-If the process dies between an in-process rollback hard link and removal of its private temporary link, the restored target can have link count 2. Recovery rejects that ambiguous state and retains the durable transaction for administrator review. Do not remove the marker or either link without verifying their identity and contents.
+If the process dies between a rollback or recovery hard link and removal of its private temporary link, the restored target can have link count 2. Recovery rejects that ambiguous state and retains the durable transaction for administrator review. Do not remove the marker or either link without verifying their identity and contents. Recovery creates missing package targets without overwriting a path that appeared concurrently.
