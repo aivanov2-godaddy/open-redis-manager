@@ -31,3 +31,11 @@ The LiveAPI page calls the account-scoped `DomainInfo::domains_data` UAPI operat
 Within a verified WordPress root, ORM also checks the fixed LiteSpeed Cache for WordPress plugin entry file. An absent marker is meaningful only after at least one WordPress root was checked with complete coverage; a root set with no WordPress match is not applicable, and skipped or unsafe roots leave absence unknown. This is a separate marker result, not a claim about activation, LiteSpeed Web Server, WooCommerce, or a working Redis connection. The owner can mark the plugin self-reported or dismiss the suggestion through a private ORM display preference; neither action edits the site or changes the raw scan result. See the [LiteSpeed Cache guide](litespeed-cache.md) for the precise evidence and limits.
 
 The setup preflight reports whether the cache is initialized and running and whether ORM can supply connection details. It deliberately reports application connectivity as unverified; it does not inspect app configuration, test a domain's PHP extension, or guarantee service health.
+
+For a running ORM-managed instance with AUTH disabled, **Test cPanel PHP
+connection** performs a bounded PhpRedis connection and PING from the PHP
+process serving the cPanel page. It first verifies that the process belongs to
+the authenticated account. The check never accepts a password or reads keys.
+When AUTH is enabled, use the application's protected configuration and test
+there. A successful cPanel PHP check does not establish that a domain's PHP
+runtime, CageFS view, or application configuration works.

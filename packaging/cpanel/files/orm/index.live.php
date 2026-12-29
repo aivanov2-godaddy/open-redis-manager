@@ -267,6 +267,13 @@ $connectionDetails = $brokerVerified
     && $authConfigured !== null
     ? \Orm\Cpanel\ConnectionDetails::forAccount($account->username(), $instanceStatus, $authConfigured)
     : null;
+$phpConnectionCheck = null;
+if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_php_check'] ?? null) === 'run' && count($_POST) === 1) {
+    $phpConnectionCheck = \Orm\Cpanel\ConnectionDetails::checkPhpRuntime(
+        $account->username(), $instanceStatus, $authConfigured
+    );
+}
 $formatBytes = static function (int $bytes): string {
     $units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
     $value = (float) $bytes;
@@ -684,7 +691,7 @@ try {
         <?php endif; ?>
         <section aria-labelledby="orm-ready-title">
           <h2 id="orm-ready-title">Your cache instance</h2>
-          <?php if ($actionResult === null && $applicationFeedbackAction === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
+          <?php if ($actionResult === null && $applicationFeedbackAction === null && $phpConnectionCheck === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
             <p role="alert"><?php if ($restartDispatchAttempted): ?>The restart result could not be verified; it may still be in progress. Refresh and check the cache status before retrying.<?php else: ?>The requested action was not accepted.<?php endif; ?></p>
           <?php elseif ($actionResult !== null && !$actionResult['success']): ?>
             <p role="alert"><?= htmlspecialchars($action === 'restart' && ($actionResult['error'] ?? null) === 'invalid_request' ? 'Restart is not supported by the current broker. Contact your hosting provider; no restart was requested.' : ($action === 'restart' && ($actionResult['error'] ?? null) === 'service_failed' ? 'The restart could not be verified and may still be in progress. Refresh and check the cache status before retrying.' : ($errorMessages[$actionResult['error'] ?? ''] ?? 'The action could not be completed. Contact your hosting provider.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if (is_string($actionResult['safety_backup_id'] ?? null)): ?> Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was retained and is available in the backup list.<?php endif; ?></p>
@@ -1076,6 +1083,26 @@ try {
                     <dt>Authentication</dt><dd><?= $authConfigured ? 'Redis AUTH password and account-private socket permissions.' : 'Account-private socket permissions; Redis AUTH is off.' ?></dd>
                   </dl>
                   <p class="orm-note">Only processes running as this cPanel account can access the socket. TCP is disabled. Confirm that the PHP runtime used by your site can see this path, especially if CageFS is enabled.</p>
+                  <section aria-labelledby="orm-php-check-title">
+                    <h4 id="orm-php-check-title">Check the cPanel PHP connection</h4>
+                    <p class="orm-note">This read-only PING tests PhpRedis in the PHP process serving this cPanel page. Your domain may use a different PHP runtime. No application data is read.</p>
+                    <?php if ($phpConnectionCheck !== null): ?>
+                      <p role="status"><?= htmlspecialchars([
+                          'connected' => 'Connected. The cPanel PHP runtime received PONG.',
+                          'extension_unavailable' => 'PhpRedis is unavailable in this cPanel PHP runtime.',
+                          'connection_failed' => 'The cPanel PHP runtime could not connect to the socket.',
+                          'ping_failed' => 'The socket did not confirm PONG. Check the service and AUTH state.',
+                          'authentication_required' => 'AUTH is enabled. This check does not accept or retrieve passwords.',
+                          'unavailable' => 'The account runtime or running instance could not be verified.',
+                      ][$phpConnectionCheck] ?? 'The check could not be completed.', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                    <?php endif; ?>
+                    <?php if ($instanceStatus['state'] === 'running' && !$authConfigured): ?>
+                      <form method="post">
+                        <input type="hidden" name="orm_php_check" value="run">
+                        <button type="submit">Test cPanel PHP connection</button>
+                      </form>
+                    <?php endif; ?>
+                  </section>
                   <section class="orm-auth" aria-labelledby="orm-auth-title">
                     <h4 id="orm-auth-title">Redis AUTH password</h4>
                     <p><strong>Status:</strong> <?= $authConfigured ? 'Enabled' : 'Disabled' ?></p>
