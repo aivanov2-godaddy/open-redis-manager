@@ -16,6 +16,8 @@ Root WHM offers an on-demand **Inspect Auto-detect prerequisites** action. It ru
 
 The cPanel native setup wizard also requests the authenticated account's provider-selected mode and checks whether the selected server and CLI binaries are available. It offers initialization only when that status and the local discovery agree. Missing or older broker responses require the hosting administrator to check the installation. Binary availability does not establish package policy permission or a working service. The broker rechecks policy during provisioning.
 
+The [synthetic native setup preview](../../screenshots/cpanel-native-backend-policy.png) illustrates the selected-backend state. It is not an authenticated cPanel capture.
+
 ## Explicit migration
 
 Migration operates on one chosen account: check the target service and configuration, take and verify a snapshot, stop/switch/start as necessary, check health and connectivity, then roll back to the old backend if a required check fails. Show expected interruption and rollback limits before confirmation. A readiness diagnostic alone must never mutate an account.
