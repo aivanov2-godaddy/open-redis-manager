@@ -71,7 +71,7 @@ assert_fixture_targets_confined() {
 }
 
 prepare_case() {
-    local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode
+    local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode fixture_runner
     test_root="$(mktemp -d "$BASE_TMPDIR/orm-upgrade-${case_name}.XXXXXXXX")"
     trap cleanup_test_root EXIT
     active_socket_pid=''
@@ -557,9 +557,12 @@ MOCK
         cat <<'RUNNER_FLEET_GUARDS'
 # Packaging tests must never inspect the host's fleet job store. The product
 # defaults remain in lib.sh; only these generated fixture runners override them.
-eval "$(declare -f orm_fleet_backup_uninstall_ready \
-    | sed '1s/^orm_fleet_backup_uninstall_ready ()$/orm_fixture_original_fleet_backup_uninstall_ready ()/')"
-declare -F orm_fixture_original_fleet_backup_uninstall_ready >/dev/null || exit 1
+if ! eval "$(declare -f orm_fleet_backup_uninstall_ready \
+    | sed '1s/^orm_fleet_backup_uninstall_ready ()[[:space:]]*$/orm_fixture_original_fleet_backup_uninstall_ready ()/')" \
+    || ! declare -F orm_fixture_original_fleet_backup_uninstall_ready >/dev/null; then
+    printf 'packaging test could not alias fleet backup readiness.\n' >&2
+    exit 1
+fi
 
 orm_fixture_fleet_backup_store() {
     [[ $# -eq 0 ]] || return 1
@@ -601,6 +604,12 @@ RUNNER_FLEET_GUARDS
         tail -n +4 "$repo_root/packaging/uninstall.sh"
     } >"$uninstall_runner"
     chmod 0755 "$uninstall_runner"
+    for fixture_runner in "$runner" "$install_runner" "$uninstall_runner"; do
+        bash "$fixture_runner" --help >/dev/null \
+            || { printf 'generated packaging test runner failed setup: %s\n' "$(basename -- "$fixture_runner")" >&2; return 1; }
+    done
+    [[ ! -s "$TEST_LOG" ]] \
+        || { printf 'generated packaging runner setup invoked a mutating command.\n' >&2; return 1; }
 }
 
 prepare_candidate_appconfig_state() {
