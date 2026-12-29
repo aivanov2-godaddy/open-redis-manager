@@ -65,6 +65,25 @@ $assert($report['generated_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now)
     && $report['usage']['sampled_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 30),
     'use explicit UTC generation and source sample times');
 
+$aged = $fixture;
+$aged['usage']['sampled_at'] = $now - 901;
+$aged['diagnostics_captured_at'] = $now - 61;
+$agedReport = WhmSupportReport::build($aged, $now);
+$assert($agedReport !== null && $agedReport['partial'] === true
+    && $agedReport['usage']['coverage'] === 'stale'
+    && $agedReport['diagnostics']['coverage'] === 'unavailable'
+    && $agedReport['diagnostics']['values'] === null
+    && $agedReport['diagnostics']['sampled_at_utc'] === null, 'downgrade expired samples at export time');
+$boundary = $fixture;
+$boundary['usage']['sampled_at'] = $now - 900;
+$boundary['diagnostics_captured_at'] = $now - 60;
+$assert(WhmSupportReport::build($boundary, $now)['partial'] === false, 'accept freshness boundary');
+$future = $fixture;
+$future['usage']['sampled_at'] = $now + 1;
+$assert(WhmSupportReport::build($future, $now) === null, 'reject future usage sample');
+$future = $fixture;
+$future['diagnostics_captured_at'] = $now + 1;
+$assert(WhmSupportReport::build($future, $now) === null, 'reject future live diagnostics');
 $untrusted = $fixture;
 $untrusted['username'] = 'another';
 $assert($clientFor($encode($untrusted))->requestFleetSupportExport('ormfixture') === null,
