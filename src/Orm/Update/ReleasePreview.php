@@ -291,7 +291,7 @@ final class LocalReleaseDiscovery
     private const PACKAGE = '/usr/local/cpanel/3rdparty/orm';
 
     /** @param array<string,mixed> $server @return array<string,mixed> */
-    public static function run(string $user, array $server): array
+    public static function run(string $user, array $server, bool $verifyMetadata = false): array
     {
         $unavailable = ['ok' => false, 'message' => 'The local signed release index could not be verified or recorded. Check root-owned discovery provisioning.'];
         if ($user !== 'root' || !SessionRequestGuard::allowsMutation($server)
@@ -354,6 +354,22 @@ final class LocalReleaseDiscovery
                 if (!self::replaceState($next)) {
                     return $unavailable;
                 }
+            }
+            if ($verifyMetadata) {
+                $metadataUnavailable = ['ok' => false, 'message' => 'The index was accepted, but matching release metadata could not be verified. No bundle was staged.'];
+                $metadata = self::readProtected(self::ROOT . '/release.metadata', 8192);
+                $metadataSignature = self::readProtected(self::ROOT . '/release.sig', 16384);
+                if (!is_string($metadata) || !is_string($metadataSignature)) {
+                    return $metadataUnavailable;
+                }
+                $binding = SignedReleaseIndex::verifyCandidateMetadata(
+                    $index, $signature, $metadata, $metadataSignature, $keys, $version, 3,
+                    $result['generation'], $result['indexSha256']
+                );
+                if (($binding['ok'] ?? false) !== true) {
+                    return $metadataUnavailable;
+                }
+                $result['metadataBinding'] = $binding;
             }
             return $result;
         } catch (\Throwable $error) {

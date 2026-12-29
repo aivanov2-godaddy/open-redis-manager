@@ -12,6 +12,8 @@ The root-only **Check local signed index** action verifies a manually supplied i
 
 Initialize state only on a fresh installation. Preserve it across publications and upgrades. Resetting it removes rollback protection. The check fails closed if provisioning, permissions, the installed manifest, signatures, freshness or state cannot be verified. A successful check may atomically replace the state file while holding the discovery lock. Do not edit the index and signature during a check. A verified advertisement does not establish that its bundle is available or safe to apply.
 
+The separate **Verify advertised release metadata** action also reads release.metadata and release.sig from the same discovery directory. It verifies the selected stable row against the exact metadata and detached signature. The index generation is recorded even if the metadata check fails. No archive is read, staged or applied. A missing compatible release or mismatched metadata is reported as unavailable.
+
 ## Index format and trust boundary
 
 The exact signed bytes are printable ASCII lines with LF endings and a final LF. Fields have fixed order; duplicate, missing, reordered, extra, or CRLF lines fail validation. The maximum index is 16 KiB with 1–32 releases. The format is:
