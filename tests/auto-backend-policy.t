@@ -37,7 +37,7 @@ my $resolve = sub {
 is_deeply(Orm::Broker::AutoBackendResolver->new()->resolve(),
     { status => 'unsupported', reason => 'no_reviewed_host_row' },
     'production resolver fails closed with no reviewed host rows');
-is_deeply(Orm::Broker::AutoBackendResolver->new(rows => [$row])->resolve(),
+is_deeply(Orm::Broker::AutoBackendResolver->new(rows => [$row], evidence_probe => sub { undef })->resolve(),
     { status => 'unknown', reason => 'discovery_unavailable' },
     'a matrix row without trusted live evidence cannot select a backend');
 is_deeply($resolve->([$row], $evidence),
@@ -63,6 +63,50 @@ is($resolve->([$row], { %{$evidence}, backends => { %{$evidence->{backends}}, re
     'unsupported', 'a different CLI path is not a matching package pair');
 is($resolve->([$row], { %{$evidence}, backends => { %{$evidence->{backends}}, redis => { %{$evidence->{backends}->{redis}}, package_state => 'unknown' } } })->{status},
     'unknown', 'unknown package availability is never inferred as installed');
+
+my %installed = map { $_ => 1 } qw(/usr/bin/redis-server /usr/bin/redis-cli);
+my $command = sub {
+    my ($path, @args) = @_;
+    return "Redis server v=7.2.1 sha=00000000\n" if $path eq '/usr/bin/redis-server';
+    return "redis-cli 7.2.1\n" if $path eq '/usr/bin/redis-cli';
+    return "redis\n7.2.1-1\n" if $path eq '/usr/bin/rpm';
+    return undef;
+};
+my $collector = sub {
+    my (%overrides) = @_;
+    return Orm::Broker::AutoBackendEvidence->new(
+        host => sub { return { os_id => 'fixtureos', os_major => '9', arch => 'x86_64' } },
+        now => sub { $now },
+        file_check => sub { return $installed{$_[0]} ? 'executable' : 'absent' },
+        command => $command,
+        %overrides,
+    )->collect();
+};
+my $collected = $collector->();
+is_deeply($collected->{backends}->{redis}, $evidence->{backends}->{redis},
+    'collector binds fixed server and CLI versions to the RPM package');
+is_deeply($collected->{backends}->{valkey}, { state => 'absent' }, 'collector reports absent backend');
+is($resolve->([$row], $collected)->{status}, 'ready', 'collected evidence resolves only against a reviewed row');
+is(Orm::Broker::AutoBackendResolver->new(evidence_probe => sub { $collected })->resolve()->{status},
+    'unsupported', 'collected evidence cannot authorize an unreviewed host');
+is($collector->(file_check => sub { 'unsafe' }), undef, 'unsafe executable evidence is rejected');
+is($collector->(command => sub { return undef }), undef, 'failed command is unknown');
+is($collector->(command => sub {
+    return "redis-cli 7.2.2\n" if $_[0] eq '/usr/bin/redis-cli';
+    return $command->(@_);
+}), undef, 'mismatched server and CLI versions are rejected');
+is($collector->(command => sub {
+    return "other\n7.2.1-1\n" if $_[0] eq '/usr/bin/rpm' && $_[-1] eq '/usr/bin/redis-cli';
+    return $command->(@_);
+}), undef, 'different package owners are rejected');
+is($collector->(file_check => sub {
+    return 'executable' if $_[0] eq '/usr/local/bin/redis-server';
+    return $installed{$_[0]} ? 'executable' : 'absent';
+}), undef, 'multiple candidate binaries are ambiguous');
+is_deeply($collector->(file_check => sub {
+    return $_[0] eq '/usr/bin/redis-server' ? 'executable' : 'absent';
+})->{backends}->{redis}, { state => 'partial', server_binary => '/usr/bin/redis-server' },
+    'partial installation is reported without invoking commands');
 
 SKIP: {
     skip 'root-owned policy file mode checks require Linux', 6 if $^O ne 'linux';
