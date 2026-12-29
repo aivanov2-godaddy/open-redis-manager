@@ -505,6 +505,8 @@ sub fleet_usage {
     # fleet rows stay unknown for future-dated samples.
     return $usage if $sample->{sampled_at} > $now;
 
+    $usage->{keyspace_hits} = 0 + $sample->{keyspace_hits};
+    $usage->{keyspace_misses} = 0 + $sample->{keyspace_misses};
     $usage->{connected_clients} = 0 + $sample->{connected_clients};
     $usage->{memory_used_bytes} = 0 + $sample->{memory_used_bytes};
     $usage->{sampled_at} = 0 + $sample->{sampled_at};

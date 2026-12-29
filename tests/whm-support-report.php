@@ -84,6 +84,17 @@ $assert(WhmSupportReport::build($future, $now) === null, 'reject future usage sa
 $future = $fixture;
 $future['diagnostics_captured_at'] = $now + 1;
 $assert(WhmSupportReport::build($future, $now) === null, 'reject future live diagnostics');
+$withCounters = $fixture;
+$withCounters['usage']['keyspace_hits'] = 90;
+$withCounters['usage']['keyspace_misses'] = 10;
+$assert($clientFor($encode($withCounters))->requestFleetSupportExport('ormfixture') !== null,
+    'accept paired bounded fleet counters');
+unset($withCounters['usage']['keyspace_misses']);
+$assert($clientFor($encode($withCounters))->requestFleetSupportExport('ormfixture') === null,
+    'reject incomplete fleet counters');
+$withCounters['usage']['keyspace_misses'] = -1;
+$assert($clientFor($encode($withCounters))->requestFleetSupportExport('ormfixture') === null,
+    'reject negative fleet counters');
 $untrusted = $fixture;
 $untrusted['username'] = 'another';
 $assert($clientFor($encode($untrusted))->requestFleetSupportExport('ormfixture') === null,

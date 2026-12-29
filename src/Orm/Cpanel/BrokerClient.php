@@ -783,6 +783,10 @@ final class BrokerClient
                 return null;
             }
             $usageKeys = array_keys($usage);
+            if (!self::validFleetHitCounters($usage)) {
+                return null;
+            }
+            $usageKeys = array_values(array_diff($usageKeys, ['keyspace_hits', 'keyspace_misses']));
             sort($usageKeys);
             if ($usageKeys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
                 && $usageKeys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {
@@ -2439,12 +2443,31 @@ final class BrokerClient
             ], true);
     }
 
+    private static function validFleetHitCounters(array $usage): bool
+    {
+        if (!array_key_exists('keyspace_hits', $usage) && !array_key_exists('keyspace_misses', $usage)) {
+            return true;
+        }
+        if (($usage['state'] ?? null) === 'unknown') {
+            return false;
+        }
+        foreach (['keyspace_hits', 'keyspace_misses'] as $field) {
+            if (!is_int($usage[$field] ?? null) || $usage[$field] < 0 || $usage[$field] > 9_000_000_000_000_000) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static function validSupportUsage(mixed $usage): bool
     {
         if (!is_array($usage)) {
             return false;
         }
-        $keys = array_keys($usage);
+        if (!self::validFleetHitCounters($usage)) {
+            return false;
+        }
+        $keys = array_values(array_diff(array_keys($usage), ['keyspace_hits', 'keyspace_misses']));
         sort($keys);
         if ($keys !== ['client_limit', 'connected_clients', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']
             && $keys !== ['client_limit', 'connected_clients', 'generation', 'memory_limit_bytes', 'memory_used_bytes', 'sampled_at', 'state']) {

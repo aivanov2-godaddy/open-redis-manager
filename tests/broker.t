@@ -2408,7 +2408,7 @@ my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
     connected_clients => 3, client_limit => 100, memory_limit_bytes => 64 * 1024 * 1024,
     memory_used_bytes => 1048576, sampled_at => 0 + $metrics->{sampled_at}, state => 'fresh',
-    generation => 'verified',
+    generation => 'verified', keyspace_hits => 90, keyspace_misses => 10,
 }, 'show fresh account usage and validated limits from the root-owned snapshot');
 is(scalar @metrics_calls, $probe_calls_before_fleet_usage,
     'read fleet row usage without probing Redis or Valkey');
