@@ -23,6 +23,20 @@ Rows are strictly increasing by SemVer precedence. A version with only different
 
 The result names its selected row `latestAdvertisedCompatible`. Stable releases are selected by default; preview releases require an explicit selector opt-in. It explicitly reports `bundleVerified: false`. A signed index is an advertisement, **not** proof that a release bundle exists. `SignedReleaseIndex::verifyCandidateMetadata()` reruns the index signature, expiry, generation and compatibility checks, then binds the exact metadata and detached signature digests to the selected row. It verifies the metadata RSA signature with the pinned release key, all signed row fields, and the metadata validity window. Its result explicitly reports `metadataSignatureVerified: true`, `archiveVerified: false`, and `bundleVerified: false`. The caller must still load keys and prior generation/digest from protected storage. A future staging component must verify the archive size, SHA-256, structure, and installed-file plan through the existing release verifier before calling a bundle verified. Missing, stale, untrusted, or incompatible data must be shown as unavailable or unverified rather than “up to date.”
 
+## Offline index publication
+
+The source checkout includes a Linux-only offline publisher. It consumes reviewed release bundles produced by `packaging/build-release.sh`, verifies each metadata signature against the supplied public-key directory, hashes each archive, and signs the canonical index. The index is verified again before the private output directory is created. This does not publish files to a network, validate archive contents independently, or enable updates in WHM.
+
+```sh
+php scripts/build-release-index.php GENERATION HOURS KEY_ID \
+  /offline/private-index-key.pem /offline/trusted-public-keys \
+  /offline/new-index-output /offline/older-bundle /offline/newer-bundle
+```
+
+Supply absolute canonical paths. The signing key must be an unencrypted RSA private key of at least 3072 bits outside the checkout, accessible only to its owner. The trusted directory contains independently reviewed `KEY_ID.pem` public keys for the index signer and every release signer. Do not trust a key merely because it arrived with a bundle. Bundle directories must be listed in strictly increasing SemVer precedence. The output directory must be new and outside the checkout. The command creates `release-index` and `release-index.sig` with private permissions. It refuses to overwrite an existing output.
+
+Use a new, strictly increasing generation for each publication. The validity window is 1–168 hours and is shortened to the earliest release metadata expiry. Keep the signing key offline, maintain a protected record of issued generations, and review the signed output before any publication. A successful build verifies the supplied archive's size and digest against signed metadata; use the release archive inspector and normal release review to establish its contents. Key custody, revocation and public origin approval remain separate operator decisions.
+
 ## Publication and staging gates
 
 Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
