@@ -4,15 +4,18 @@ set -Eeuo pipefail
 [[ "$(id -u)" == 0 && "$(uname -s)" == Linux ]] || { echo 'isolated Linux root required' >&2; exit 1; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$repo/packaging/lib.sh"
-root="$(mktemp -d /tmp/orm-retained-fixture_XXXXXXXX)"
-[[ "$root" =~ ^/tmp/orm-retained-fixture_[A-Za-z0-9]{8}$ && ! -L "$root" \
+root="$(mktemp -d /run/orm-retained-fixture_XXXXXXXX)"
+[[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && ! -L "$root" \
     && "$(stat -c '%u:%a' -- "$root")" == 0:700 ]] || exit 1
 cleanup() {
-    [[ "$root" =~ ^/tmp/orm-retained-fixture_[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
+    [[ "$root" =~ ^/run/orm-retained-fixture_[A-Za-z0-9]{8}$ && -d "$root" && ! -L "$root" \
         && "$(stat -c '%u:%a' -- "$root" 2>/dev/null)" == 0:700 ]] || return 1
     local mountpoint_status=0
     mountpoint -q -- "$root" || mountpoint_status=$?
     [[ "$mountpoint_status" == 32 ]] || return 1
+    if mountpoint -q -- "$root/.orm-test/systemctl"; then
+        umount -- "$root/.orm-test/systemctl" || return 1
+    fi
     rm -rf -- "$root"
 }
 trap cleanup EXIT
@@ -55,6 +58,17 @@ case "$1:${2:-}" in
 esac
 SH
 chmod 0700 "$mock"
+# /run is commonly mounted noexec. Bind only this private mock from the
+# executable temporary filesystem, leaving the mount policy unchanged.
+mock_source="$(mktemp /tmp/orm-retained-mock_XXXXXXXX)"
+[[ "$mock_source" =~ ^/tmp/orm-retained-mock_[A-Za-z0-9]{8}$ && ! -L "$mock_source" ]] || exit 1
+cp -- "$mock" "$mock_source"
+chmod 0700 "$mock_source"
+if ! mount --bind "$mock_source" "$mock"; then
+    rm -- "$mock_source"
+    exit 1
+fi
+rm -- "$mock_source"
 printf 'enabled\n' >"$root/.orm-test/timer-enabled"
 printf 'inactive\n' >"$root/.orm-test/timer-active"
 printf 'inactive\n' >"$root/.orm-test/service-active"
