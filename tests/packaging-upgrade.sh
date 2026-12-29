@@ -183,6 +183,14 @@ MOCK
 printf 'uninstall_plugin %s\n' "$*" >>"$TEST_LOG"
 feature_sha="$(tar -xOzf "$1" orm-cpanel-feature-v4.png | sha256sum | awk '{print $1}')"
 [[ "$feature_sha" == "$TEST_CURRENT_FEATURE_SHA" ]] || exit 49
+dynamicui="$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
+[[ "$dynamicui" == "$TEST_ROOT/"* && -d "$dynamicui" && ! -L "$dynamicui" ]] || exit 52
+for registration in "$dynamicui/dynamicui_open_redis_manager.conf" \
+    "$dynamicui/dynamicui_group_orm_cache_control.conf"; do
+    [[ ! -L "$registration" && ( ! -e "$registration" || -f "$registration" ) ]] || exit 52
+done
+rm -f -- "$dynamicui/dynamicui_open_redis_manager.conf" \
+    "$dynamicui/dynamicui_group_orm_cache_control.conf"
 rm -f -- "$TEST_CPANEL_MARKER"
 if [[ "${TEST_FAIL_UNINSTALL_PLUGIN_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/uninstall-plugin-failure-used" ]]; then
     : >"$TEST_ROOT/uninstall-plugin-failure-used"
