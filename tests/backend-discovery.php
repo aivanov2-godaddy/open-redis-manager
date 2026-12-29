@@ -30,6 +30,26 @@ $status = ['backends' => [
 $encode = static fn (array $value): string => json_encode($value, JSON_THROW_ON_ERROR) . "\n";
 $assert(BackendDiscovery::parseAutoBackendStatus($encode($status)) === $status,
     'accept bounded path-free evidence.');
+foreach ([
+    ['ready', 'present', 'absent', true],
+    ['ready', 'absent', 'absent', false],
+    ['ready', 'present', 'unknown', false],
+    ['ready', 'present', 'present', false],
+    ['missing', 'absent', 'absent', true],
+    ['missing', 'present', 'absent', false],
+    ['ambiguous', 'present', 'present', true],
+    ['ambiguous', 'partial', 'present', false],
+    ['incomplete', 'partial', 'present', true],
+    ['incomplete', 'partial', 'unknown', false],
+] as [$resolution, $redis, $valkey, $accepted]) {
+    $candidate = $status;
+    $candidate['resolution'] = $resolution;
+    foreach (['redis' => $redis, 'valkey' => $valkey] as $backend => $state) {
+        $candidate['backends'][$backend] = ['state' => $state, 'version' => $state === 'present' ? '7.2.1' : null];
+    }
+    $assert((BackendDiscovery::parseAutoBackendStatus($encode($candidate)) !== null) === $accepted,
+        'reject inconsistent automatic backend resolutions.');
+}
 $invalid = $status;
 $invalid['backends']['redis']['version'] = '/private/path';
 $assert(BackendDiscovery::parseAutoBackendStatus($encode($invalid)) === null, 'reject path disclosure.');

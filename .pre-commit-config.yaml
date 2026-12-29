@@ -41,6 +41,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-backend-discovery
+        name: Native backend discovery and evidence checks
+        entry: php tests/backend-discovery.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-provider-policy-ui
         name: Provider policy and setup wizard UI checks
         entry: php tests/provider-policy-ui.php

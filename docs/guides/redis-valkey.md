@@ -27,3 +27,6 @@ Root WHM can run a read-only eligibility check for a managed Redis account. It v
 ## Service isolation
 
 Each account instance must have a private identity, bounded resource configuration and private endpoint. Backend commands use fixed paths and server-derived metadata. No customer-supplied shell fragments are allowed.
+WHM rejects automatic-discovery responses whose resolution contradicts the
+reported backend states. A ready result requires exactly one present backend
+and one absent backend. Unsupported or unknown results remain inconclusive.
