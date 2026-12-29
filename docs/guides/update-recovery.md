@@ -91,3 +91,8 @@ From a repository checkout on the disposable cPanel host, run this command from 
     sudo php tests/whm-live-update-reconciliation.php --job-id=JOB_ID --confirm-live-reconciliation
 
 The harness requires a matching terminal job record and completed maintenance journal, verifies that journal with the installed recovery tool, and creates a root WHM SSO session. Under the updater queue lock it temporarily changes only that job's state to recovery-required, then submits the normal WHM **Check update status** form. The production status path must verify the live journal and write the corresponding terminal result. It never removes the job or journal or retries the update; if the request cannot be verified, it restores the original job record only when the seeded record is still unchanged.
+Rollback flushes each affected package filesystem and the rollback audit before
+retiring the retained transaction. If a flush fails, preserve the workspace
+and retry recovery after resolving the filesystem error. A failure to sync
+the final retirement is reported separately because the package rollback
+has already been verified.

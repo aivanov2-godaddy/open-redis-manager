@@ -426,6 +426,16 @@ elif [[ -z "$test_target_root" ]]; then
 fi
 printf 'Confirmed rollback of %s: %s -> %s.\n' "$transaction_id" "$candidate_version" "$installed_version"
 
+declare -A recovery_filesystems=()
+track_recovery_filesystem() {
+    local directory="$1" device
+    while [[ ! -d "$directory" && "$directory" != / ]]; do
+        directory="$(dirname -- "$directory")"
+    done
+    device="$(stat -c '%d' -- "$directory")" || return 1
+    recovery_filesystems["$device"]="$directory"
+}
+
 # Restore from verified backups in reverse package order. Each operation is
 # digest-classified before it runs, so a second invocation safely resumes.
 mapfile -t action_keys < <(awk -F'|' '$2 != "unchanged" && $2 != "adopt" && $1 != "whm_appconfig" { print $1 }' "$workspace/actions.txt")
@@ -451,6 +461,8 @@ for ((index=${#action_keys[@]}-1; index>=0; index--)); do
             fi
         fi
     fi
+    track_recovery_filesystem "$(dirname -- "$physical")" \
+        || orm_die "could not identify recovered target filesystem: $key."
 done
 
 if (( broker_files_changed )) && [[ -z "$test_target_root" ]]; then
@@ -490,6 +502,17 @@ if [[ "$current_manifest_hash" != "$old_manifest_hash" ]]; then
     chown root:root "$temp_manifest"; chmod 0600 "$temp_manifest"
     mv -f -- "$temp_manifest" "$manifest"
 fi
+track_recovery_filesystem "$(dirname -- "$manifest")" \
+    || orm_die 'could not identify the restored manifest filesystem.'
+if [[ -z "$test_target_root" && -f "$ORM_APPCONFIG" ]]; then
+    track_recovery_filesystem "$(dirname -- "$ORM_APPCONFIG")" \
+        || orm_die 'could not identify the WHM registration filesystem.'
+fi
+# Flush each affected filesystem once before retiring rollback material.
+for recovery_directory in "${recovery_filesystems[@]}"; do
+    sync -f "$recovery_directory" \
+        || orm_die 'could not sync restored package files; recovery material is retained.'
+done
 
 # Verify every restored managed file using the saved v3 manifest and fixed map.
 if [[ -z "$test_target_root" ]]; then
@@ -534,5 +557,8 @@ if ! ORM_RECOVERY_TRANSACTION_ID="$transaction_id" "$ORM_PERL" -MJSON::PP -e '
     exec {audit_fd}>&-
 fi
 
+sync -f "$audit_file" && sync -f "$state_root" \
+    || orm_die 'could not sync the rollback audit; recovery material is retained.'
 rm -rf -- "$workspace"
+sync -f "$state_root" || orm_die 'rollback completed but transaction retirement could not be synced.'
 printf 'Rollback verified and finalized for %s. The prior managed files and manifest are restored; account data, Redis/Valkey data, and backend policy were not touched.\n' "$transaction_id"
