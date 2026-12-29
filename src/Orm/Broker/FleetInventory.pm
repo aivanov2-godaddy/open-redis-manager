@@ -1713,7 +1713,7 @@ sub audit_denial {
     $peer_uid = 'unknown' if !defined($peer_uid) || ref($peer_uid) || $peer_uid !~ /\A[0-9]{1,10}\z/;
     $username = 'invalid' if !defined($username) || ref($username) || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/;
     $action = 'invalid' if !defined($action) || ref($action)
-        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|maintenance\.scan|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
+        || $action !~ /\A(?:start|stop|restart|auto_provision|account\.remove\.cleanup|instance\.configure|auth\.rotate|backup\.create|backup\.restore|backup\.batch\.create|backup\.batch\.restore|cli\.execute|migration\.to-valkey|migration\.preflight|maintenance\.scan|diagnostics\.(?:export|ping|info_server|info_memory|info_clients|info_stats|info_commandstats|slowlog|dbsize)|recovery\.scan|recovery\.start|recovery\.config_rebuild|recovery\.config_reset|recovery\.ownership_fix)\z/;
     return _audit_event($self, $peer_uid, $username, $action, 'not_authorized', 'unavailable');
 }
 

@@ -7,10 +7,17 @@ source suite is not Linux evidence.
 
 `scripts/check-isolated-linux.py` restores the former Quality workflow's
 source, PHP compatibility, Perl broker, packaging rollback, systemd, and
-digest-pinned Redis/Valkey socket probes as explicit commands. The former
-live-smoke CLI help and non-live assertion steps are an audited supplemental
-allowlist. New privileged tests require separate review and explicit addition
-to the runner. It does **not**
+digest-pinned Redis/Valkey socket probes as explicit commands. Current-feature
+fleet, persistence, identity, and uninstall fixtures are also listed explicitly
+after reviewing their synthetic or private-root scope. Three real broker-loop
+fixtures receive their own isolated-guest opt-in environment only after the
+runner's guest preflight. The two expensive uninstall fault suites run every
+named case group in separate bounded invocations; this does not claim their
+no-argument aggregate paths ran. The former live-smoke CLI help and non-live
+assertion steps remain an audited supplemental allowlist. Two broker fixtures
+that require an installed cPanel tree are excluded from this empty-guest gate.
+New privileged tests require separate review and explicit addition to the
+runner. It does **not**
 install ORM on cPanel or prove an authenticated cPanel/WHM workflow. Those
 installed gates remain separate.
 
@@ -66,9 +73,25 @@ inventory and disposal plan are still required.
 Clone as root into a Linux-native path such as `/opt/orm-qa` with normal
 root-owned, world-readable source modes. Use a full clone rather than a linked
 Git worktree. The runner verifies that its directory chain and tracked files
-cannot be written by the guest's unprivileged `nobody` account. PHP syntax and
-contracts run under that account with a private temporary home in `/run`;
-the packaging and broker fixtures run as root only after the guest preflight.
+cannot be written by the guest's unprivileged `nobody` account. The source
+suite and PHP compatibility checks run as that account with private homes in
+`/run`. The source suite uses a guest-local Git config that trusts only the
+exact root-owned checkout and its verified in-tree `.git` directory. It runs
+from a separate writable, no-hardlink clone
+of the attested commit inside a checked, executable `/tmp` guest fixture. The
+runner verifies the clone's exact HEAD and tree, cleanliness, ownership, Git
+object directory confinement, and lack of linked tracked files and objects
+before and after source checks.
+Its private pre-commit and XDG caches also live in that fixture; `/run` remains
+`noexec`. The runner removes only its scoped fixtures after the source suite.
+The primary checkout remains root-owned and read-only to `nobody`. Packaging
+and broker fixtures run as root only after the guest preflight.
+
+For a current-`main` baseline, clone and check out the exact reviewed main
+commit in the guest. Record `git rev-parse HEAD HEAD^{tree}` and compare both
+values with the main commit and tree reviewed before the run. The guest clone
+must be clean; another later main commit needs its own run before it can inherit
+a Linux quality claim. A mainline run has no PR-head parent.
 
 For PR review, fetch the exact PR head and current `main` into this throwaway
 guest clone. Create a local integration branch from current `main`, merge the
@@ -79,13 +102,19 @@ the current-main SHA, the second is the PR-head SHA, and the tree is the exact
 merged source. Record `git rev-parse HEAD` as the integration commit. Run the
 attestation and quality gate from that **clean integration commit**, not a
 modified working tree. A later change to `main` or the PR requires a new
-integration tree and a new run. These instructions create no GitHub merge;
-the actual PR remains draft until a Linux result for its exact integration
-tree is reviewed.
+integration tree and a new run. These instructions create no GitHub merge.
+A merged PR or an empty GitHub checks list is not Linux evidence; record only
+the exact tree that actually ran.
 
 Install Python 3.12, `pre-commit==4.7.0`, Perl with `IO::Socket::SSL`, `prove`,
-Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `ps`/`pgrep`, a local
-Docker Engine, and PHP CLI 8.1, 8.4, and 8.5 with their test dependencies.
+Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `ps`/`pgrep`,
+`mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
+8.4, and 8.5 with their test dependencies.
+Install the source-suite tools on system paths executable by `nobody`; its
+private pre-commit cache may need to fetch hook environments on the first run.
+The guest's `/tmp` must be a root-owned sticky directory on a reviewed local
+filesystem, mounted with execution permitted. The runner checks these conditions
+before it creates the cache fixture.
 The unversioned `php` command must be
 8.1 to match the former Quality job. Confirm Docker's daemon and socket live
 **inside this guest**; Docker Desktop integration or a bind-mounted/remote
@@ -122,15 +151,15 @@ reject TAP skips. The counters do not replace review of individual fixture
 assertions. Any failure means the gate has **not** passed. Keep raw logs private,
 discard the guest after failure, and rerun from a fresh disposable guest.
 
-The shell fixtures use synthetic roots but can write temporary paths under
-`/run` and, for systemd verification, stage four reviewed executables under a
+The shell fixtures use synthetic roots in verified executable guest `/tmp` and,
+for systemd verification, stage six reviewed executables under a
 fake `/usr/local/cpanel` inside the guest. The runner refuses any pre-existing
-cPanel directory and removes only those four files it staged. This is why a
+cPanel directory and removes only those six files it staged. This is why a
 shared host is outside the gate.
 
 Publish only a [redacted result record](isolated-linux-quality-record-template.md)
-with the PR-head and current-main parents, exact integration commit/tree,
-runtime versions, group counts, Docker image
+with the source mode, exact commit/tree, optional PR-head and current-main
+parents, runtime versions, group counts, Docker image
 digests, any skips, and remaining gaps. Never publish raw fixture output,
 account names, private paths, host identity, or credentials. A Linux pass still
 does not establish installed cPanel/WHM support; follow the

@@ -135,7 +135,11 @@ def main() -> int:
         head, tree = source_identity()
         command("pre-commit (all tracked files)", ["pre-commit", "run", "--all-files"], 900)
         command("release line endings", [sys.executable, "tests/release-line-endings.py"])
+        command("closed release target allowlists", [sys.executable, "tests/release-target-allowlists.py"])
         command("approved cPanel icon assets", [sys.executable, "tests/cpanel-icon-assets.py"])
+        command("isolated Linux fixture inventory", [sys.executable, "tests/isolated-linux-quality-contract.py"])
+        command("detached no-hardlink source clone", [sys.executable,
+                                                      "tests/isolated-linux-quality-clone-contract.py"])
         shell_files = tracked_files("*.sh")
         if not shell_files:
             raise RuntimeError("no tracked shell files found")

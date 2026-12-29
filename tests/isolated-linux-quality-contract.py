@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Keep the privileged guest runner's reviewed fixture inventory complete."""
+
+from __future__ import annotations
+
+import runpy
+import re
+import stat
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/check-isolated-linux.py"
+
+
+def tracked(pattern: str) -> set[str]:
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--", pattern], cwd=ROOT, check=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    return {entry.decode("utf-8") for entry in result.stdout.split(b"\0") if entry}
+
+
+def complete_inventory(name: str, paths: list[str], expected: set[str]) -> None:
+    if len(paths) != len(set(paths)):
+        raise SystemExit(f"{name} contains duplicate fixture paths")
+    missing = expected - set(paths)
+    extra = set(paths) - expected
+    if missing or extra:
+        raise SystemExit(f"{name} needs review: missing={sorted(missing)}, extra={sorted(extra)}")
+    for path in paths:
+        if not (ROOT / path).is_file():
+            raise SystemExit(f"{name} fixture is unavailable: {path}")
+
+
+def installer_destination_contract() -> None:
+    package_lib = (ROOT / "packaging" / "lib.sh").read_text(encoding="utf-8")
+    file_map = package_lib.split("orm_package_file_map() {", 1)[1].split("\n}", 1)[0]
+    targets = re.findall(
+        r'(?m)^\s*[a-z0-9_]+ "[^"\n]+" "([^"\n]+)" [0-9]{3}(?: \\)?$', file_map
+    )
+    if len(targets) < 70:
+        raise SystemExit("installer package map was not fully parsed")
+    destination_vars = {
+        name for target in targets for name in re.findall(r"\$(ORM_[A-Za-z0-9_]+)", target)
+    }
+    fixture = (ROOT / "tests" / "packaging-install.sh").read_text(encoding="utf-8")
+    configure = fixture.split("configure_case() {", 1)[1].split("\nwrite_installer_runner() {", 1)[0]
+    configured = set(re.findall(r"(?m)^    (ORM_[A-Za-z0-9_]+)=", configure))
+    runner = fixture.split("write_installer_runner() {", 1)[1].split("\nconfigure_case success", 1)[0]
+    forwarded = set(re.findall(r"export (ORM_[A-Za-z0-9_]+)=%q", runner))
+    missing = destination_vars - configured
+    unforwarded = destination_vars - forwarded
+    if missing or unforwarded:
+        raise SystemExit(
+            f"installer fixture destination remaps need review: "
+            f"unconfigured={sorted(missing)}, unforwarded={sorted(unforwarded)}"
+        )
+    if "done < <(orm_package_file_map)" not in runner:
+        raise SystemExit("installer runner lost its destination containment check")
+
+
+def main() -> None:
+    state = runpy.run_path(str(RUNNER))
+    fixture_path = ROOT / "tests" / "isolated-linux-quality-contract.py"
+    with mock.patch.object(state["os"], "chown", create=True) as chown:
+        state["set_fixture_ownership"](fixture_path, 1234, 5678)
+        chown.assert_called_once_with(fixture_path, 1234, 5678)
+    cache_mount = state["require_executable_guest_tmp"]
+    with (mock.patch.object(Path, "lstat", return_value=SimpleNamespace(
+              st_mode=stat.S_IFDIR | 0o1777, st_uid=0)),
+          mock.patch.dict(cache_mount.__globals__, {"check_mounts": lambda: [("/", "ext4")]}),
+          mock.patch.object(state["os"], "ST_NOEXEC", 8, create=True),
+          mock.patch.object(state["os"], "statvfs", create=True) as statvfs):
+        statvfs.return_value = SimpleNamespace(f_flag=0)
+        if cache_mount() != Path("/tmp"):
+            raise SystemExit("executable guest cache mount was not accepted")
+        statvfs.return_value = SimpleNamespace(f_flag=8)
+        try:
+            cache_mount()
+        except state["GateError"]:
+            pass
+        else:
+            raise SystemExit("noexec guest cache mount was accepted")
+    ordinary_perl = list(state["PERL_FIXTURES"])
+    broker_cases = list(state["PERL_REAL_BROKER_FIXTURES"])
+    all_perl = ordinary_perl + [path for path, _ in broker_cases] + [state["LIVE_PERL_FIXTURE"]]
+    complete_inventory("Perl", all_perl, tracked("tests/*.t"))
+    for path, marker in broker_cases:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if marker not in source or "/usr/local/cpanel" not in source:
+            raise SystemExit(f"real-broker opt-in or host-footprint guard is missing: {path}")
+
+    ordinary_shell = list(state["SHELL_FIXTURES"])
+    grouped_cases = list(state["GROUPED_SHELL_FIXTURES"])
+    excluded_shell = list(state["EXCLUDED_SHELL_FIXTURES"])
+    if set(excluded_shell) != {
+        "tests/fleet-live-broker-fixture.sh", "tests/fleet-live-broker-guards.sh"
+    }:
+        raise SystemExit("installed-cPanel-only shell exclusions changed without review")
+    all_shell = ordinary_shell + [path for path, _, _ in grouped_cases] + excluded_shell
+    complete_inventory("shell", all_shell, tracked("tests/*.sh"))
+    installer_destination_contract()
+    for path in ordinary_shell + [path for path, _, _ in grouped_cases]:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if re.search(r"(?m)^\s*\w+=\"?\$\(mktemp[^\n]*/run/", source):
+            raise SystemExit(f"executable shell fixture may use the noexec /run mount: {path}")
+    shell_commands: list[dict[str, str] | None] = []
+    shell_globals = state["shell_fixtures"].__globals__
+    with mock.patch.dict(shell_globals, {
+        "require_executable_guest_tmp": lambda: Path("/tmp"),
+        "command": lambda *args, **kwargs: shell_commands.append(kwargs.get("env")),
+    }):
+        state["shell_fixtures"]()
+    if not shell_commands or any(env is None or env.get("TMPDIR") != str(Path("/tmp"))
+                                 for env in shell_commands):
+        raise SystemExit("runner shell fixtures need the verified executable guest TMPDIR")
+    for path, groups, timeout in grouped_cases:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if not groups or len(groups) != len(set(groups)) or timeout <= 0 or "--group" not in text:
+            raise SystemExit(f"grouped shell fixture has unsafe dispatch metadata: {path}")
+        if any(group not in text or group == "all" for group in groups):
+            raise SystemExit(f"grouped shell fixture does not declare every case group: {path}")
+    for path in excluded_shell:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if "/usr/local/cpanel" not in text and "fleet-live-broker-fixture.sh" not in text:
+            raise SystemExit(f"installed-host fixture exclusion needs review: {path}")
+
+    units = list(state["SYSTEMD_UNITS"])
+    complete_inventory("systemd", units, tracked("packaging/systemd/*"))
+    unit_source = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in units)
+    staged = list(state["STAGED_BINARIES"])
+    for source, installed_name in staged:
+        if not (ROOT / source).is_file() or f"/3rdparty/orm/bin/{installed_name}" not in unit_source:
+            raise SystemExit(f"staged unit executable needs review: {source}")
+    required = set(re.findall(
+        r"(?m)^ExecStart=.*?/usr/local/cpanel/3rdparty/orm/bin/([\w.-]+)", unit_source
+    ))
+    unstaged = required - {installed_name for _, installed_name in staged}
+    if unstaged:
+        raise SystemExit(f"unit executables missing guest staging: {sorted(unstaged)}")
+    print(
+        f"PASS isolated Linux runner inventory: {len(all_perl)} Perl fixtures, "
+        f"{len(all_shell) - len(excluded_shell)} guest shell fixtures, "
+        f"{len(excluded_shell)} installed-host exclusions, {len(units)} systemd units"
+    )
+
+
+if __name__ == "__main__":
+    main()

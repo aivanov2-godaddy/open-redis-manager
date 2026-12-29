@@ -17,6 +17,31 @@ for candidate in "${TMPDIR:-/tmp}" /var/tmp /run /root; do
     [[ -n "$BASE_TMPDIR" ]] && break
 done
 [[ -n "$BASE_TMPDIR" ]] || { printf 'packaging tests require a writable executable temporary filesystem.\n' >&2; exit 1; }
+fixture_parent_chain_safe() {
+    local path="$1" owner mode
+    [[ "$path" == /* && "$(realpath -e -- "$path")" == "$path" ]] || return 1
+    while :; do
+        [[ -d "$path" && ! -L "$path" ]] || return 1
+        owner="$(stat -c '%u' -- "$path")" || return 1
+        mode="$(stat -c '%a' -- "$path")" || return 1
+        [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+        (( (8#$mode & 0022) == 0 )) || return 1
+        [[ "$path" == / ]] && return 0
+        path="$(dirname -- "$path")"
+    done
+}
+FIXTURE_PARENT=''
+for candidate in /root /run /var/lib; do
+    fixture_parent_chain_safe "$candidate" && [[ -w "$candidate" && -x "$candidate" ]] || continue
+    probe="$(mktemp "$candidate/orm-upgrade-probe-XXXXXXXX")" || continue
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$probe"
+    chmod 0700 "$probe"
+    if "$probe" >/dev/null 2>&1; then FIXTURE_PARENT="$candidate"; fi
+    rm -f -- "$probe"
+    [[ -n "$FIXTURE_PARENT" ]] && break
+done
+[[ -n "$FIXTURE_PARENT" ]] \
+    || { printf 'packaging tests require a root-owned, non-world-writable executable fixture parent.\n' >&2; exit 1; }
 fixture_root="$repo_root/tests/fixtures/orm-identity-v1-install"
 managed_v1_root="$repo_root/packaging/legacy/managed-v1"
 REAL_INSTALL="$(command -v install)"
@@ -40,13 +65,51 @@ cleanup_test_root() {
         printf 'packaging test artifacts retained at %s\n' "$test_root" >&2
         return 0
     fi
-    if [[ -n "$test_root" ]]; then rm -rf -- "$test_root"; fi
+    if [[ -n "$test_root" ]]; then
+        [[ "$(dirname -- "$test_root")" == "$FIXTURE_PARENT" \
+            && "$(basename -- "$test_root")" =~ ^orm-upgrade-[a-z0-9_-]+-[A-Za-z0-9]{8}$ \
+            && -d "$test_root" && ! -L "$test_root" \
+            && "$(realpath -e -- "$test_root")" == "$test_root" \
+            && "$(stat -c '%u:%a' -- "$test_root")" == '0:700' ]] \
+            || { printf 'packaging test cleanup refused an unverified fixture root.\n' >&2; return 1; }
+        rm -rf -- "$test_root"
+    fi
 }
 trap cleanup_test_root EXIT
 
+assert_fixture_targets_confined() {
+    local path key source target mode resolved count=0
+    [[ -n "${TEST_ROOT:-}" && -d "$TEST_ROOT" && ! -L "$TEST_ROOT" \
+        && "$(realpath -e -- "$TEST_ROOT")" == "$TEST_ROOT" \
+        && "$(stat -c '%u:%a' -- "$TEST_ROOT")" == '0:700' ]] \
+        || { printf 'packaging test root is not a verified private root.\n' >&2; return 1; }
+    while IFS='|' read -r key source target mode; do
+        [[ -n "$key" && -n "$target" ]] || continue
+        count=$((count + 1))
+        resolved="$(realpath -m -- "$target")" || return 1
+        [[ "$target" == "$TEST_ROOT/"* && "$resolved" == "$TEST_ROOT/"* ]] \
+            || { printf 'packaging test target escapes the fixture: %s\n' "$key" >&2; return 1; }
+    done < <(orm_package_file_map)
+    [[ "$count" -gt 0 ]] || { printf 'packaging test package map is empty.\n' >&2; return 1; }
+    for path in "$ORM_CPANEL_ROOT" "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" \
+        "$ORM_UPDATE_STATE_ROOT" "$ORM_LIFECYCLE_LOCK" "$ORM_BROKER_SOCKET" \
+        "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" "$ORM_PROVIDER_EVENTS_ROOT" \
+        "$ORM_PROVIDER_EVENTS_OUTBOX" "$ORM_PODMAN_STATE_ROOT" \
+        "$ORM_RESTART_CPANELD" "$ORM_SYSTEMCTL"; do
+        resolved="$(realpath -m -- "$path")" || return 1
+        [[ ( "$path" == "$TEST_ROOT" || "$path" == "$TEST_ROOT/"* ) \
+            && ( "$resolved" == "$TEST_ROOT" || "$resolved" == "$TEST_ROOT/"* ) ]] \
+            || { printf 'packaging test auxiliary path escapes the fixture.\n' >&2; return 1; }
+    done
+}
+
 prepare_case() {
-    local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode
-    test_root="$(mktemp -d "$BASE_TMPDIR/orm-upgrade-${case_name}.XXXXXXXX")"
+    local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode fixture_runner
+    [[ "$case_name" =~ ^[a-z0-9_-]+$ && ${#case_name} -le 64 ]] \
+        || { printf 'packaging test case name is invalid.\n' >&2; return 1; }
+    fixture_parent_chain_safe "$FIXTURE_PARENT" \
+        || { printf 'packaging fixture parent changed before case setup.\n' >&2; return 1; }
+    test_root="$(mktemp -d "$FIXTURE_PARENT/orm-upgrade-${case_name}-XXXXXXXX")"
     trap cleanup_test_root EXIT
     active_socket_pid=''
     export TEST_ROOT="$test_root"
@@ -69,7 +132,9 @@ prepare_case() {
     export PATH="$test_root/bin:$BASE_PATH"
     mkdir -p "$test_root/bin" "$test_root/cpanel/php" "$test_root/cpanel/scripts" \
         "$test_root/cpanel/bin" "$test_root/cpanel/base/frontend/jupiter/dynamicui" \
-        "$test_root/var/cpanel/apps" "$test_root/run/orm" "$TMPDIR"
+        "$test_root/var/cpanel/apps" "$test_root/var/cpanel/orm" "$test_root/run/orm" "$TMPDIR"
+    chmod 0755 "$test_root/var" "$test_root/var/cpanel"
+    chmod 0711 "$test_root/var/cpanel/orm"
     chmod 0755 "$test_root/run/orm"
     : >"$test_root/cpanel/php/WHM.php"
     : >"$test_root/cpanel/php/cpanel.php"
@@ -118,6 +183,17 @@ MOCK
 printf 'uninstall_plugin %s\n' "$*" >>"$TEST_LOG"
 feature_sha="$(tar -xOzf "$1" orm-cpanel-feature-v4.png | sha256sum | awk '{print $1}')"
 [[ "$feature_sha" == "$TEST_CURRENT_FEATURE_SHA" ]] || exit 49
+dynamicui="$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
+[[ -d "$TEST_ROOT" && ! -L "$TEST_ROOT" \
+    && "$(realpath -e -- "$TEST_ROOT")" == "$TEST_ROOT" \
+    && "$dynamicui" == "$TEST_ROOT/"* && -d "$dynamicui" && ! -L "$dynamicui" \
+    && "$(realpath -e -- "$dynamicui")" == "$dynamicui" ]] || exit 52
+for registration in "$dynamicui/dynamicui_open_redis_manager.conf" \
+    "$dynamicui/dynamicui_group_orm_cache_control.conf"; do
+    [[ ! -L "$registration" && ( ! -e "$registration" || -f "$registration" ) ]] || exit 52
+done
+rm -f -- "$dynamicui/dynamicui_open_redis_manager.conf" \
+    "$dynamicui/dynamicui_group_orm_cache_control.conf"
 rm -f -- "$TEST_CPANEL_MARKER"
 if [[ "${TEST_FAIL_UNINSTALL_PLUGIN_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/uninstall-plugin-failure-used" ]]; then
     : >"$TEST_ROOT/uninstall-plugin-failure-used"
@@ -167,20 +243,63 @@ MOCK
 set -e
 enabled_file="$TEST_SYSTEMCTL_STATE.enabled"
 active_file="$TEST_SYSTEMCTL_STATE.active"
+fixed_unit_path() {
+    case "$1" in
+        orm-broker.service) printf '%s\n' "$ORM_BROKER_UNIT" ;;
+        orm-provider-events.timer) printf '%s\n' "$ORM_PROVIDER_EVENTS_TIMER" ;;
+        orm-provider-events.service) printf '%s\n' "$ORM_PROVIDER_EVENTS_SERVICE" ;;
+        orm-podman-metrics.timer) printf '%s\n' "$ORM_PODMAN_METRICS_TIMER" ;;
+        orm-podman-metrics.service) printf '%s\n' "$ORM_PODMAN_METRICS_SERVICE" ;;
+        orm-fleet-backup-step.timer) printf '%s\n' "$ORM_FLEET_BACKUP_STEP_TIMER" ;;
+        orm-fleet-backup-step.service) printf '%s\n' "$ORM_FLEET_BACKUP_STEP_SERVICE" ;;
+        *) return 1 ;;
+    esac
+}
+fixed_unit_enabled() {
+    case "$1" in
+        orm-broker.service) cat "$enabled_file" ;;
+        orm-provider-events.timer) cat "$TEST_SYSTEMCTL_STATE.events-enabled" ;;
+        orm-podman-metrics.timer) cat "$TEST_SYSTEMCTL_STATE.podman-enabled" ;;
+        orm-fleet-backup-step.timer) cat "$TEST_SYSTEMCTL_STATE.fleet-enabled" ;;
+        *.service) printf 'static\n' ;;
+        *) return 1 ;;
+    esac
+}
+fixed_unit_active() {
+    case "$1" in
+        orm-broker.service) cat "$active_file" ;;
+        orm-provider-events.timer) cat "$TEST_SYSTEMCTL_STATE.events-active" ;;
+        orm-provider-events.service) cat "$TEST_SYSTEMCTL_STATE.events-service-active" ;;
+        orm-podman-metrics.timer) cat "$TEST_SYSTEMCTL_STATE.podman-active" ;;
+        orm-podman-metrics.service) cat "$TEST_SYSTEMCTL_STATE.podman-service-active" ;;
+        orm-fleet-backup-step.timer) cat "$TEST_SYSTEMCTL_STATE.fleet-active" ;;
+        orm-fleet-backup-step.service) cat "$TEST_SYSTEMCTL_STATE.fleet-service-active" ;;
+        *) return 1 ;;
+    esac
+}
 case "${1:-}" in
     is-enabled)
-        if [[ "${2:-}" == orm-fleet-backup-step.timer || "${2:-}" == orm-fleet-backup-step.service ]]; then printf 'not-found\n'
-        elif [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-enabled"
-        elif [[ "${2:-}" == orm-podman-metrics.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-enabled"
+        if unit_path="$(fixed_unit_path "${2:-}")"; then
+            if [[ -f "$unit_path" ]]; then fixed_unit_enabled "$2"; else printf 'not-found\n'; fi
         else cat "$enabled_file"; fi
         ;;
     is-active)
-        if [[ "${2:-}" == orm-fleet-backup-step.timer || "${2:-}" == orm-fleet-backup-step.service ]]; then printf 'not-found\n'
-        elif [[ "${2:-}" == orm-provider-events.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.events-active"
-        elif [[ "${2:-}" == orm-provider-events.service ]]; then cat "$TEST_SYSTEMCTL_STATE.events-service-active"
-        elif [[ "${2:-}" == orm-podman-metrics.timer ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-active"
-        elif [[ "${2:-}" == orm-podman-metrics.service ]]; then cat "$TEST_SYSTEMCTL_STATE.podman-service-active"
+        if unit_path="$(fixed_unit_path "${2:-}")"; then
+            if [[ -f "$unit_path" ]]; then fixed_unit_active "$2"; else printf 'not-found\n'; fi
         else cat "$active_file"; fi
+        ;;
+    list-unit-files)
+        unit="${@: -1}"
+        if unit_path="$(fixed_unit_path "$unit")"; then
+            if [[ -f "$unit_path" ]]; then
+                printf '%s %s\n' "$unit" "$(fixed_unit_enabled "$unit")"
+            fi
+        elif [[ "$unit" == 'orm-*' ]]; then
+            for unit in orm-provider-events.timer orm-podman-metrics.timer orm-fleet-backup-step.timer; do
+                unit_path="$(fixed_unit_path "$unit")"
+                [[ ! -f "$unit_path" ]] || printf '%s %s\n' "$unit" "$(fixed_unit_enabled "$unit")"
+            done
+        fi
         ;;
     list-jobs) : ;;
     list-units)
@@ -196,6 +315,10 @@ case "${1:-}" in
             if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
             else printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"; fi
             [[ "${2:-}" != --now ]] || printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+        elif [[ "$unit" == orm-fleet-backup-step.timer ]]; then
+            if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+            else printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"; fi
+            [[ "${2:-}" != --now ]] || printf 'active\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
         else
             printf 'enabled\n' >"$enabled_file"
         fi
@@ -208,17 +331,32 @@ case "${1:-}" in
         elif [[ "$unit" == orm-podman-metrics.timer ]]; then
             printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
             [[ "${2:-}" != --now ]] || printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+        elif [[ "$unit" == orm-fleet-backup-step.timer ]]; then
+            printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+            [[ "${2:-}" != --now ]] || printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
         else
             printf 'disabled\n' >"$enabled_file"
         fi
-        if [[ "${2:-}" == --now && "${3:-}" != orm-provider-events.timer && "${3:-}" != orm-podman-metrics.timer ]]; then
+        if [[ "${2:-}" == --now && "${3:-}" != orm-provider-events.timer \
+            && "${3:-}" != orm-podman-metrics.timer && "${3:-}" != orm-fleet-backup-step.timer ]]; then
             printf 'inactive\n' >"$active_file"
             if [[ -f "$TEST_ROOT/socket.pid" ]]; then kill "$(cat "$TEST_ROOT/socket.pid")" 2>/dev/null || true; rm -f -- "$TEST_ROOT/socket.pid"; fi
             if [[ -f "$TEST_ROOT/initial-socket.pid" ]]; then kill "$(cat "$TEST_ROOT/initial-socket.pid")" 2>/dev/null || true; rm -f -- "$TEST_ROOT/initial-socket.pid"; fi
             rm -f -- "$TEST_SOCKET"
         fi
         ;;
-    show) printf '4242\n' ;;
+    show)
+        [[ "${2:-}" == -p && "${4:-}" == --value ]] || exit 2
+        unit="${5:-}"
+        unit_path="$(fixed_unit_path "$unit")" || exit 2
+        case "$3" in
+            MainPID) printf '4242\n' ;;
+            LoadState) if [[ -f "$unit_path" ]]; then printf 'loaded\n'; else printf 'not-found\n'; fi ;;
+            FragmentPath) if [[ -f "$unit_path" ]]; then printf '%s\n' "$unit_path"; fi ;;
+            SourcePath|DropInPaths) : ;;
+            *) exit 2 ;;
+        esac
+        ;;
     daemon-reload)
         printf 'daemon-reload\n' >>"$TEST_LOG"
         if [[ "${TEST_FAIL_RELOAD_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/reload-failure-used" ]]; then
@@ -242,6 +380,14 @@ case "${1:-}" in
         fi
         if [[ "${2:-}" == orm-podman-metrics.timer ]]; then
             printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-fleet-backup-step.service ]]; then
+            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-fleet-backup-step.timer ]]; then
+            printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
             exit 0
         fi
         [[ ! -e "$TEST_ROOT/busy-connection" ]] || exit 51
@@ -272,6 +418,14 @@ case "${1:-}" in
         fi
         if [[ "${2:-}" == orm-podman-metrics.timer ]]; then
             printf 'active\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-fleet-backup-step.service ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.fleet-service-active"
+            exit 0
+        fi
+        if [[ "${2:-}" == orm-fleet-backup-step.timer ]]; then
+            printf 'active\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
             exit 0
         fi
         if [[ "${TEST_FAIL_START_ONCE:-0}" == 1 && ! -e "$TEST_ROOT/start-failure-used" ]]; then
@@ -389,7 +543,12 @@ MOCK
     ORM_PROVIDER_EVENTS_TIMER="$test_root/etc/systemd/system/orm-provider-events.timer"
     ORM_PODMAN_METRICS_SERVICE="$test_root/etc/systemd/system/orm-podman-metrics.service"
     ORM_PODMAN_METRICS_TIMER="$test_root/etc/systemd/system/orm-podman-metrics.timer"
+    ORM_FLEET_BACKUP_STEP_SERVICE="$test_root/etc/systemd/system/orm-fleet-backup-step.service"
+    ORM_FLEET_BACKUP_STEP_TIMER="$test_root/etc/systemd/system/orm-fleet-backup-step.timer"
+    ORM_PODMAN_STATE_ROOT="$test_root/var/lib/orm-podman"
+    ORM_RESTART_CPANELD="$test_root/bin/restartsrv_cpsrvd"
     ORM_BROKER_SOCKET="$TEST_SOCKET"
+    assert_fixture_targets_confined
     mkdir -p -- "$test_root/etc/systemd/system" "$test_root/var/lib"
     mkdir -p -- "$ORM_CPANEL_ROOT/base/frontend/jupiter/dynamicui"
     printf '%s\n' "description=>\$LANG{'Open Redis Manager'},feature=>open_redis_manager,file=>open_redis_manager,group=>orm_cache_control,height=>48,imgtype=>icon,itemdesc=>\$LANG{'Open Redis Manager'},itemorder=>1,subtype=>img,type=>image,url=>orm/index.live.php,width=>48" \
@@ -404,6 +563,9 @@ MOCK
     printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.podman-enabled"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-active"
     printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.podman-service-active"
+    printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+    printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
+    printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-service-active"
     : >"$TEST_SYSTEMCTL_STATE.active-instance-units"
     cat >"$ORM_MANAGE_HOOKS" <<'MOCK'
 #!/usr/bin/env bash
@@ -457,6 +619,8 @@ MOCK
     export ORM_PROVIDER_EVENTS_CONFIG ORM_PROVIDER_EVENTS_ROOT ORM_PROVIDER_EVENTS_OUTBOX
     export ORM_PROVIDER_EVENTS_SERVICE ORM_PROVIDER_EVENTS_TIMER
     export ORM_PODMAN_METRICS_SERVICE ORM_PODMAN_METRICS_TIMER
+    export ORM_FLEET_BACKUP_STEP_SERVICE ORM_FLEET_BACKUP_STEP_TIMER
+    export ORM_PODMAN_STATE_ROOT ORM_RESTART_CPANELD
     if [[ "$baseline" == managed ]]; then
         mkdir -p -- "$TEST_MANAGED_FIXTURE_ROOT"
         tar -xzf "$managed_v1_root/fixtures.tar.gz" -C "$TEST_MANAGED_FIXTURE_ROOT"
@@ -515,6 +679,58 @@ MOCK
             "$ORM_PROVIDER_EVENTS_SERVICE" "$ORM_PROVIDER_EVENTS_TIMER"
         printf 'ORM_PODMAN_METRICS_SERVICE=%q\nORM_PODMAN_METRICS_TIMER=%q\n' \
             "$ORM_PODMAN_METRICS_SERVICE" "$ORM_PODMAN_METRICS_TIMER"
+        printf 'ORM_FLEET_BACKUP_STEP_SERVICE=%q\nORM_FLEET_BACKUP_STEP_TIMER=%q\n' \
+            "$ORM_FLEET_BACKUP_STEP_SERVICE" "$ORM_FLEET_BACKUP_STEP_TIMER"
+        printf 'ORM_PODMAN_STATE_ROOT=%q\nORM_RESTART_CPANELD=%q\n' \
+            "$ORM_PODMAN_STATE_ROOT" "$ORM_RESTART_CPANELD"
+        declare -f assert_fixture_targets_confined
+        printf 'assert_fixture_targets_confined\n'
+        cat <<'RUNNER_FLEET_GUARDS'
+# Packaging tests must never inspect the host's fleet job store. The product
+# defaults remain in lib.sh; only these generated fixture runners override them.
+if ! eval "$(declare -f orm_fleet_backup_uninstall_ready \
+    | sed '1s/^orm_fleet_backup_uninstall_ready ()[[:space:]]*$/orm_fixture_original_fleet_backup_uninstall_ready ()/')" \
+    || ! declare -F orm_fixture_original_fleet_backup_uninstall_ready >/dev/null; then
+    printf 'packaging test could not alias fleet backup readiness.\n' >&2
+    exit 1
+fi
+
+orm_fixture_fleet_backup_store() {
+    [[ $# -eq 0 ]] || return 1
+    assert_fixture_targets_confined || return 1
+    local store="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs" resolved
+    resolved="$(realpath -m -- "$store")" || return 1
+    [[ "$store" == "$TEST_ROOT/"* && "$resolved" == "$TEST_ROOT/"* ]] || return 1
+    printf '%s\n' "$store"
+}
+
+orm_fleet_backup_uninstall_ready() {
+    [[ $# -le 1 ]] || return 1
+    local store
+    store="$(orm_fixture_fleet_backup_store)" || return 1
+    [[ $# -eq 0 || "$1" == "$store" ]] || return 1
+    orm_fixture_original_fleet_backup_uninstall_ready "$store"
+}
+
+orm_fleet_backup_package_mutation_ready() {
+    [[ $# -eq 0 ]] || return 1
+    local store
+    store="$(orm_fixture_fleet_backup_store)" || return 1
+    _orm_fleet_backup_package_mutation_ready_at "$store"
+}
+
+orm_uninstall_transaction_store_ready() {
+    [[ $# -eq 0 ]] || return 1
+    local store
+    store="$(orm_fixture_fleet_backup_store)" || return 1
+    [[ -f "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" \
+        && ! -L "$ORM_REPO_ROOT/src/Orm/Broker/FleetBackupJobStore.pm" ]] || return 1
+    "$ORM_PERL" -I "$ORM_REPO_ROOT/src" -MOrm::Broker::FleetBackupJobStore -e '
+        my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
+        exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
+    ' "$store"
+}
+RUNNER_FLEET_GUARDS
         printf '# ORM_SCRIPT_BODY\n'
         tail -n +4 "$repo_root/packaging/upgrade.sh"
     } >"$runner"
@@ -531,6 +747,12 @@ MOCK
         tail -n +4 "$repo_root/packaging/uninstall.sh"
     } >"$uninstall_runner"
     chmod 0755 "$uninstall_runner"
+    for fixture_runner in "$runner" "$install_runner" "$uninstall_runner"; do
+        bash "$fixture_runner" --help >/dev/null \
+            || { printf 'generated packaging test runner failed setup: %s\n' "$(basename -- "$fixture_runner")" >&2; return 1; }
+    done
+    [[ ! -s "$TEST_LOG" ]] \
+        || { printf 'generated packaging runner setup invoked a mutating command.\n' >&2; return 1; }
 }
 
 prepare_candidate_appconfig_state() {
@@ -587,6 +809,13 @@ run_upgrade_expect_success() {
     fi
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.podman-enabled")" == enabled && "$(cat "$TEST_SYSTEMCTL_STATE.podman-active")" == active ]] \
         || { printf 'upgrade did not enable the EA Podman metrics timer.\n' >&2; exit 1; }
+    [[ -f "$ORM_FLEET_BACKUP_STEP_TIMER" && -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
+        && "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.timer)" == disabled \
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.timer)" == inactive \
+        && "$("$ORM_SYSTEMCTL" is-enabled orm-fleet-backup-step.service)" == static \
+        && "$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service)" == inactive \
+        && "$("$ORM_SYSTEMCTL" show -p FragmentPath --value orm-fleet-backup-step.timer)" == "$ORM_FLEET_BACKUP_STEP_TIMER" ]] \
+        || { printf 'upgrade fixture did not expose a disabled, idle fleet timer and service.\n' >&2; exit 1; }
     assert_upgrade_retry_is_noop
 }
 
@@ -619,6 +848,10 @@ assert_current_install_restored() {
     [[ "$(cat "$TEST_SYSTEMCTL_STATE.events-service-active")" == "$expected_events_service_active" \
         && "$(cat "$TEST_SYSTEMCTL_STATE.podman-service-active")" == "$expected_podman_service_active" ]] \
         || { printf 'uninstall rollback did not restore package collector service states.\n' >&2; exit 1; }
+    [[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == disabled \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.fleet-service-active")" == inactive ]] \
+        || { printf 'uninstall rollback changed the idle fleet timer or service.\n' >&2; exit 1; }
     [[ -d "$ORM_INSTANCE_ROOT" && -d "$ORM_INSTANCE_DATA" \
         && -z "$(find "$ORM_INSTANCE_ROOT" "$ORM_INSTANCE_DATA" -mindepth 1 -print -quit)" ]] \
         || { printf 'uninstall rollback changed empty instance roots.\n' >&2; exit 1; }

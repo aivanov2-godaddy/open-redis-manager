@@ -3033,12 +3033,15 @@ ok($whm_settings_preview->{success} && $whm_settings_preview->{username} eq 'orm
     && $whm_settings_preview->{config}->{maxmemory_policy} eq 'allkeys-lru'
     && $whm_settings_preview->{revision} ne $first_settings_revision,
     'root WHM preview reads one verified direct instance and refreshes the revision');
+my $calls_before_denied_preview = scalar @config_calls;
 my $denied_settings_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $fleet_settings_preview_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($denied_settings_preview->{error}, 'not_authorized', 'deny a non-root WHM settings preview');
 is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
-    'audit a denied WHM settings operation without config values');
+    'audit a denied WHM settings preview without config values');
+is(scalar @config_calls, $calls_before_denied_preview,
+    'denied WHM settings preview issues no CONFIG SET');
 my $stale_whm_frame = $fleet_settings_apply_frame =~ s/\Q$fleet_settings_revision\E/$first_settings_revision/r;
 my $calls_before_whm_apply = scalar @config_calls;
 my $stale_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
@@ -3073,10 +3076,18 @@ ok($whm_apply->{success} && $whm_apply->{audit_logged}
     'apply and verify one account-scoped root WHM settings change');
 is_deeply($whm_settings_audit[-1], [0, 'ormtest', 'instance.configure', 'success', 'running'],
     'audit successful WHM settings changes with fixed metadata only');
+my $calls_before_denied_whm = scalar @config_calls;
+my %runtime_before_denied_whm = %runtime_settings;
 my $denied_whm = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $current_whm_frame, $account->{uid}, $configure_resolver, $manager, $whm_settings_inventory,
 ));
 is($denied_whm->{error}, 'not_authorized', 'deny a non-root WHM settings apply');
+is_deeply($whm_settings_audit[-1], [$account->{uid}, 'ormtest', 'instance.configure', 'not_authorized', 'unavailable'],
+    'audit a denied WHM settings apply without config values');
+is(scalar @config_calls, $calls_before_denied_whm,
+    'denied WHM settings apply issues no CONFIG SET');
+is_deeply(\%runtime_settings, \%runtime_before_denied_whm,
+    'denied WHM settings apply leaves runtime configuration unchanged');
 my $cross_account_whm = $whm_settings_inventory->settings_preview('ormother');
 is($cross_account_whm->{error}, 'account_unavailable',
     'refuse a settings preview for a name without a matching trusted cPanel identity');

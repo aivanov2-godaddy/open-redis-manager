@@ -75,6 +75,34 @@ PERL_FIXTURES = (
     "tests/reseller-policy.t",
     "tests/slowlog-reader.t",
     "tests/whm-support-export.t",
+    # Current-feature synthetic fixtures, reviewed for isolated temporary roots.
+    "tests/auto-backend-policy.t",
+    "tests/backup-rate-ledger.t",
+    "tests/backup-recovery.t",
+    "tests/fleet-backup-broker.t",
+    "tests/fleet-backup-claims.t",
+    "tests/fleet-backup-job-history.t",
+    "tests/fleet-backup-job-store.t",
+    "tests/fleet-backup-name-worker.t",
+    "tests/fleet-backup-preflight.t",
+    "tests/fleet-backup-step.t",
+    "tests/fleet-backup-submit-idempotency.t",
+    "tests/fleet-backup-target-worker.t",
+    "tests/fleet-guarded-backup.t",
+    "tests/fleet-maintenance-denial-audit.t",
+    "tests/fleet-maintenance-replay.t",
+    "tests/fleet-maintenance-worker.t",
+    "tests/fleet-maintenance.t",
+    "tests/fleet-retained-proof.t",
+    "tests/persistence-status.t",
+    "tests/provision-identity.t",
+)
+# These fork the real broker and intentionally stall a worker. The disposable
+# guest preflight runs first; each fixture also requires its own opt-in marker.
+PERL_REAL_BROKER_FIXTURES = (
+    ("tests/fleet-maintenance-server.t", "ORM_ISOLATED_LINUX_QA"),
+    ("tests/fleet-maintenance-denial-server.t", "ORM_ISOLATED_LINUX_QA"),
+    ("tests/persistence-broker-loop.t", "ORM_ISOLATED_LINUX_TEST"),
 )
 
 # Each script uses a synthetic fixture on an isolated guest. Some require root
@@ -90,13 +118,38 @@ SHELL_FIXTURES = (
     "tests/packaging-release-verification.sh",
     "tests/packaging-release-build.sh",
     "tests/packaging-release-archive.sh",
-    "tests/packaging-release-apply.sh",
     "tests/packaging-release-apply-job.sh",
     "tests/packaging-upgrade.sh",
     "tests/packaging-stale-updates.sh",
     "tests/account-create-hook-registration.sh",
     "tests/account-remove-hook-registration.sh",
+    "tests/native-job-lifecycle-interlock.sh",
+    "tests/packaging-direct-maintenance-admission.sh",
+    "tests/packaging-fleet-mutation-guard.sh",
+    "tests/packaging-fleet-retained-recovery.sh",
+    "tests/packaging-fleet-timer-drain.sh",
 )
+# Run expensive private-root fault suites in bounded groups so a stalled case
+# has a named result. Together the groups exercise every fixture case; this
+# does not claim that their no-argument aggregate path ran.
+GROUPED_SHELL_FIXTURES = (
+    # The full release-apply aggregate exceeded 1200s under QEMU TCG before
+    # it finished the pre-hook cases. These five independent groups cover its
+    # entire scenario body and report the exact stage that stalls.
+    ("tests/packaging-release-apply.sh",
+     ("compatibility", "normal", "signals", "recovery", "appconfig"), 1800),
+    ("tests/packaging-fleet-uninstall-fault.sh",
+     ("readiness", "rollback", "interruption", "completion"), 900),
+    ("tests/packaging-uninstall-durable-fault.sh",
+     ("gates", "interruptions", "drift", "absent-units", "external", "admission"), 1200),
+)
+# These require an installed cPanel tree and are incompatible with this empty
+# guest. They belong to the separate installed-host validation matrix.
+EXCLUDED_SHELL_FIXTURES = (
+    "tests/fleet-live-broker-fixture.sh",
+    "tests/fleet-live-broker-guards.sh",
+)
+LIVE_PERL_FIXTURE = "tests/podman-metrics-live.t"
 SUPPLEMENTAL_CASES = (
     ("python", "tests/packaging-fixture-identity.py", "--self-test"),
     ("python", "tests/cpanel-live-smoke.py", "--help"),
@@ -125,6 +178,8 @@ SUPPLEMENTAL_CASES = (
 )
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",
+    "packaging/systemd/orm-fleet-backup-step.service",
+    "packaging/systemd/orm-fleet-backup-step.timer",
     "packaging/systemd/orm-instance@.service",
     "packaging/systemd/orm-metrics-collect@.service",
     "packaging/systemd/orm-metrics-collect@.timer",
@@ -134,7 +189,9 @@ SYSTEMD_UNITS = (
     "packaging/systemd/orm-podman-metrics.timer",
 )
 STAGED_BINARIES = (
+    ("bin/orm-broker.pl", "orm-broker.pl"),
     ("bin/orm-instance-launcher.pl", "orm-instance-launcher"),
+    ("bin/orm-fleet-backup-step.pl", "orm-fleet-backup-step.pl"),
     ("bin/orm-metrics-collect.pl", "orm-metrics-collect.pl"),
     ("bin/orm-provider-events-worker.pl", "orm-provider-events-worker.pl"),
     ("bin/orm-podman-metrics-collect.pl", "orm-podman-metrics-collect.pl"),
@@ -159,6 +216,18 @@ class GateError(RuntimeError):
     """A preflight, fixture, or verification gate failed."""
 
 
+def timeout_checkpoint(output: str | bytes) -> str:
+    """Expose only a fixture-authored stage label, never its raw output."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    matches = re.findall(
+        r"(?m)^release apply fixture \[(?:all|compatibility|normal|signals|recovery|appconfig)\] "
+        r"(?:checkpoint:|terminated at checkpoint:) ([A-Za-z0-9 -]{1,100})$",
+        output,
+    )
+    return f" at checkpoint '{matches[-1]}'" if matches else ""
+
+
 def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
     # Avoid inherited Git repository/config overrides in nested Git calls.
     # Removing environment values changes no repository or user config file.
@@ -170,12 +239,13 @@ def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None,
             announce: bool = True, forbid_tap_skip: bool = False,
-            uid: int | None = None, gid: int | None = None) -> str:
+            uid: int | None = None, gid: int | None = None,
+            cwd: Path | None = None, term_grace: int = 0) -> str:
     """Run a fixed argv in a new process group; never interpolate shell input."""
     try:
         process = subprocess.Popen(
             args,
-            cwd=ROOT,
+            cwd=ROOT if cwd is None else cwd,
             env=env or safe_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -189,18 +259,37 @@ def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, s
         try:
             output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            # Kill the whole group before reaping the leader. A fixture child
-            # can outlive its parent and keep the output pipe open; a TERM
-            # grace period would leave an uncooperative child running.
+            # The release-apply fixture needs a bounded TERM window to finish
+            # rollback before its parent removes the disposable fixture tree.
+            # All other commands retain immediate group KILL on timeout.
+            timeout_output = exc.output or ""
+            if term_grace:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    timeout_output, _ = process.communicate(timeout=term_grace)
+                    raise GateError(
+                        f"{label}: timed out after {timeout}s{timeout_checkpoint(timeout_output)}; "
+                        "discard the disposable guest"
+                    ) from exc
+                except subprocess.TimeoutExpired as term_exc:
+                    timeout_output = term_exc.output or timeout_output
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             try:
-                process.communicate(timeout=5)
+                timeout_output, _ = process.communicate(timeout=5)
             except subprocess.TimeoutExpired:
-                raise GateError(f"{label}: timed out and group did not drain; discard the disposable guest") from exc
-            raise GateError(f"{label}: timed out; discard the disposable guest") from exc
+                raise GateError(
+                    f"{label}: timed out{timeout_checkpoint(timeout_output)} and group did not drain; "
+                    "discard the disposable guest"
+                ) from exc
+            raise GateError(
+                f"{label}: timed out{timeout_checkpoint(timeout_output)}; discard the disposable guest"
+            ) from exc
     except OSError as exc:
         raise GateError(f"{label}: command unavailable") from exc
     if process.returncode != 0:
@@ -377,7 +466,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -454,16 +543,17 @@ def require_unprivileged_source() -> tuple[int, int]:
     try:
         account = pwd.getpwnam("nobody")
     except KeyError as exc:
-        raise GateError("guest-only nobody user is required for PHP compatibility") from exc
+        raise GateError("guest-only nobody user is required for source and PHP checks") from exc
     if account.pw_uid == 0 or account.pw_gid == 0:
-        raise GateError("guest-only PHP test user unexpectedly has root identity")
+        raise GateError("guest-only test user unexpectedly has root identity")
     for directory in (ROOT, *ROOT.parents):
         info = directory.lstat()
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
                 or stat.S_IMODE(info.st_mode) & 0o022 or not stat.S_IMODE(info.st_mode) & 0o001):
             raise GateError("source directory is not root-owned, read-only, and searchable by guest test user")
     git_dir = (ROOT / ".git").lstat()
-    if not stat.S_ISDIR(git_dir.st_mode) or git_dir.st_uid != 0 or stat.S_IMODE(git_dir.st_mode) & 0o022:
+    if (not stat.S_ISDIR(git_dir.st_mode) or git_dir.st_uid != 0
+            or stat.S_IMODE(git_dir.st_mode) & 0o022 or not stat.S_IMODE(git_dir.st_mode) & 0o001):
         raise GateError("an in-tree root-owned read-only Git directory is required")
     checked_directories = {ROOT}
     for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
@@ -485,13 +575,165 @@ def require_unprivileged_source() -> tuple[int, int]:
     return account.pw_uid, account.pw_gid
 
 
+def set_fixture_ownership(path: Path, uid: int, gid: int) -> None:
+    os.chown(path, uid, gid)
+
+
+def require_executable_guest_tmp() -> Path:
+    cache_parent = Path("/tmp")
+    try:
+        info = cache_parent.lstat()
+    except OSError as exc:
+        raise GateError("/tmp guest directory is unavailable") from exc
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o1777):
+        raise GateError("/tmp must be a root-owned sticky guest directory")
+    mounts = check_mounts()
+    covering = max(
+        ((point, filesystem) for point, filesystem in mounts
+         if cache_parent.is_relative_to(Path(point))),
+        key=lambda row: len(row[0]), default=None,
+    )
+    if covering is None or covering[1].lower() not in {
+        "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "tmpfs",
+    }:
+        raise GateError("/tmp is not on a reviewed local guest filesystem")
+    noexec = getattr(os, "ST_NOEXEC", None)
+    if noexec is None:
+        raise GateError("/tmp execution mount flag is unavailable")
+    try:
+        flags = os.statvfs(cache_parent).f_flag
+    except OSError as exc:
+        raise GateError("/tmp execution mount cannot be inspected") from exc
+    if flags & noexec:
+        raise GateError("/tmp must allow execution for private pre-commit hooks")
+    return cache_parent
+
+
+def remove_unprivileged_fixture(root: Path, parent: Path, prefix: str, uid: int) -> None:
+    if root.parent != parent or not root.name.startswith(prefix):
+        raise GateError("unprivileged fixture escaped reviewed guest scope")
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
+        raise GateError("unprivileged fixture changed type or owner")
+    shutil.rmtree(root)
+
+
+def verify_unprivileged_objects(git_dir: Path, uid: int) -> None:
+    objects = git_dir / "objects"
+    info = objects / "info"
+    for path, parent in ((objects, git_dir), (info, objects)):
+        details = path.lstat()
+        if (not stat.S_ISDIR(details.st_mode) or details.st_uid != uid
+                or path.resolve(strict=True).parent != parent.resolve(strict=True)):
+            raise GateError("private source clone has an unsafe Git object directory")
+    alternates = info / "alternates"
+    if alternates.exists() or alternates.is_symlink():
+        raise GateError("private source clone borrows Git objects")
+    for path in objects.rglob("*"):
+        details = path.lstat()
+        if ((not stat.S_ISDIR(details.st_mode) and not stat.S_ISREG(details.st_mode))
+                or details.st_uid != uid
+                or (stat.S_ISREG(details.st_mode) and details.st_nlink != 1)):
+            raise GateError("private source clone has linked or unsafe Git objects")
+
+
+def verify_unprivileged_clone(checkout: Path, head: str, tree: str,
+                              uid: int, gid: int, env: dict[str, str]) -> None:
+    info = checkout.lstat()
+    git_dir = checkout / ".git"
+    git_info = git_dir.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or not stat.S_IMODE(info.st_mode) & 0o200
+            or not stat.S_ISDIR(git_info.st_mode) or git_info.st_uid != uid):
+        raise GateError("private source clone is not an owned writable full checkout")
+    verify_unprivileged_objects(git_dir, uid)
+    for relative in (part for part in git_bytes("ls-files", "-z").split(b"\0") if part):
+        source = (ROOT / os.fsdecode(relative)).lstat()
+        copy = (checkout / os.fsdecode(relative)).lstat()
+        if (not stat.S_ISREG(copy.st_mode) or copy.st_uid != uid or copy.st_nlink != 1
+                or not stat.S_IMODE(copy.st_mode) & 0o200
+                or (source.st_dev, source.st_ino) == (copy.st_dev, copy.st_ino)):
+            raise GateError("private source clone has an unwritable or linked tracked file")
+    if command("private source clone cleanliness", ["git", "status", "--porcelain=v1",
+                                                     "--untracked-files=all"], cwd=checkout,
+               uid=uid, gid=gid, env=env, announce=False).strip():
+        raise GateError("private source clone is dirty")
+    actual_head = command("private source clone HEAD", ["git", "rev-parse", "HEAD"],
+                          cwd=checkout, uid=uid, gid=gid, env=env, announce=False).strip()
+    actual_tree = command("private source clone tree", ["git", "rev-parse", "HEAD^{tree}"],
+                          cwd=checkout, uid=uid, gid=gid, env=env, announce=False).strip()
+    if (actual_head, actual_tree) != (head, tree):
+        raise GateError("private source clone differs from attested source")
+
+
+def configure_private_git_trust(config: Path, source: Path) -> None:
+    # Local upload-pack opens the in-tree Git directory directly, while other
+    # read-only Git commands enter through the worktree. Trust exactly both
+    # verified source paths, never a parent directory or wildcard.
+    try:
+        for trusted in (source, source / ".git"):
+            subprocess.run(
+                ["git", "config", "--file", str(config), "--add", "safe.directory", str(trusted)],
+                cwd=source, env=safe_environment(), check=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise GateError("guest-local Git source trust setup failed") from exc
+
+
+def source_suite_unprivileged(head: str, tree: str) -> None:
+    uid, gid = require_unprivileged_source()
+    fixture = Path(tempfile.mkdtemp(prefix="orm-quality-source.", dir="/run"))
+    cache_fixture = None
+    try:
+        # Git refuses a root-owned checkout when called by nobody. Trust only
+        # the verified checkout and its in-tree Git directory in a guest-local
+        # HOME. No system or persistent user Git configuration is changed.
+        config = fixture / ".gitconfig"
+        configure_private_git_trust(config, ROOT)
+        set_fixture_ownership(config, uid, gid)
+        config.chmod(0o600)
+        set_fixture_ownership(fixture, uid, gid)
+        fixture.chmod(0o700)
+        cache_parent = require_executable_guest_tmp()
+        cache_fixture = Path(tempfile.mkdtemp(prefix="orm-quality-precommit.", dir=cache_parent))
+        set_fixture_ownership(cache_fixture, uid, gid)
+        cache_fixture.chmod(0o700)
+        env = safe_environment({
+            "HOME": str(fixture),
+            "TMPDIR": str(fixture),
+            "XDG_CACHE_HOME": str(cache_fixture / "cache"),
+            "PRE_COMMIT_HOME": str(cache_fixture / "pre-commit"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        checkout = cache_fixture / "checkout"
+        command("private source clone", ["git", "clone", "--no-local", "--no-hardlinks",
+                                         "--no-checkout", "--", str(ROOT), str(checkout)],
+                timeout=600, uid=uid, gid=gid, env=env, cwd=cache_fixture)
+        command("private source checkout", ["git", "checkout", "--detach", head],
+                timeout=180, uid=uid, gid=gid, env=env, cwd=checkout)
+        verify_unprivileged_clone(checkout, head, tree, uid, gid, env)
+        command("local source suite", [sys.executable, str(checkout / "scripts/check-source.py")],
+                timeout=1200, uid=uid, gid=gid, env=env, cwd=checkout)
+        verify_unprivileged_clone(checkout, head, tree, uid, gid, env)
+        if source_identity() != (head, tree):
+            raise GateError("attested primary source changed during source checks")
+    finally:
+        try:
+            if cache_fixture is not None:
+                remove_unprivileged_fixture(cache_fixture, Path("/tmp"), "orm-quality-precommit.", uid)
+        finally:
+            remove_unprivileged_fixture(fixture, Path("/run"), "orm-quality-source.", uid)
+
+
 def php_compatibility(php_bins: dict[str, str]) -> None:
     uid, gid = require_unprivileged_source()
     cases = run_path(str(ROOT / "scripts/check-source.py"))["PHP_CASES"]
     files = tracked_php()
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality-user.", dir="/run"))
     try:
-        fixture.chown(uid, gid)
+        set_fixture_ownership(fixture, uid, gid)
         fixture.chmod(0o700)
         env = safe_environment({"HOME": str(fixture), "TMPDIR": str(fixture)})
         for version, binary in php_bins.items():
@@ -517,14 +759,29 @@ def perl_fixtures() -> None:
             raise GateError(f"reviewed Perl fixture missing: {path}")
         command(f"Perl fixture {path}", ["prove", "-v", "-I", "src", path], timeout=420,
                 forbid_tap_skip=True)
+    for path, marker in PERL_REAL_BROKER_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed real-broker fixture missing: {path}")
+        command(f"isolated real-broker fixture {path}", ["prove", "-v", "-I", "src", path],
+                timeout=900, env=safe_environment({marker: "1"}), forbid_tap_skip=True)
 
 
 def shell_fixtures() -> None:
+    # Mock system binaries must live on an executable guest filesystem. Keep
+    # even TMPDIR-based fixtures away from the guest's noexec /run mount.
+    env = safe_environment({"TMPDIR": str(require_executable_guest_tmp())})
     for path in SHELL_FIXTURES:
         if not (ROOT / path).is_file():
             raise GateError(f"reviewed shell fixture missing: {path}")
         timeout = 2700 if path == "tests/packaging-upgrade.sh" else 900
-        command(f"shell fixture {path}", ["bash", path], timeout=timeout)
+        command(f"shell fixture {path}", ["bash", path], timeout=timeout, env=env)
+    for path, groups, timeout in GROUPED_SHELL_FIXTURES:
+        if not (ROOT / path).is_file():
+            raise GateError(f"reviewed grouped shell fixture missing: {path}")
+        for group in groups:
+            command(f"shell fixture {path} group {group}",
+                    ["bash", path, "--group", group], timeout=timeout, env=env,
+                    term_grace=120 if path == "tests/packaging-release-apply.sh" else 0)
 
 
 def supplemental_cases() -> None:
@@ -615,7 +872,7 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
         })
         output = command(
             f"live {backend} metrics and report probe",
-            ["perl", "-I", "src", "tests/podman-metrics-live.t"],
+            ["perl", "-I", "src", LIVE_PERL_FIXTURE],
             timeout=180, env=env, forbid_tap_skip=True,
         )
         if not re.search(r"(?m)^1\.\.\d+\s*$", output):
@@ -651,7 +908,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     check_local_docker(mounts)
     print(f"SOURCE HEAD {head} TREE {tree} GUEST {guest}; raw logs stay private")
     CURRENT_GROUP = "source"
-    command("local source suite", [sys.executable, "scripts/check-source.py"], timeout=1200)
+    source_suite_unprivileged(head, tree)
     CURRENT_GROUP = "php"
     php_compatibility(php_bins)
     CURRENT_GROUP = "perl"
@@ -679,7 +936,9 @@ def run_full(guest: str, head: str, tree: str) -> None:
     verify_attestation(guest, head, tree)
     print(
         f"LINUX QUALITY PASSED HEAD {head} TREE {tree}; "
-        f"{len(PERL_FIXTURES)} reviewed Perl fixtures, {len(SHELL_FIXTURES)} shell fixtures, "
+        f"{len(PERL_FIXTURES) + len(PERL_REAL_BROKER_FIXTURES)} reviewed Perl fixtures, "
+        f"{len(SHELL_FIXTURES) + sum(len(groups) for _, groups, _ in GROUPED_SHELL_FIXTURES)} "
+        "shell fixture invocations, "
         "PHP 8.1/8.4/8.5, systemd, pinned Redis and Valkey probes. "
         "Installed cPanel/WHM validation remains separate."
     )
