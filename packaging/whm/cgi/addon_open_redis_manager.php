@@ -10,6 +10,7 @@ if (\Orm\Security\SessionRequestGuard::rejectsMutation($_SERVER)) {
 require_once '/usr/local/cpanel/php/WHM.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAcl.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/PersistenceChangePreview.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendPolicyStore.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/ProviderPolicyStore.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmAuditLog.php';
@@ -228,13 +229,18 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
 }
 $persistenceStatus = null;
 $persistenceMessage = null;
+$persistencePlan = null;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'fleet.persistence.status') {
     header('Cache-Control: private, no-store, max-age=0');
     header('Pragma: no-cache');
     header('Referrer-Policy: no-referrer');
     $persistenceAccount = $_POST['username'] ?? null;
-    if (!is_string($persistenceAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $persistenceAccount) !== 1) {
+    $requestedDatabases = $_POST['target_databases'] ?? null;
+    if ($requestedDatabases !== null && (!is_string($requestedDatabases)
+        || preg_match('/\A(?:[1-9]|1[0-6])\z/', $requestedDatabases) !== 1)) {
+        $persistenceMessage = 'Choose a database count from 1 through 16.';
+    } elseif (!is_string($persistenceAccount) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $persistenceAccount) !== 1) {
         $persistenceMessage = 'Enter a valid cPanel account name to inspect.';
     } else {
         $result = $fleetClient->requestFleetPersistenceStatus($persistenceAccount);
@@ -242,6 +248,12 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
             $persistenceMessage = 'The direct-instance persistence settings could not be verified. The account may be unconfigured, unavailable, or served by an older broker.';
         } else {
             $persistenceStatus = $result;
+            if (is_string($requestedDatabases)) {
+                $persistencePlan = \Orm\Backend\PersistenceChangePreview::databaseCount($result, $requestedDatabases, time());
+                if ($persistencePlan === null) {
+                    $persistenceMessage = 'A fresh, matching running configuration is required for a database-count preview.';
+                }
+            }
         }
     }
 }
@@ -1814,6 +1826,7 @@ WHM::header('Open Redis Manager', 0, 0);
           </form>
           <?php if ($persistenceStatus !== null && ($persistenceStatus['sampled_at'] < time() - 60 || $persistenceStatus['sampled_at'] > time() + 5)) {
               $persistenceStatus = null;
+              $persistencePlan = null;
               $persistenceMessage = 'The persistence observation aged out before this page rendered. Inspect the account again.';
           } ?>
           <?php if ($persistenceMessage !== null): ?><p role="alert"><?= htmlspecialchars($persistenceMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
@@ -1832,10 +1845,29 @@ WHM::header('Open Redis Manager', 0, 0);
             </tbody></table>
             <?php if (in_array('changed', [$persistenceStatus['live_databases'], $persistenceStatus['live_scheduled_rdb'], $persistenceStatus['live_aof']], true)): ?>
               <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any settings. ORM made no repair.</p>
-            <?php elseif ($persistenceStatus['live_databases'] === 'unknown'): ?>
+            <?php elseif (in_array('unknown', [$persistenceStatus['live_databases'], $persistenceStatus['live_scheduled_rdb'], $persistenceStatus['live_aof']], true)): ?>
               <p role="status">Live settings could not be verified. A stopped service, socket or process change, or unavailable response leaves them unknown.</p>
             <?php else: ?>
               <p role="status">The sampled runtime settings match the saved configuration. This does not verify that any data is durable on disk.</p>
+              <?php if ($persistenceStatus['service_state'] === 'running'): ?>
+              <form method="post">
+                <input type="hidden" name="orm_action" value="fleet.persistence.status">
+                <input type="hidden" name="username" value="<?= htmlspecialchars($persistenceStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                <label for="orm-target-databases">Proposed logical database count</label>
+                <select id="orm-target-databases" name="target_databases" required>
+                  <?php for ($count = 1; $count <= 16; ++$count): ?>
+                    <option value="<?= $count ?>"<?= $count === $persistenceStatus['saved_databases'] ? ' selected' : '' ?>><?= $count ?></option>
+                  <?php endfor; ?>
+                </select>
+                <button type="submit">Preview database-count impact</button>
+              </form>
+              <?php endif; ?>
+            <?php endif; ?>
+            <?php if ($persistencePlan !== null): ?>
+              <p role="status">Proposed count: <?= $persistencePlan['current'] ?> → <?= $persistencePlan['proposed'] ?>.
+                <?= htmlspecialchars($persistencePlan['consequence'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+                This preview makes no changes. Database-count and persistence editing remain disabled.
+              </p>
             <?php endif; ?>
           <?php endif; ?>
         </section>
