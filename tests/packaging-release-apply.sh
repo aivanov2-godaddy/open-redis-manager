@@ -1237,6 +1237,20 @@ fi
 first_source="$(awk -F'|' -v target="$first_target" '$3 == target { print $2 }' "$repo_root/packaging/release-install-map.txt")"
 cp -- "$release_root/$first_source" "$target_root$first_target"
 chmod 644 "$target_root$first_target"
+mark_checkpoint 'refusing to retire rollback material when filesystem sync fails'
+mkdir -p -- "$test_root/sync-fault-bin"
+cat >"$test_root/sync-fault-bin/sync" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod 0755 -- "$test_root/sync-fault-bin/sync"
+if PATH="$test_root/sync-fault-bin:$PATH" bash "$repo_root/packaging/recover-release.sh" \
+    --confirm "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/sync-fault.out" 2>&1; then
+    printf 'Recovery retired its workspace despite a filesystem sync failure.\n' >&2
+    exit 1
+fi
+grep -q 'could not sync restored package files' "$test_root/sync-fault.out"
+[[ -d "$interrupted_workspace" && -f "$interrupted_workspace/journal" ]]
 mark_checkpoint 'confirming and verifying release recovery'
 if ! bash "$repo_root/packaging/recover-release.sh" --confirm "$(basename -- "$interrupted_workspace")" "$target_root" >"$test_root/recovery.out" 2>&1; then
     cat "$test_root/recovery.out" >&2
