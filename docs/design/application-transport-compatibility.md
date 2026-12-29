@@ -1,0 +1,27 @@
+# Application transport compatibility
+
+ORM supplies Unix socket connection templates for direct Redis and Valkey instances and discovered EA Podman instances. The direct service disables TCP. For Podman, ORM does not establish the container's listener or AUTH policy. A socket template does not prove that the application can connect.
+
+## Integration inventory
+
+The table describes the templates in `ConnectionDetails.php`. Installed application and client versions must be checked on the target system. No version-specific compatibility is implied.
+
+| Integration | Template transport | Verification needed |
+| --- | --- | --- |
+| PHP, Symfony, Drupal | PhpRedis socket path | Confirm extension and framework adapter support in the site's PHP runtime. |
+| Laravel | PhpRedis host path, port 0 | Confirm installed connector interprets the path as a socket. |
+| WordPress | Redis object cache Unix scheme and path | Confirm the installed object cache drop-in supports these settings. |
+| LiteSpeed Cache | Redis host path, port 0 | Confirm plugin version and PHP socket access. Plugin detection alone cannot verify connectivity. |
+| Joomla | Redis host path, form port 6379 | Confirm the installed handler treats the path as a socket. |
+| Magento | Socket path, port 0 | Confirm the installed cache backend accepts the socket for each configured cache. |
+| Node.js | redis client socket path | Confirm installed client API and account permissions. |
+| Python | redis-py unix_socket_path | Confirm installed client and account permissions. |
+| Other applications | No universal template | Check the client's documented transport before configuring it. |
+
+These templates apply to Redis and Valkey where the client supports the backend's commands. Direct instances use account-private sockets with optional ORM-generated AUTH. For EA Podman, confirm the container's credentials with its owner. ORM does not assess them. A successful broker probe cannot establish application connectivity. Record the exact application, client, PHP runtime if applicable, backend version, and execution identity when validating a deployment. Test both a permitted connection and a denied connection from another disposable account.
+
+## TCP decision
+
+Keep direct TCP disabled. Loopback alone does not isolate hosting accounts. An optional TCP design would need authenticated per-account access, collision-safe port allocation, visibility into listeners and firewall rules, credential rotation and recovery, and lifecycle and backup tests. Remote exposure requires a separate design. ORM does not advertise a TCP endpoint or change listeners or firewall rules through these guides.
+
+See the [application guides](../guides/applications/README.md) and [WHM transport status](../guides/whm-transport-status.md) for the limits of current observations. Installed client and backend version combinations remain to be validated under issue #475.
