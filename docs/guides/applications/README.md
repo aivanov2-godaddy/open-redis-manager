@@ -1,5 +1,7 @@
 # Application connection guides
 
+See the [transport compatibility inventory](../../design/application-transport-compatibility.md) for template coverage and validation limits.
+
 These guides show how an application can use a Redis-compatible instance shown in ORM after its cPanel owner has configured the connection. ORM displays connection values and available service controls; the application still needs a compatible client and its own Redis integration.
 
 For a direct ORM-managed instance, use the Unix socket path (and port `0` where the client requires one), database, and AUTH state shown in the account's ORM screen. Direct-instance AUTH is optional and off by default; when enabled, use the one-time password from a successful cPanel rotation response through the application's protected configuration.
