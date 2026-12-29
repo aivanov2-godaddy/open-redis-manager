@@ -2,7 +2,7 @@
 
 ## Local PHP CLI probe
 
-`scripts/probe-php-socket.php` provides a CLI-only probe for an isolated fixture account. Run it as that non-root account using the selected PHP binary and, where applicable, the account's CageFS context. Supply a JSON object on standard input with `socket` and optionally `password`. Use a protected input stream and remove any temporary secret file after use. Do not put credentials in command arguments or shell history.
+`scripts/probe-php-socket.php` provides a CLI-only probe for an isolated fixture account. Keep its adjacent `scripts/lib/php-socket-probe.php` dependency with it. Run it as that non-root account using the selected PHP binary and, where applicable, the account's CageFS context. Supply a JSON object on standard input with `socket` and optionally `password`. Use a protected input stream and remove any temporary secret file after use. Do not put credentials in command arguments or shell history.
 
 The probe reports the PHP version, Redis extension availability and a fixed connection outcome. Exit 0 means PING succeeded, 1 means the probe failed, and 2 means invalid input or execution context. It performs no key operations. Run the same probe from a second disposable account with the first account's socket to verify denial where the matrix requires isolation. A CLI result does not establish website handler compatibility. Keep the probe outside document roots and do not deploy it as a web endpoint.
 
