@@ -17,6 +17,31 @@ for candidate in "${TMPDIR:-/tmp}" /var/tmp /run /root; do
     [[ -n "$BASE_TMPDIR" ]] && break
 done
 [[ -n "$BASE_TMPDIR" ]] || { printf 'packaging tests require a writable executable temporary filesystem.\n' >&2; exit 1; }
+fixture_parent_chain_safe() {
+    local path="$1" owner mode
+    [[ "$path" == /* && "$(realpath -e -- "$path")" == "$path" ]] || return 1
+    while :; do
+        [[ -d "$path" && ! -L "$path" ]] || return 1
+        owner="$(stat -c '%u' -- "$path")" || return 1
+        mode="$(stat -c '%a' -- "$path")" || return 1
+        [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+        (( (8#$mode & 0022) == 0 )) || return 1
+        [[ "$path" == / ]] && return 0
+        path="$(dirname -- "$path")"
+    done
+}
+FIXTURE_PARENT=''
+for candidate in /root /run /var/lib; do
+    fixture_parent_chain_safe "$candidate" && [[ -w "$candidate" && -x "$candidate" ]] || continue
+    probe="$(mktemp "$candidate/orm-upgrade-probe-XXXXXXXX")" || continue
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$probe"
+    chmod 0700 "$probe"
+    if "$probe" >/dev/null 2>&1; then FIXTURE_PARENT="$candidate"; fi
+    rm -f -- "$probe"
+    [[ -n "$FIXTURE_PARENT" ]] && break
+done
+[[ -n "$FIXTURE_PARENT" ]] \
+    || { printf 'packaging tests require a root-owned, non-world-writable executable fixture parent.\n' >&2; exit 1; }
 fixture_root="$repo_root/tests/fixtures/orm-identity-v1-install"
 managed_v1_root="$repo_root/packaging/legacy/managed-v1"
 REAL_INSTALL="$(command -v install)"
@@ -40,7 +65,15 @@ cleanup_test_root() {
         printf 'packaging test artifacts retained at %s\n' "$test_root" >&2
         return 0
     fi
-    if [[ -n "$test_root" ]]; then rm -rf -- "$test_root"; fi
+    if [[ -n "$test_root" ]]; then
+        [[ "$(dirname -- "$test_root")" == "$FIXTURE_PARENT" \
+            && "$(basename -- "$test_root")" =~ ^orm-upgrade-[a-z0-9_-]+-[A-Za-z0-9]{8}$ \
+            && -d "$test_root" && ! -L "$test_root" \
+            && "$(realpath -e -- "$test_root")" == "$test_root" \
+            && "$(stat -c '%u:%a' -- "$test_root")" == '0:700' ]] \
+            || { printf 'packaging test cleanup refused an unverified fixture root.\n' >&2; return 1; }
+        rm -rf -- "$test_root"
+    fi
 }
 trap cleanup_test_root EXIT
 
@@ -72,7 +105,11 @@ assert_fixture_targets_confined() {
 
 prepare_case() {
     local case_name="$1" initial_enabled="${2:-enabled}" initial_active="${3:-active}" baseline="${4:-identity}" key source target mode fixture_runner
-    test_root="$(mktemp -d "$BASE_TMPDIR/orm-upgrade-${case_name}.XXXXXXXX")"
+    [[ "$case_name" =~ ^[a-z0-9_-]+$ && ${#case_name} -le 64 ]] \
+        || { printf 'packaging test case name is invalid.\n' >&2; return 1; }
+    fixture_parent_chain_safe "$FIXTURE_PARENT" \
+        || { printf 'packaging fixture parent changed before case setup.\n' >&2; return 1; }
+    test_root="$(mktemp -d "$FIXTURE_PARENT/orm-upgrade-${case_name}-XXXXXXXX")"
     trap cleanup_test_root EXIT
     active_socket_pid=''
     export TEST_ROOT="$test_root"
@@ -95,7 +132,9 @@ prepare_case() {
     export PATH="$test_root/bin:$BASE_PATH"
     mkdir -p "$test_root/bin" "$test_root/cpanel/php" "$test_root/cpanel/scripts" \
         "$test_root/cpanel/bin" "$test_root/cpanel/base/frontend/jupiter/dynamicui" \
-        "$test_root/var/cpanel/apps" "$test_root/run/orm" "$TMPDIR"
+        "$test_root/var/cpanel/apps" "$test_root/var/cpanel/orm" "$test_root/run/orm" "$TMPDIR"
+    chmod 0755 "$test_root/var" "$test_root/var/cpanel"
+    chmod 0711 "$test_root/var/cpanel/orm"
     chmod 0755 "$test_root/run/orm"
     : >"$test_root/cpanel/php/WHM.php"
     : >"$test_root/cpanel/php/cpanel.php"
