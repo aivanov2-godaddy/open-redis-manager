@@ -194,11 +194,17 @@ restore_saved_file() {
     orm_safe_root_owned_parent_chain "$target" || return 1
     [[ -d "$(dirname -- "$target")" ]] || return 1
     temporary="$(mktemp "$(dirname -- "$target")/.orm-uninstall-restore.XXXXXXXX")" || return 1
-    cp -- "$workspace/files/$key" "$temporary" || return 1
-    chown root:root -- "$temporary" && chmod "$mode" -- "$temporary" || return 1
-    [[ "$(sha256sum "$temporary" | awk '{print $1}')" == "$digest" ]] || return 1
-    sync -f "$temporary" || return 1
-    mv -T -- "$temporary" "$target" || return 1
+    if ! cp -- "$workspace/files/$key" "$temporary" \
+        || ! chown root:root -- "$temporary" || ! chmod "$mode" -- "$temporary" \
+        || [[ "$(sha256sum "$temporary" | awk '{print $1}')" != "$digest" ]] \
+        || ! sync -f "$temporary" \
+        || ! ln -T -- "$temporary" "$target"; then
+        rm -f -- "$temporary"
+        return 1
+    fi
+    # The link creates the target atomically without replacing a path that
+    # appeared after the absence check. Remove the private link before readback.
+    rm -- "$temporary" || return 1
     sync -f "$(dirname -- "$target")" || return 1
     [[ -f "$target" && ! -L "$target" \
         && "$(stat -c '%u:%g:%a:%h' -- "$target")" == "0:0:$mode:1" \
