@@ -14,7 +14,7 @@ The collector reads protected OS release identity, kernel architecture, fixed ex
 
 Root WHM offers an on-demand **Inspect Auto-detect prerequisites** action. It runs the bounded read-only RPM collector and shows only backend presence and matching version, plus the resolver status. A failed or unsupported probe remains unavailable. This display does not change policy or authorize provisioning, and it is not cached for the broker.
 
-The cPanel native setup wizard also requests the authenticated account's provider-selected mode and checks whether the selected server and CLI binaries are available. It offers initialization only when that status and the local discovery agree. Missing or older broker responses require the hosting administrator to check the installation. Binary availability does not establish package policy permission or a working service. The broker rechecks policy during provisioning.
+The cPanel native setup wizard requests the authenticated account's provider-selected mode and server/CLI availability from the broker. It offers initialization only when the broker confirms the selected binaries. Account-side discovery can be incomplete inside CageFS, so it is not used to decide host readiness. Missing or older broker responses require the hosting administrator to check the installation. Binary availability does not establish package policy permission or a working service. The broker rechecks policy during provisioning.
 
 The [synthetic native setup preview](../../screenshots/cpanel-native-backend-policy.png) illustrates the selected-backend state. It is not an authenticated cPanel capture.
 

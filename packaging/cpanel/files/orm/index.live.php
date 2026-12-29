@@ -18,7 +18,6 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanCacheDiscovery.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanLifecycleManager.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/PodmanInstallJob.php';
-require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/BackendDiscovery.php';
 
 $cpanel = new CPANEL();
 $phpRedisRuntimeAvailable = extension_loaded('redis') && class_exists('Redis', false);
@@ -163,8 +162,6 @@ $podmanSetup = $showSetupWizard && $setupMode === 'podman'
 $podmanInstallJobId = $_GET['orm_podman_job'] ?? null;
 $podmanInstallStatus = $brokerVerified && $showSetupWizard && $setupMode === 'podman' && is_string($podmanInstallJobId)
     ? \Orm\Cpanel\PodmanInstallJob::status($account->username(), $podmanInstallJobId) : null;
-$nativeDiscovery = $showSetupWizard && $setupMode === 'native'
-    ? (new \Orm\Backend\BackendDiscovery())->discover() : null;
 $nativePolicy = $brokerVerified && $showSetupWizard && $setupMode === 'native'
     ? $instanceClient->request('provider.backend.status') : null;
 $canRequestMetrics = $brokerVerified && is_array($instanceStatus) && ($instanceStatus['success'] ?? false) === true
@@ -575,41 +572,19 @@ try {
             <?php else: ?>
               <p class="orm-setup-status" role="status">The provider's backend selection could not be verified. Ask your hosting administrator to check ORM.</p>
             <?php endif; ?>
-            <?php if (($nativeDiscovery['status'] ?? null) !== 'supported-platform'): ?>
-              <p class="orm-setup-status" role="status">Host discovery is unavailable or this platform is unsupported. Ask your hosting administrator to verify a supported Linux Redis/Valkey package and the WHM backend selection.</p>
-            <?php else: ?>
-              <?php $detectedNativeBackends = array_values(array_filter($nativeDiscovery['backends'], static fn (array $backend): bool => ($backend['status'] ?? null) === 'detected')); ?>
-              <?php $partialNativeBackends = array_values(array_filter($nativeDiscovery['backends'], static fn (array $backend): bool => in_array(($backend['status'] ?? null), ['server-only', 'client-only'], true))); ?>
-              <?php if ($detectedNativeBackends === []): ?>
-                <?php if ($partialNativeBackends !== []): ?>
-                  <p class="orm-setup-status" role="status">ORM found an incomplete native installation in its standard locations. A supported server and matching command-line client are both required:</p>
-                  <ul>
-                    <?php foreach ($partialNativeBackends as $backend): ?>
-                      <li><strong><?= htmlspecialchars($backend['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>: <?= $backend['status'] === 'server-only' ? 'server binary found; matching CLI is missing' : 'CLI found; server binary is missing' ?></li>
-                    <?php endforeach; ?>
-                  </ul>
-                <?php else: ?>
-                  <p class="orm-setup-status" role="status">No Redis/Valkey server or CLI binary pair was found in ORM’s standard locations. That does not prove the host has no Redis-compatible service; ask your administrator to verify the package and WHM backend selection.</p>
-                <?php endif; ?>
-                <div class="orm-setup-step">
-                  <h4>Native package setup steps for your hosting administrator</h4>
-                  <ol>
-                    <li>Install a supported Redis or Valkey server package and its matching CLI from the host operating system’s trusted package repository.</li>
-                    <li>In WHM → Open Redis Manager → Redis-compatible backends, confirm both binaries are detected and select the approved default.</li>
-                    <li>Allow this cPanel package in provider policy, then return here and choose <a href="?orm_setup=native">Check again</a>.</li>
-                  </ol>
-                  <p>ORM launches isolated account-owned processes; do not expose a shared host service or open Redis TCP ports for this setup.</p>
-                </div>
-              <?php else: ?>
-                <p class="orm-setup-status" role="status">Host binary discovery found:</p>
-                <ul>
-                  <?php foreach ($detectedNativeBackends as $backend): ?>
-                    <li><strong><?= htmlspecialchars($backend['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong><?= is_string($backend['version'] ?? null) ? ' ' . htmlspecialchars($backend['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') : '' ?> — <?= htmlspecialchars($backend['server_binary'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li>
-                  <?php endforeach; ?>
-                </ul>
-              <?php endif; ?>
-              <p>New ORM-managed native instances use the default backend selected by your hosting provider in WHM. This page cannot install host packages or change that provider setting.</p>
-              <?php if ($nativeState === 'binaries_available' && in_array($nativeMode, array_column($detectedNativeBackends, 'id'), true)): ?>
+            <?php if ($nativeState !== 'binaries_available'): ?>
+              <div class="orm-setup-step">
+                <h4>Native package setup steps for your hosting administrator</h4>
+                <ol>
+                  <li>Install a supported Redis or Valkey server package and its matching CLI from the host operating system's trusted package repository.</li>
+                  <li>In WHM → Open Redis Manager → Redis-compatible backends, confirm both binaries are detected and select the approved default.</li>
+                  <li>Allow this cPanel package in provider policy, then return here and choose <a href="?orm_setup=native">Check again</a>.</li>
+                </ol>
+                <p>ORM launches isolated account-owned processes. The hosting administrator controls host packages.</p>
+              </div>
+            <?php endif; ?>
+            <p>New ORM-managed native instances use the default backend selected by your hosting provider in WHM. This page cannot install host packages or change that provider setting.</p>
+            <?php if ($nativeState === 'binaries_available'): ?>
               <form method="post" class="orm-preset-form">
                 <input type="hidden" name="orm_action" value="provision">
                 <?php if (!$developerExposure): ?>
@@ -628,9 +603,8 @@ try {
                 <?php endif; ?>
                 <button type="submit">Initialize native cache</button>
               </form>
-              <?php else: ?>
-                <p>Once your administrator installs a supported native Redis/Valkey server package and selects it in WHM, choose <a href="?orm_setup=native">Check again</a>.</p>
-              <?php endif; ?>
+            <?php else: ?>
+              <p>After your administrator checks the installation and policy, choose <a href="?orm_setup=native">Check again</a>.</p>
             <?php endif; ?>
             <div class="orm-setup-links"><a href="?orm_setup=choose">Back to setup choices</a></div>
           <?php else: ?>
