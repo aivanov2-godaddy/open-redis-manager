@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import runpy
 import re
+import shlex
 import stat
 import subprocess
 from pathlib import Path
@@ -63,7 +64,25 @@ def installer_destination_contract() -> None:
         raise SystemExit("installer runner lost its destination containment check")
 
 
+def php_contract_inventory() -> None:
+    source_cases = runpy.run_path(str(ROOT / "scripts/check-source.py"))["PHP_CASES"]
+    if len(source_cases) != len(set(source_cases)):
+        raise SystemExit("duplicate PHP source contract")
+    hooks = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    required = set()
+    for entry in re.findall(r"(?m)^\s*entry: (php(?: -n)? tests/[\w./-]+\.php)\s*$", hooks):
+        required.add(tuple(shlex.split(entry)[1:]))
+    missing = required - set(source_cases)
+    if not required or missing:
+        raise SystemExit(f"Pre-commit PHP hooks missing source coverage: {sorted(missing)}")
+    for case in source_cases:
+        paths = [arg for arg in case if arg.endswith(".php")]
+        if len(paths) != 1 or not (ROOT / paths[0]).is_file():
+            raise SystemExit(f"PHP source contract does not exist: {case}")
+
+
 def main() -> None:
+    php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
     fixture_path = ROOT / "tests" / "isolated-linux-quality-contract.py"
     with mock.patch.object(state["os"], "chown", create=True) as chown:

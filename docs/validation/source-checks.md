@@ -10,10 +10,12 @@ python scripts/check-source.py
 The command runs `pre-commit run --all-files`, the release line-ending and
 approved cPanel icon checks, the isolated-runner fixture inventory contract,
 the detached no-hardlink Git clone contract,
-syntax checks for every tracked shell and Perl file, 34 explicitly allowlisted
+syntax checks for every tracked shell and Perl file, explicitly allowlisted
 PHP contracts, and `git diff --check`. It
 executes no installer, updater, account, service, or live backend command.
 The PHP allowlist intentionally excludes scripts that operate on a live host;
+the isolated-runner inventory contract checks that direct PHP pre-commit hooks
+are included in the source allowlist.
 the backup/restore entry runs only its `--self-test` path.
 It refuses tracked changes and untracked files before and after the suite, and
 prints the exact commit and tree IDs for the passing result.
