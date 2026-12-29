@@ -20,6 +20,7 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/WhmSupportReport.p
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
 $nativeInstallBridgePath = '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php';
 $nativeInstallBridgeTrusted = static function (string $path): bool {
@@ -345,17 +346,21 @@ $fleetHistorySeries = static function (array $buckets, string $field): array {
     return ['paths' => $paths, 'dots' => $dots, 'maximum' => $maximum];
 };
 $updatePreview = null;
+$releaseDiscovery = null;
 $updateApplyMessage = null;
 $updateJobStatus = null;
 $updateMaintenancePreflight = null;
 $updateAuditWarning = false;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
     $updateAction = $_POST['orm_action'] ?? null;
-    if (in_array($updateAction, ['update.preview', 'update.apply', 'update.status'], true)) {
+    if (in_array($updateAction, ['update.discovery', 'update.preview', 'update.apply', 'update.status'], true)) {
         header('Cache-Control: private, no-store, max-age=0');
         header('X-Content-Type-Options: nosniff');
     }
-    if ($updateAction === 'update.preview') {
+    if ($updateAction === 'update.discovery') {
+        $releaseDiscovery = \Orm\Update\LocalReleaseDiscovery::run($authenticatedUser ?? '', $_SERVER);
+        $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updateDiscovery(($releaseDiscovery['ok'] ?? false) === true);
+    } elseif ($updateAction === 'update.preview') {
         $updatePreview = \Orm\Update\ReleasePreview::run($authenticatedUser ?? '', $_SERVER);
         $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updatePreview(($updatePreview['ok'] ?? false) === true);
         $updateMaintenancePreflight = \Orm\Update\ReleaseApplyJob::maintenancePreflight($updatePreview);
@@ -1474,6 +1479,24 @@ WHM::header('Open Redis Manager', 0, 0);
     <?php if ($rootAuthorized): ?>
     <section aria-labelledby="orm-update-preview-title">
       <h2 id="orm-update-preview-title">Signed update preview</h2>
+      <h3>Local release discovery</h3>
+      <p>Check the root-provisioned signed release index. This checks advertisements only and never downloads, stages, or applies a release.</p>
+      <?php if (is_array($releaseDiscovery)): ?>
+        <?php if (($releaseDiscovery['ok'] ?? false) !== true): ?>
+          <p role="alert"><?= htmlspecialchars((string) $releaseDiscovery['message'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+        <?php else: ?>
+          <p role="status">Index signature verified. Generation <?= (int) $releaseDiscovery['generation'] ?>, expires <?= htmlspecialchars($releaseDiscovery['expiresAt'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
+          <?php if (is_array($releaseDiscovery['latestAdvertisedCompatible'] ?? null)): ?>
+            <p>Latest advertised compatible stable release: <strong><?= htmlspecialchars($releaseDiscovery['latestAdvertisedCompatible']['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. The bundle has not been verified.</p>
+          <?php else: ?>
+            <p>No compatible stable release was advertised. Bundle availability remains unverified.</p>
+          <?php endif; ?>
+        <?php endif; ?>
+      <?php endif; ?>
+      <form method="post">
+        <input type="hidden" name="orm_action" value="update.discovery">
+        <button type="submit">Check local signed index</button>
+      </form>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
       <p role="note">Signed updates do not verify or register the cPanel account-create and account-removal hooks. After updating, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md#reviewed-no-migration-release-contract">hook registration instructions</a> to verify and register them if needed. If registration fails, inspect the registry before retrying; one hook may already be registered.</p>
       <?php if ($updateAuditWarning): ?>
@@ -2802,7 +2825,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <label for="orm-audit-action">Action</label>
         <select id="orm-audit-action" name="audit_action">
           <option value="">All actions</option>
-          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','maintenance.scan','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.preview','update.apply','update.status.reconcile'] as $action): ?>
+          <?php foreach (['start','stop','restart','instance.provision','instance.configure','instance.start','instance.stop','instance.restart','backup.create','backup.restore','migration.to-valkey','migration.preflight','cli.execute','diagnostics.read','diagnostics.ping','diagnostics.info_server','diagnostics.info_memory','diagnostics.info_clients','diagnostics.info_stats','diagnostics.info_commandstats','diagnostics.slowlog','diagnostics.dbsize','diagnostics.export','maintenance.scan','recovery.scan','recovery.start','recovery.config_rebuild','recovery.config_reset','recovery.ownership_fix','auth.rotate','auth.disable','provider.default','provider.package.save','provider.package.remove','provider.reseller.save','provider.reseller.remove','provider.branding.save','backend.select','policy.violation','security.report','security.thresholds.update','update.discovery','update.preview','update.apply','update.status.reconcile'] as $action): ?>
             <option value="<?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"<?= $auditForm['action'] === $action ? ' selected' : '' ?>><?= htmlspecialchars($action, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></option>
           <?php endforeach; ?>
         </select>

@@ -198,7 +198,7 @@ $assert($whmActions === [
     'fleet.settings.apply', 'fleet.settings.preview', 'fleet.summary', 'fleet.support_export', 'fleet.transport.status',
     'native.install', 'native.reconcile', 'native.status',
     'provider.events.configure', 'provider.policy.update', 'security.policy.update', 'security.report',
-    'update.apply', 'update.preview', 'update.status',
+    'update.apply', 'update.discovery', 'update.preview', 'update.status',
 ], 'keep WHM mutation forms on the reviewed fixed action set');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && is_string(\$fleetMaintenanceAction)")
     && str_contains($whmPage, "'fleet.maintenance.start', 'fleet.maintenance.next', 'fleet.maintenance.cancel'")
@@ -251,7 +251,7 @@ $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\Session
     && str_contains($whmPage, '$fleetClient->applyFleetSettings($username, $revision, $settings)'),
     'guard both WHM settings actions and require explicit server-side apply confirmation');
 $assert(str_contains($whmPage, "if (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)) {\n    \$updateAction = \$_POST['orm_action'] ?? null;")
-    && str_contains($whmPage, "in_array(\$updateAction, ['update.preview', 'update.apply', 'update.status'], true)"),
+    && str_contains($whmPage, "in_array(\$updateAction, ['update.discovery', 'update.preview', 'update.apply', 'update.status'], true)"),
     'guard every signed-update action behind root authorization and the WHM session guard');
 $assert(str_contains($whmPage, "\$fleetRecoveryAction = \$_POST['orm_action'] ?? null;\nif (\$rootAuthorized && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)")
     && str_contains($whmPage, "in_array(\$fleetRecoveryAction, ['fleet.recovery.scan', 'fleet.recovery.repair'], true)"),

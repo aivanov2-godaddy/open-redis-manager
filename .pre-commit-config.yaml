@@ -203,6 +203,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-local-release-discovery
+        name: Root-only local release discovery checks
+        entry: php tests/local-release-discovery.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-release-index-publisher
         name: Offline release index publisher checks
         entry: php tests/release-index-publisher.php

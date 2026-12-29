@@ -282,3 +282,227 @@ final class ReleasePreview
         return true;
     }
 }
+
+/** Root-only, offline advertisement check. No bundle is fetched or applied. */
+final class LocalReleaseDiscovery
+{
+    private const ROOT = '/var/cpanel/orm/updates/discovery';
+    private const KEYS = '/etc/orm/release-keys';
+    private const PACKAGE = '/usr/local/cpanel/3rdparty/orm';
+
+    /** @param array<string,mixed> $server @return array<string,mixed> */
+    public static function run(string $user, array $server): array
+    {
+        $unavailable = ['ok' => false, 'message' => 'The local signed release index could not be verified or recorded. Check root-owned discovery provisioning.'];
+        if ($user !== 'root' || !SessionRequestGuard::allowsMutation($server)
+            || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return $unavailable;
+        }
+        $lock = null;
+        try {
+            $lockPath = self::ROOT . '/lock';
+            $lock = self::openProtected($lockPath, 0);
+            if ($lock === null || !flock($lock, LOCK_EX | LOCK_NB)) {
+                return $unavailable;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $version = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $index = self::readProtected(self::ROOT . '/release-index', SignedReleaseIndex::MAX_BYTES);
+            $signature = self::readProtected(self::ROOT . '/release-index.sig', 16384);
+            if ($state === null || !is_string($version) || !is_string($manifest)
+                || !is_string($index) || !is_string($signature)) {
+                return $unavailable;
+            }
+            $version = rtrim($version, "\n");
+            if (!self::validManifest($manifest, $version)) {
+                return $unavailable;
+            }
+            if (!self::protectedDirectory(self::KEYS)) {
+                return $unavailable;
+            }
+            $keys = [];
+            $entries = new \FilesystemIterator(self::KEYS, \FilesystemIterator::SKIP_DOTS);
+            $count = 0;
+            foreach ($entries as $entry) {
+                if (++$count > 64) {
+                    return $unavailable;
+                }
+                $name = $entry->getFilename();
+                if (!preg_match('/\A([a-z0-9][a-z0-9._-]{0,63})\.pem\z/D', $name, $match)) {
+                    continue;
+                }
+                $pem = self::readProtected(self::KEYS . '/' . $name, 16384);
+                if ($pem === null) {
+                    return $unavailable;
+                }
+                $keys[$match[1]] = $pem;
+            }
+            $result = SignedReleaseIndex::verify(
+                $index, $signature, $keys, $version, 3, $state['generation'], $state['sha256']
+            );
+            if (($result['ok'] ?? false) !== true) {
+                return $unavailable;
+            }
+            if ($result['generation'] !== $state['generation']) {
+                $next = json_encode([
+                    'schema' => 'orm-index-state-v1',
+                    'generation' => $result['generation'],
+                    'sha256' => $result['indexSha256'],
+                ], JSON_UNESCAPED_SLASHES) . "\n";
+                if (!self::replaceState($next)) {
+                    return $unavailable;
+                }
+            }
+            return $result;
+        } catch (\Throwable $error) {
+            return $unavailable;
+        } finally {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
+        }
+    }
+
+    /** @return null|array{generation:int,sha256:?string} */
+    public static function parseState(string $bytes): ?array
+    {
+        if (strlen($bytes) > 256) {
+            return null;
+        }
+        $state = json_decode($bytes, true, 4);
+        if (!is_array($state) || array_keys($state) !== ['schema', 'generation', 'sha256']
+            || $state['schema'] !== 'orm-index-state-v1' || !is_int($state['generation'])
+            || $state['generation'] < 0 || $state['generation'] > 999999999
+            || ($state['generation'] === 0 && $state['sha256'] !== null)
+            || ($state['generation'] > 0 && (!is_string($state['sha256'])
+                || !preg_match('/\A[a-f0-9]{64}\z/D', $state['sha256'])))
+            || json_encode($state, JSON_UNESCAPED_SLASHES) . "\n" !== $bytes) {
+            return null;
+        }
+        return ['generation' => $state['generation'], 'sha256' => $state['sha256']];
+    }
+
+    public static function validManifest(string $bytes, string $version): bool
+    {
+        if (!str_ends_with($bytes, "\n") || str_contains($bytes, "\r")) {
+            return false;
+        }
+        $lines = explode("\n", substr($bytes, 0, -1));
+        if (count($lines) < 3 || $lines[0] !== 'orm-install-manifest-v3' || $lines[1] !== 'version|' . $version) {
+            return false;
+        }
+        $keys = [];
+        $targets = [];
+        foreach (array_slice($lines, 2) as $line) {
+            $fields = explode('|', $line);
+            if (count($fields) !== 4 || !preg_match('/\A[a-z_]+\z/D', $fields[0])
+                || !in_array($fields[1], ['600', '644', '755'], true)
+                || !preg_match('/\A[a-f0-9]{64}\z/D', $fields[2])
+                || strlen($fields[3]) > 512 || !preg_match('/\A\/(?:[A-Za-z0-9._@-]+\/)*[A-Za-z0-9._@-]+\z/D', $fields[3])
+                || array_intersect(explode('/', $fields[3]), ['.', '..']) !== []
+                || isset($keys[$fields[0]]) || isset($targets[$fields[3]])) {
+                return false;
+            }
+            $keys[$fields[0]] = true;
+            $targets[$fields[3]] = true;
+        }
+        return true;
+    }
+
+    private static function protectedDirectory(string $path): bool
+    {
+        while (true) {
+            clearstatcache(true, $path);
+            $stat = @lstat($path);
+            if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0040000
+                || $stat['uid'] !== 0 || ($stat['mode'] & 0022) !== 0) {
+                return false;
+            }
+            if ($path === '/') {
+                return true;
+            }
+            $path = dirname($path);
+        }
+    }
+
+    /** @return resource|null */
+    private static function openProtected(string $path, ?int $privateMode = null)
+    {
+        if (!self::protectedDirectory(dirname($path))) {
+            return null;
+        }
+        clearstatcache(true, $path);
+        $before = @lstat($path);
+        if (!is_array($before) || ($before['mode'] & 0170000) !== 0100000
+            || $before['uid'] !== 0 || $before['nlink'] !== 1 || ($before['mode'] & 0022) !== 0
+            || ($privateMode === 0 && ($before['mode'] & 0777) !== 0600)) {
+            return null;
+        }
+        $file = @fopen($path, 'rb');
+        if (!is_resource($file)) {
+            return null;
+        }
+        $after = fstat($file);
+        if (!is_array($after) || $before['dev'] !== $after['dev'] || $before['ino'] !== $after['ino']) {
+            fclose($file);
+            return null;
+        }
+        return $file;
+    }
+
+    private static function readProtected(string $path, int $limit, ?int $privateMode = null): ?string
+    {
+        $file = self::openProtected($path, $privateMode);
+        if ($file === null) {
+            return null;
+        }
+        try {
+            $bytes = stream_get_contents($file, $limit + 1);
+            return is_string($bytes) && strlen($bytes) <= $limit ? $bytes : null;
+        } finally {
+            fclose($file);
+        }
+    }
+
+    private static function replaceState(string $bytes): bool
+    {
+        $temporary = @tempnam(self::ROOT, '.state-');
+        if (!is_string($temporary)) {
+            return false;
+        }
+        try {
+            if (dirname($temporary) !== self::ROOT) {
+                return false;
+            }
+            $file = @fopen($temporary, 'wb');
+            if (!is_resource($file)) {
+                return false;
+            }
+            try {
+                $written = fwrite($file, $bytes);
+                $synced = $written === strlen($bytes) && fflush($file)
+                    && function_exists('fsync') && fsync($file);
+            } finally {
+                fclose($file);
+            }
+            if (!$synced || !chmod($temporary, 0600) || !rename($temporary, self::ROOT . '/state')) {
+                return false;
+            }
+            $directory = @fopen(self::ROOT, 'rb');
+            if (!is_resource($directory)) {
+                return false;
+            }
+            try {
+                return fsync($directory);
+            } finally {
+                fclose($directory);
+            }
+        } finally {
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
+        }
+    }
+}
