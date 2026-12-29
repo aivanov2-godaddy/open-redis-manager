@@ -1898,6 +1898,15 @@ WHM::header('Open Redis Manager', 0, 0);
                 <?= htmlspecialchars($persistencePlan['consequence'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
                 This preview makes no changes. Database-count and persistence editing remain disabled.
               </p>
+              <?php if ($persistencePlan['policy'] !== null): ?>
+                <p role="status">Current package ceiling for new provisioning: <?= (int) $persistencePlan['policy']['ceiling'] ?> databases
+                  (<?= htmlspecialchars($persistencePlan['policy']['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> mode).
+                  <?= $persistencePlan['policy']['exceeds'] ? 'The proposal exceeds this ceiling.' : 'The proposal is within this ceiling.' ?>
+                  Existing instances are not changed by provider policy.
+                </p>
+              <?php else: ?>
+                <p role="status">The effective provider ceiling is unavailable. No policy eligibility can be established.</p>
+              <?php endif; ?>
             <?php endif; ?>
           <?php endif; ?>
         </section>

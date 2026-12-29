@@ -174,6 +174,23 @@ my $identity_changed = $inventory->persistence_status('ormfixture');
 ok(!$identity_changed->{success} && $identity_changed->{error} eq 'account_unavailable',
     'a changed account identity invalidates the response');
 
+{
+    package Local::PersistencePolicy;
+    sub effective_for { return $_[0]->{limits}; }
+}
+$manager = Local::PersistenceManager->new($account);
+$manager->{provider_policy} = bless { limits => { max_databases => 4, mode => 'enforce' } }, 'Local::PersistencePolicy';
+$inventory = Orm::Broker::FleetInventory->new(resolver => $resolver, instance_manager => $manager);
+my $limited = $inventory->persistence_status('ormfixture');
+is($limited->{policy_max_databases}, 4, 'return the effective package ceiling');
+is($limited->{policy_mode}, 'enforce', 'return the effective policy mode');
+ok(defined(Orm::Broker::Server::_validate_persistence_reply(encode_response($limited), 'ormfixture')),
+    'forward bounded policy evidence');
+$manager->{provider_policy}->{limits} = { max_databases => 17, mode => 'enforce' };
+my $unknown_policy = $inventory->persistence_status('ormfixture');
+ok(!exists($unknown_policy->{policy_max_databases}) && !exists($unknown_policy->{policy_mode}),
+    'omit malformed policy evidence without inventing a ceiling');
+
 my $public = {
     backend => 'redis', live_aof => 'matched', live_databases => 'matched',
     live_scheduled_rdb => 'matched', sampled_at => time, saved_databases => 8,
