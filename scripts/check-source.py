@@ -49,6 +49,7 @@ PHP_CASES = (
     ("tests/release-apply-job.php",),
     ("tests/release-preview.php",),
     ("tests/signed-release-index.php",),
+    ("tests/release-index-publisher.php",),
     ("tests/session-request-guard.php",),
     ("tests/whm-acl.php",),
     ("tests/whm-audit-log.php",),
