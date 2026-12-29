@@ -565,6 +565,11 @@ namespace {
         $plan = \Orm\Backend\PersistenceChangePreview::databaseCount($sample, (string) $target, $now);
         $assert(($plan['direction'] ?? null) === $direction, 'classify database-count impact');
     }
+    $limited = $sample + ['policy_max_databases' => 4, 'policy_mode' => 'enforce'];
+    $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($limited, '8', $now)['policy']['exceeds'] === true
+        && \Orm\Backend\PersistenceChangePreview::databaseCount($limited, '4', $now)['policy']['exceeds'] === false
+        && \Orm\Backend\PersistenceChangePreview::databaseCount($sample, '4', $now)['policy'] === null,
+        'compare proposed counts with verified provider ceiling and preserve unknown policy');
     foreach (['0', '17', '01', '-1', '1e1', ' 2'] as $target) {
         $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($sample, $target, $now) === null,
             'reject invalid proposed database counts');

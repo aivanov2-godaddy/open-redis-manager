@@ -1001,6 +1001,14 @@ final class BrokerClient
                     'operation_in_progress',
                 ], true) ? $decoded : null;
         }
+        if (array_key_exists('policy_max_databases', $decoded) || array_key_exists('policy_mode', $decoded)) {
+            if (!is_int($decoded['policy_max_databases'] ?? null) || $decoded['policy_max_databases'] < 1
+                || $decoded['policy_max_databases'] > 16
+                || !in_array($decoded['policy_mode'] ?? null, ['report-only', 'warn', 'enforce'], true)) {
+                return null;
+            }
+            $keys = array_values(array_diff($keys, ['policy_max_databases', 'policy_mode']));
+        }
         if ($keys !== [
             'backend', 'live_aof', 'live_databases', 'live_scheduled_rdb', 'sampled_at',
             'saved_databases', 'service_state', 'success', 'username', 'version',

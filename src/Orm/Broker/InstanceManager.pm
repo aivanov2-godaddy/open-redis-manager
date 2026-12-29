@@ -810,7 +810,16 @@ sub _persistence_status_locked {
         || ($self->_process_generation($after_account) // '') ne $process_generation) {
         %live = (databases => 'unknown', scheduled_rdb => 'unknown', aof => 'unknown');
     }
+    my $policy = eval { $self->{provider_policy}->effective_for($after_account) };
+    my %policy_evidence;
+    if (ref($policy) eq 'HASH' && _is_integer($policy->{max_databases})
+        && $policy->{max_databases} >= 1 && $policy->{max_databases} <= 16
+        && defined($policy->{mode}) && !ref($policy->{mode})
+        && $policy->{mode} =~ /\A(?:report-only|warn|enforce)\z/) {
+        %policy_evidence = (policy_max_databases => 0 + $policy->{max_databases}, policy_mode => $policy->{mode});
+    }
     return {
+        %policy_evidence,
         backend => $manifest->{backend},
         live_aof => $live{aof}, live_databases => $live{databases},
         live_scheduled_rdb => $live{scheduled_rdb},

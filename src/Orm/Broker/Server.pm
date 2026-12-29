@@ -992,6 +992,13 @@ sub _validate_persistence_reply {
             || !defined($value->{error}) || ref($value->{error}) || !$errors{$value->{error}};
         return $raw;
     }
+    if (exists($value->{policy_max_databases}) || exists($value->{policy_mode})) {
+        return undef if !defined($value->{policy_max_databases}) || ref($value->{policy_max_databases})
+            || $value->{policy_max_databases} !~ /\A(?:[1-9]|1[0-6])\z/
+            || !defined($value->{policy_mode}) || ref($value->{policy_mode})
+            || $value->{policy_mode} !~ /\A(?:report-only|warn|enforce)\z/;
+        $keys = join(',', sort grep { $_ ne 'policy_max_databases' && $_ ne 'policy_mode' } keys %{$value});
+    }
     return undef if $keys ne 'backend,live_aof,live_databases,live_scheduled_rdb,sampled_at,saved_databases,service_state,success,username,version'
         || !defined($value->{username}) || ref($value->{username})
         || $value->{username} ne $username

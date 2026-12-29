@@ -1467,6 +1467,13 @@ $persistenceClient = new BrokerClient(static function (string $request) use (&$p
 $assert(($persistenceClient->requestFleetPersistenceStatus('demo')['saved_databases'] ?? null) === 16
     && $persistenceRequests === ["{\"operation\":\"fleet.persistence.status\",\"username\":\"demo\",\"version\":1}\n"],
     'Accept only the fixed account-scoped persistence status contract.');
+$persistenceReply['policy_max_databases'] = 8;
+$persistenceReply['policy_mode'] = 'enforce';
+$assert(($persistenceClient->requestFleetPersistenceStatus('demo')['policy_max_databases'] ?? null) === 8,
+    'Accept bounded provider ceiling evidence.');
+$persistenceReply['policy_max_databases'] = 17;
+$assert($persistenceClient->requestFleetPersistenceStatus('demo') === null, 'Reject invalid provider ceilings.');
+unset($persistenceReply['policy_max_databases'], $persistenceReply['policy_mode']);
 $persistenceReply['live_aof'] = 'changed';
 $assert(($persistenceClient->requestFleetPersistenceStatus('demo')['live_aof'] ?? null) === 'changed',
     'Preserve runtime persistence drift as a warning.');

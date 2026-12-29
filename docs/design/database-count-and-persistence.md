@@ -22,7 +22,7 @@ After inspecting a running direct instance with matching live settings, root
 WHM can preview a proposed count from 1 through 16. The preview refreshes the
 observation and rejects stale, changed, or unknown settings. It explains the
 potential interruption for an increase and the data-loss risk for a decrease.
-It does not check the package ceiling, inspect database contents, pause writers,
+It displays the current effective package ceiling and policy mode when the broker can verify them. Older brokers or unavailable policy leave eligibility unknown. The ceiling applies to new provisioning and does not change existing instances. The preview does not inspect database contents, pause writers,
 create a snapshot, or authorize an apply. Database and persistence editing
 remain host-controlled until the release gates below are satisfied.
 

@@ -6,7 +6,7 @@ namespace Orm\Backend;
 /** Advisory only. This class never authorizes or applies a configuration change. */
 final class PersistenceChangePreview
 {
-    /** @return array{current:int,proposed:int,direction:string,consequence:string}|null */
+    /** @return array{current:int,proposed:int,direction:string,consequence:string,policy:array{ceiling:int,mode:string,exceeds:bool}|null}|null */
     public static function databaseCount(array $status, string $requested, int $now): ?array
     {
         $count = $status['saved_databases'] ?? null;
@@ -24,7 +24,13 @@ final class PersistenceChangePreview
         }
         $proposed = (int) $requested;
         $direction = $proposed <=> $count;
+        $ceiling = $status['policy_max_databases'] ?? null;
+        $mode = $status['policy_mode'] ?? null;
+        $policy = is_int($ceiling) && $ceiling >= 1 && $ceiling <= 16
+            && in_array($mode, ['report-only', 'warn', 'enforce'], true)
+            ? ['ceiling' => $ceiling, 'mode' => $mode, 'exceeds' => $proposed > $ceiling] : null;
         return [
+            'policy' => $policy,
             'current' => $count,
             'proposed' => $proposed,
             'direction' => $direction < 0 ? 'decrease' : ($direction > 0 ? 'increase' : 'unchanged'),
