@@ -125,8 +125,16 @@ def main() -> None:
     installer_destination_contract()
     for path in ordinary_shell + [path for path, _, _ in grouped_cases]:
         source = (ROOT / path).read_text(encoding="utf-8")
-        if re.search(r"(?m)^\s*\w+=\"?\$\(mktemp[^\n]*/run/", source):
-            raise SystemExit(f"executable shell fixture may use the noexec /run mount: {path}")
+        runtime_temps = re.findall(r'(?m)^\s*\w+=\"?\$\(mktemp[^\n]*/run/[^\n]*', source)
+        if runtime_temps:
+            # Retained recovery requires a private /run target by contract.
+            # Its only executable mock is bound from the executable /tmp mount.
+            expected = 'root="$(mktemp -d /run/orm-retained-fixture_XXXXXXXX)"'
+            if (path != "tests/packaging-fleet-retained-recovery.sh"
+                    or [line.strip() for line in runtime_temps] != [expected]
+                    or 'mount --bind "$mock_source" "$mock"' not in source
+                    or 'umount -- "$root/.orm-test/systemctl"' not in source):
+                raise SystemExit(f"executable shell fixture may use the noexec /run mount: {path}")
     shell_commands: list[dict[str, str] | None] = []
     shell_globals = state["shell_fixtures"].__globals__
     with mock.patch.dict(shell_globals, {
