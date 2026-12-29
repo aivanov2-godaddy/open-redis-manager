@@ -2132,7 +2132,7 @@ WHM::header('Open Redis Manager', 0, 0);
                       <?php else: ?>Unavailable — service or current metric evidence is insufficient<?php endif; ?>
                     </p>
                     <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
-                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 ? 'recent sample (&lt;15 min)' : 'stale or unavailable' ?>.
+                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 && ($entry['usage']['generation'] ?? null) === 'verified' ? 'recent verified sample (up to 15 min)' : 'stale or unverified' ?>.
                       Application connectivity: not checked.</p>
                     <p>Service and configuration generation:
                       <?php if (($entry['usage']['generation'] ?? null) === 'verified'): ?>matched to this sample<?php elseif (($entry['usage']['generation'] ?? null) === 'changed'): ?>changed since this sample<?php else: ?>unverified<?php endif; ?>.

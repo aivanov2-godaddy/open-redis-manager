@@ -99,5 +99,7 @@ $assert(is_string($page) && str_contains($page, 'HealthGuidance::buildForFleetEn
     && str_contains($page, 'Application connectivity: not checked.')
     && str_contains($page, 'EA Podman containers and application connectivity are not scored.'),
     'the WHM row renders the shared score with explicit backend and application scope');
+$assert(is_string($page) && str_contains($page, "=== 'verified' ? 'recent verified sample (up to 15 min)' : 'stale or unverified'"),
+    'the WHM row never labels an unverified generation as a recent verified sample');
 
 fwrite(STDOUT, "WHM health guidance checks passed: {$checks}\n");
