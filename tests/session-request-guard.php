@@ -114,6 +114,10 @@ $cpanelAllowlistFound = preg_match('/\$allowedActions\s*=\s*\[([^\]]*)\]/s', $cp
 $cpanelAllowedActions = $cpanelAllowlistFound === 1 ? $stringLiterals($cpanelAllowlistMatch[1]) : [];
 $assert($cpanelAllowedActions === $cpanelActions,
     'dispatch every cPanel mutation form only through the exact UI action allowlist');
+$assert(str_contains($cpanelPage, "if (\$brokerVerified && \\Orm\\Security\\SessionRequestGuard::allowsMutation(\$_SERVER)\n    && (\$_POST['orm_php_check'] ?? null) === 'run' && count(\$_POST) === 1)")
+    && $actionsForInput($cpanelPage, 'orm_php_check') === ['run']
+    && str_contains($cpanelPage, 'ConnectionDetails::checkPhpRuntime('),
+    'require verified account and session authorization for the fixed PHP connection check');
 $podmanActions = $actionsForInput($cpanelPage, 'orm_podman_action');
 $podmanAllowlistMatch = [];
 $podmanAllowlistFound = preg_match('/in_array\(\$podmanAction,\s*\[([^\]]*)\],\s*true\)/s', $cpanelPage, $podmanAllowlistMatch);

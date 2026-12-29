@@ -9,6 +9,47 @@ final class ConnectionDetails
     private const CONFIGURED_STATES = ['stopped', 'starting', 'running', 'stopping', 'failed'];
 
     /**
+     * Test only the PHP process serving this page. No credentials are accepted
+     * and no application data is read. Optional dependencies support fixtures.
+     */
+    public static function checkPhpRuntime(string $username, ?array $status, ?bool $authConfigured,
+        ?callable $factory = null, ?callable $identity = null): string
+    {
+        $details = self::forAccount($username, $status);
+        if ($details === null || ($status['state'] ?? null) !== 'running' || $authConfigured === null) {
+            return 'unavailable';
+        }
+        try {
+            $runtimeUser = $identity !== null ? $identity()
+                : (function_exists('posix_geteuid') && function_exists('posix_getpwuid')
+                    ? (posix_getpwuid(posix_geteuid())['name'] ?? null) : null);
+            if ($runtimeUser !== $username) {
+                return 'unavailable';
+            }
+            if ($authConfigured) {
+                return 'authentication_required';
+            }
+            if ($factory === null && (!extension_loaded('redis') || !class_exists('Redis', false))) {
+                return 'extension_unavailable';
+            }
+            $redis = $factory !== null ? $factory() : new \Redis();
+            if (!@$redis->connect($details['socket_path'], 0, 1.0, null, 0, 1.0)) {
+                return 'connection_failed';
+            }
+            try {
+                $pong = @$redis->ping();
+                return in_array($pong, [true, 'PONG', '+PONG'], true) ? 'connected' : 'ping_failed';
+            } catch (\Throwable) {
+                return 'ping_failed';
+            } finally {
+                try { @$redis->close(); } catch (\Throwable) {}
+            }
+        } catch (\Throwable) {
+            return 'connection_failed';
+        }
+    }
+
+    /**
      * @param null|array{success?:bool,state?:string} $instanceStatus
      * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
      */

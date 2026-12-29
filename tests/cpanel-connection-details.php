@@ -21,6 +21,32 @@ $assert(ConnectionDetails::forAccount('demo', ['success' => false, 'state' => 'r
 $assert(ConnectionDetails::forAccount('demo/../../root', ['success' => true, 'state' => 'running']) === null,
     'unsafe account name is rejected');
 
+$running = ['success' => true, 'state' => 'running'];
+$probe = new class {
+    public array $calls = [];
+    public bool $pingFails = false;
+    public function connect(...$args): bool { $this->calls[] = $args; return true; }
+    public function ping(): string { $this->calls[] = 'ping'; return $this->pingFails ? 'invalid' : '+PONG'; }
+    public function close(): void { $this->calls[] = 'close'; }
+};
+$factory = static fn () => $probe;
+$identity = static fn () => 'demo';
+$assert(ConnectionDetails::checkPhpRuntime('demo', $running, false, $factory, $identity) === 'connected'
+    && $probe->calls === [['/var/lib/orm-instances/demo/redis.sock', 0, 1.0, null, 0, 1.0], 'ping', 'close'],
+    'test only the verified account socket with bounded timeouts and close it');
+$probe->calls = [];
+$assert(ConnectionDetails::checkPhpRuntime('demo', $running, true, $factory, $identity) === 'authentication_required'
+    && ConnectionDetails::checkPhpRuntime('demo', $running, null, $factory, $identity) === 'unavailable'
+    && ConnectionDetails::checkPhpRuntime('demo', $running, false, $factory, static fn () => 'other') === 'unavailable'
+    && ConnectionDetails::checkPhpRuntime('demo', ['success' => true, 'state' => 'stopped'], false, $factory, $identity) === 'unavailable'
+    && $probe->calls === [], 'never connect for unverified identity, state or AUTH');
+$probe->pingFails = true;
+$assert(ConnectionDetails::checkPhpRuntime('demo', $running, false, $factory, $identity) === 'ping_failed'
+    && end($probe->calls) === 'close', 'close the connection after an unsuccessful PING');
+$assert(ConnectionDetails::checkPhpRuntime('demo', $running, false,
+    static fn () => throw new RuntimeException('private detail'), $identity) === 'connection_failed',
+    'return a fixed failure without exposing exception details');
+
 $details = ConnectionDetails::forAccount('demo', ['success' => true, 'state' => 'stopped']);
 $assert(is_array($details), 'provisioned stopped instance has connection details');
 $assert($details['socket_path'] === '/var/lib/orm-instances/demo/redis.sock', 'socket path is account-scoped');
