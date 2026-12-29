@@ -929,6 +929,9 @@ my $manager = Orm::Broker::InstanceManager->new(
 my $cache_install_policy = $manager->dispatch('provider.cache.install.allowed', $policy_account);
 ok($cache_install_policy && $cache_install_policy->{success} && $cache_install_policy->{allowed},
     'resolve provider cache-install eligibility from the authenticated account policy');
+my $native_status = $manager->dispatch('provider.backend.status', $policy_account);
+ok($native_status->{success} && $native_status->{mode} =~ /\A(?:redis|valkey|auto|unconfigured)\z/,
+    'report only the authenticated account native backend policy');
 my @config_get_cli_calls;
 my %config_get_cli_values = (
     maxmemory => '50331648',
@@ -3544,6 +3547,10 @@ my $auto_backend_manager = Orm::Broker::InstanceManager->new(
     resolver => $provision_resolver,
     expected_owner_uid => $<, binary_probe => sub { 1 },
 );
+is($auto_backend_manager->dispatch('provider.backend.status',
+    { name => 'autoacct', uid => $test_uid, gid => $account->{gid},
+        plan => 'starter', owner => 'reseller1' })->{state},
+    'auto_unavailable', 'do not claim automatic provisioning is available');
 is($auto_backend_manager->dispatch('instance.provision',
     { name => 'autoacct', uid => $test_uid, gid => $account->{gid},
         plan => 'starter', owner => 'reseller1' })->{error},

@@ -144,6 +144,7 @@ sub dispatch {
     return $self->metrics($account) if $operation eq 'instance.metrics';
     return $self->metrics_history($account, $metrics_range) if $operation eq 'metrics.history';
     return $self->provider_exposure() if $operation eq 'provider.exposure';
+    return $self->provider_backend_status() if $operation eq 'provider.backend.status';
     return $self->provider_branding() if $operation eq 'provider.branding';
     return $self->cache_install_policy($account) if $operation eq 'provider.cache.install.allowed';
     return $self->backups($account) if $operation eq 'backup.list';
@@ -171,6 +172,34 @@ sub provider_exposure {
     my $exposure = $self->{provider_policy}->exposure_mode();
     return _failure('provider_policy_unavailable') if !defined($exposure);
     return { exposure => $exposure, success => JSON::PP::true, version => 1 };
+}
+
+# Read-only setup guidance. Provisioning independently rechecks policy and
+# binaries under its operation lock. Auto mode has no reviewed host row yet.
+sub provider_backend_status {
+    my ($self) = @_;
+    my $mode = $self->{policy}->can('selected_mode')
+        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+    return { mode => 'unconfigured', state => 'policy_required', success => JSON::PP::true, version => 1 }
+        if !defined($mode) || $mode !~ /\A(?:redis|valkey|auto)\z/;
+    return { mode => 'auto', state => 'auto_unavailable', success => JSON::PP::true, version => 1 }
+        if $mode eq 'auto';
+    my $server = $self->_available_binary($mode);
+    my $client;
+    for my $path (@{$self->{client_paths}->{$mode} // []}) {
+        next if !defined($path) || $path !~ m{\A/usr/(?:local/)?(?:s?bin)/\Q$mode\E-cli\z};
+        my $available;
+        if (ref($self->{binary_probe}) eq 'CODE') {
+            $available = eval { $self->{binary_probe}->($mode, $path) };
+        } else {
+            my @stat = lstat($path);
+            $available = @stat && S_ISREG($stat[2]) && $stat[4] == 0
+                && ($stat[2] & 0022) == 0 && -x $path;
+        }
+        if ($available) { $client = $path; last }
+    }
+    return { mode => $mode, state => defined($server) && defined($client) ? 'binaries_available' : 'binaries_missing',
+        success => JSON::PP::true, version => 1 };
 }
 
 sub provider_branding {

@@ -29,6 +29,7 @@ final class BrokerClient
         'backup.create',
         'backup.restore',
         'provider.exposure',
+        'provider.backend.status',
         'provider.cache.install.allowed',
         'provider.branding',
         'provider.resellers',
@@ -166,6 +167,19 @@ final class BrokerClient
                 return $keys === ['exposure', 'success', 'version']
                     && in_array($decoded['exposure'] ?? null, ['simple', 'developer', 'advanced'], true)
                     ? $decoded : null;
+            }
+            if ($operation === 'provider.backend.status') {
+                if ($keys !== ['mode', 'state', 'success', 'version']) {
+                    return null;
+                }
+                $valid = [
+                    'unconfigured' => ['policy_required'],
+                    'auto' => ['auto_unavailable'],
+                    'redis' => ['binaries_available', 'binaries_missing'],
+                    'valkey' => ['binaries_available', 'binaries_missing'],
+                ];
+                return is_string($decoded['mode']) && isset($valid[$decoded['mode']])
+                    && in_array($decoded['state'], $valid[$decoded['mode']], true) ? $decoded : null;
             }
             if ($operation === 'provider.branding') {
                 if ($keys !== ['branding', 'success', 'version'] || !is_array($decoded['branding'])) {

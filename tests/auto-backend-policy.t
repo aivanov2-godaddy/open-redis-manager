@@ -6,6 +6,8 @@ use File::Temp qw(tempdir);
 use lib 'src';
 use Orm::Broker::AutoBackendResolver;
 use Orm::Broker::BackendPolicy;
+use Orm::Broker::InstanceManager;
+use Orm::Broker::Protocol qw(parse_request);
 
 my $now = 1_800_000_000;
 my $row = {
@@ -118,6 +120,26 @@ is_deeply($collector->(file_check => sub {
     return $_[0] eq '/usr/bin/redis-server' ? 'executable' : 'absent';
 })->{backends}->{redis}, { state => 'partial', server_binary => '/usr/bin/redis-server' },
     'partial installation is reported without invoking commands');
+
+sub FixtureBackendPolicy::selected_mode { return $_[0]->{mode} }
+my $policy_fixture = bless { mode => 'redis' }, 'FixtureBackendPolicy';
+my $manager = Orm::Broker::InstanceManager->new(
+    policy => $policy_fixture,
+    binary_probe => sub { return $_[1] eq '/usr/bin/redis-server' || $_[1] eq '/usr/bin/redis-cli' },
+);
+is_deeply($manager->provider_backend_status(),
+    { mode => 'redis', state => 'binaries_available', success => JSON::PP::true, version => 1 },
+    'explicit backend requires both fixed binaries');
+$policy_fixture->{mode} = 'valkey';
+is($manager->provider_backend_status()->{state}, 'binaries_missing', 'missing selected binaries are reported');
+$policy_fixture->{mode} = 'auto';
+is($manager->provider_backend_status()->{state}, 'auto_unavailable', 'auto policy stays unavailable');
+$policy_fixture->{mode} = undef;
+is($manager->provider_backend_status()->{state}, 'policy_required', 'missing policy is explicit');
+is_deeply(parse_request("{\"operation\":\"provider.backend.status\",\"version\":1}\n"),
+    { operation => 'provider.backend.status', version => 1 }, 'accept fixed status request');
+is(parse_request("{\"operation\":\"provider.backend.status\",\"username\":\"other\",\"version\":1}\n"),
+    undef, 'reject account overrides');
 
 SKIP: {
     skip 'root-owned policy file mode checks require Linux', 6 if $^O ne 'linux';

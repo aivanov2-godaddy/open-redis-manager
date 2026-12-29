@@ -98,6 +98,18 @@ $badExposure = new BrokerClient(static fn (string $request): string =>
     "{\"exposure\":\"secret\",\"success\":true,\"version\":1}\n"
 );
 $assert($badExposure->request('provider.exposure') === null, 'Reject an unknown exposure enum.');
+$backendClient = new BrokerClient(static fn (string $request): string =>
+    "{\"mode\":\"redis\",\"state\":\"binaries_available\",\"success\":true,\"version\":1}\n");
+$assert(($backendClient->request('provider.backend.status')['mode'] ?? null) === 'redis',
+    'Accept a fixed native backend policy status.');
+foreach ([
+    '{"mode":"auto","state":"binaries_available","success":true,"version":1}',
+    '{"mode":"redis","state":"binaries_available","success":true,"version":1,"path":"/private"}',
+    '{"mode":"unknown","state":"policy_required","success":true,"version":1}',
+] as $invalidBackendStatus) {
+    $invalidBackendClient = new BrokerClient(static fn (string $request): string => $invalidBackendStatus . "\n");
+    $assert($invalidBackendClient->request('provider.backend.status') === null, 'Reject invalid backend status.');
+}
 $policyRequests = [];
 $policyClient = new BrokerClient(static function (string $request) use (&$policyRequests): string {
     $policyRequests[] = $request;
