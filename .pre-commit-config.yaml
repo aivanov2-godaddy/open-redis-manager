@@ -41,6 +41,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-provider-policy-ui
+        name: Provider policy and setup wizard UI checks
+        entry: php tests/provider-policy-ui.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-backend-policy-store
         name: Versioned backend policy checks
         entry: php tests/backend-policy-store.php

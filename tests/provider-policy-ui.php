@@ -120,7 +120,10 @@ $assertions = [
     is_string($cpanelPage) && str_contains($cpanelPage, 'Choose where this account’s Redis-compatible cache should run')
         && str_contains($cpanelPage, 'Choose a native Redis or Valkey service')
         && str_contains($cpanelPage, 'Choose a cPanel EA Podman container')
-        && str_contains($cpanelPage, 'server-only') && str_contains($cpanelPage, 'client-only')
+        && str_contains($cpanelPage, 'href="?orm_setup=native"')
+        && str_contains($cpanelPage, 'href="?orm_setup=podman"')
+        && str_contains($cpanelPage, "This page cannot install host packages or change that provider setting.")
+        && str_contains($cpanelPage, 'ORM could not safely verify whether this account already has an EA Podman cache')
         && str_contains($cpanelPage, 'Install a supported Redis or Valkey server package and its matching CLI')
         && str_contains($cpanelPage, 'name="orm_podman_action" value="install"')
         && str_contains($cpanelPage, 'PodmanInstallJob::submit'),
