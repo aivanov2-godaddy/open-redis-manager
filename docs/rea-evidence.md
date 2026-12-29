@@ -45,6 +45,26 @@ REA launched provider-owned Chromium 158.0.8127.89 to the public home, documenta
 
 REA captured the public home, documentation, and upgrade pages in provider-owned Chromium 158. Each requested page completed with DOM, accessibility, and viewport screenshot evidence. All three still identified v2.6.11. The captures reconfirmed the public navigation, Redis/Valkey positioning, cPanel and WHM feature areas, application examples, documentation sections, WHM-only release-aware update claims, and the post-update verification checklist. No response bodies or authenticated product surfaces were selected, and no purchase, download, install, update, or account action was performed. The browser host OS/architecture and page artifact identity were unavailable, so these captures establish only the rendered public pages at observation time.
 
+### Read-only accessibility recheck on 2026-12-29
+
+REA launched an owned Chromium 159.0.8154.113 process for each public page and
+terminated it after capture. The home, documentation, and upgrade page loads
+and short settle steps completed. The retained accessibility views measured
+29,316, 62,216, and 8,904 bytes respectively. The documentation identified
+v2.6.11 and exposed the WHM and cPanel function sections, application examples,
+CloudLinux guidance, and roadmap. The review did not exercise an authenticated
+product, installation, update, purchase, or account action. Accessibility text
+does not prove the implementation of the advertised functions.
+
+| Page | REA evidence ID |
+|---|---|
+| Home | `ev_e5f462fc5768efd17de70163f06aa08ae59886870cd92401ab0eeb409c02043f` |
+| Documentation | `ev_f5626afd52fc000e68c5768b75335cb555a44bd3572217989788d7481ad81568` |
+| Upgrade | `ev_b2e0a142f577a0a02fcfac39c8e18469bd2732cd7c47d3c1bab6408235579e35` |
+
+These IDs identify this REA session's evidence. No screenshot or network
+response body was requested for this recheck.
+
 ## Evidence records
 
 The complete REA records are retained in the active REA evidence session. Identifiers are included here so the observations can be revisited without relying on prose summaries.
