@@ -157,9 +157,11 @@ $assert(str_contains($cpanel, 'PodmanCacheDiscovery::currentAccountInventory')
 $assert(str_contains($cpanel, 'valkey-via-containers') && str_contains($cpanel, 'redis-via-containers'),
     'link the cPanel Redis and Valkey container instructions');
 $assert(str_contains($cpanel, 'First-time setup') && str_contains($cpanel, 'orm_setup=native')
-    && str_contains($cpanel, 'orm_setup=podman') && str_contains($cpanel, 'BackendDiscovery')
+    && str_contains($cpanel, 'orm_setup=podman') && str_contains($cpanel, "request('provider.backend.status')")
+    && !str_contains($cpanel, 'new \Orm\Backend\BackendDiscovery')
+    && str_contains($cpanel, "\$nativeState === 'binaries_available'")
     && str_contains($cpanel, 'PodmanLifecycleManager::inspectSetup'),
-    'offer native and Podman onboarding choices backed by bounded read-only discovery');
+    'use broker-verified native policy and account-owned Podman discovery for onboarding');
 $assert(str_contains($cpanel, 'Live usage') && str_contains($cpanel, 'memory_used_bytes')
     && str_contains($cpanel, 'metrics_sampled_at') && str_contains($cpanel, 'not retained')
     && str_contains($cpanel, 'PodmanCacheDiscovery::currentAccountInventory'),
