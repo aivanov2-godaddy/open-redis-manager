@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ORM native backend setup</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f6f9; color: #172235; font: 16px Arial, sans-serif; }
+    header { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 42px; background: #20294e; color: white; }
+    header img { width: 36px; height: 36px; }
+    header span { margin-left: auto; font-size: 14px; color: #d9dfec; }
+    main { max-width: 930px; margin: 36px auto; padding: 0 24px; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    h2 { font-size: 21px; margin: 0 0 12px; }
+    h3 { font-size: 17px; margin: 20px 0 8px; }
+    p, li { line-height: 1.55; }
+    .muted, footer { color: #59677c; }
+    section { margin-top: 22px; background: white; padding: 26px; border: 1px solid #dce3ec; border-radius: 12px; }
+    .status { padding: 14px; background: #f7f9fc; border-left: 4px solid #c92319; border-radius: 6px; }
+    button { background: #c92319; color: white; border: 0; padding: 12px 19px; border-radius: 7px; font: bold 15px Arial, sans-serif; }
+    footer { margin-top: 18px; text-align: center; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header><img src="../../assets/orm-mark.svg" alt=""><strong>Open Redis Manager</strong><span>cPanel</span></header>
+  <main>
+    <h1>Your cache instance</h1>
+    <p class="muted">Set up a private Redis-compatible cache for this cPanel account.</p>
+    <section aria-label="Synthetic native setup preview">
+      <h2>First-time setup</h2>
+      <h3>Native service readiness</h3>
+      <p class="status" role="status">Provider-selected backend: <strong>Redis</strong>. Its server and CLI are available. Package policy is checked again during initialization.</p>
+      <p class="muted">Host binary discovery found Redis and Valkey. Your hosting provider controls the default for new native instances.</p>
+      <h3>Configuration preset</h3>
+      <p>Generic — 64 MiB</p>
+      <p class="muted">The host applies package memory and client limits. ORM keeps this service account-scoped.</p>
+      <button type="button" disabled>Initialize native cache</button>
+    </section>
+    <footer>Preview with synthetic data · not connected to a cPanel server</footer>
+  </main>
+</body>
+</html>
