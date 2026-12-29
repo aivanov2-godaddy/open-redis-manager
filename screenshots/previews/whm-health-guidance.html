@@ -2,12 +2,64 @@
 .orm-entry h1{display:flex;align-items:center;gap:10px}
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-backup-jobs{max-width:1200px;margin:24px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-backup-jobs *{box-sizing:border-box}
+.orm-fleet-backup-jobs .orm-job-logo{display:block;width:40px;height:40px;object-fit:contain;flex:none}
+.orm-fleet-backup-jobs h3{margin:0;color:#182230;font-size:21px}
+.orm-fleet-backup-jobs p{max-width:100ch;color:#526071}
+.orm-job-head{display:flex;align-items:center;gap:13px}
+.orm-job-head svg{flex:none;color:#b42318}
+.orm-job-kicker{margin:0;color:#a62620;font-size:11px;font-weight:750;letter-spacing:.07em;text-transform:uppercase}
+.orm-job-state{display:inline-block;padding:3px 9px;border-radius:999px;background:#fff4e5;color:#8a4b08;font-size:11px;font-weight:700;text-transform:uppercase}
+.orm-job-state.is-complete{background:#eaf8f1;color:#176b43}
+.orm-job-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
+.orm-job-actions button{min-height:40px;padding:8px 14px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:650 14px system-ui;cursor:pointer}
+.orm-job-actions button:disabled{border-color:#cbd5e1;background:#e2e8f0;color:#475467;cursor:not-allowed}
+.orm-job-actions :focus-visible,.orm-fleet-backup-jobs summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-job-warning{padding:10px 12px;border-left:4px solid #c48112;background:#fff8eb;color:#71420d}
+.orm-job-message{padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc}
+.orm-job-message.is-error{border-color:#f0cbc6;background:#fff8f7}
+.orm-job-confirm{display:block;margin:10px 0;font-weight:650}
+.orm-job-confirm input{margin-right:7px}
+.orm-job-counts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:14px 0}
+.orm-job-counts div{padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
+.orm-job-counts dt{color:#526071;font-size:12px}
+.orm-job-counts dd{margin:3px 0 0;color:#182230;font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+.orm-job-table-wrap{overflow:auto;max-height:420px;margin-top:12px}
+.orm-fleet-backup-jobs table{width:100%;border-collapse:collapse}
+.orm-fleet-backup-jobs th,.orm-fleet-backup-jobs td{text-align:left;padding:9px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+.orm-fleet-backup-jobs code{overflow-wrap:anywhere}
+@media(max-width:760px){.orm-fleet-backup-jobs{padding:16px}.orm-job-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .orm-fleet-health{margin:12px 0;padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f8fafc}
 .orm-fleet-health p{margin:4px 0}
 .orm-fleet-health summary{cursor:pointer;font-weight:650}
 .orm-fleet-health summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
 .orm-fleet-health ul{margin:8px 0 0;padding-left:20px}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
+.orm-transport-status{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-transport-status h3{margin:0;color:#182230;font-size:21px}
+.orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
+.orm-transport-status label{display:grid;gap:5px;font-weight:650}
+.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
+.orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
+.orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
+.orm-transport-status th{background:#f8fafc}
+.orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
+.orm-fleet-settings{width:min(340px,100%);margin-top:10px;padding:12px;border:1px solid #d6dee8;border-radius:9px;background:#f8fafc;color:#1f2937;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-settings summary{font-weight:700;cursor:pointer}
+.orm-fleet-settings p{margin:10px 0;color:#526071}
+.orm-fleet-settings form{display:grid;gap:10px;margin-top:12px}
+.orm-fleet-settings form>label:not(.orm-fleet-settings-confirm){display:grid;gap:4px;font-weight:650}
+.orm-fleet-settings input[type=number],.orm-fleet-settings select{width:100%;min-height:36px;padding:6px 9px;border:1px solid #b9c5d3;border-radius:6px;background:#fff;color:#172536;font:inherit}
+.orm-fleet-settings-confirm{display:flex;align-items:flex-start;gap:8px;font-weight:600}
+.orm-fleet-settings-confirm input{margin-top:3px}
+.orm-fleet-settings button{min-height:36px;padding:7px 11px;border:1px solid #b42318;border-radius:6px;background:#b42318;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.orm-fleet-settings button:disabled{opacity:.5;cursor:not-allowed}
+.orm-fleet-settings :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-settings-warning{padding:9px 10px;border-left:3px solid #b42318;background:#fff4f2}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-history *{box-sizing:border-box}
@@ -75,42 +127,42 @@
 @media(max-width:760px){.orm-security-report{padding:16px}.orm-report-threshold-grid,.orm-report-findings{grid-template-columns:1fr}.orm-report-threshold-form{grid-template-columns:1fr}.orm-report-threshold-form>p,.orm-report-button-secondary{grid-column:1}.orm-report-header h3{font-size:19px}}
 </style><style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-preview{max-width:980px;margin:auto}.orm-preview-label{font-size:12px;font-weight:700;color:#526071;letter-spacing:.06em;text-transform:uppercase}.orm-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.orm-preview-account{padding:18px;border:1px solid #dbe5f1;border-radius:10px;background:#fff}.orm-preview-account h2{margin:0 0 8px;font-size:20px}.orm-preview-account p{margin:5px 0}.orm-fleet-health{margin:0}@media(max-width:700px){.orm-preview-grid{grid-template-columns:1fr}}</style></head><body><main class="orm-preview"><p class="orm-preview-label">Open Redis Manager · synthetic WHM account health preview</p><h1>Account health guidance</h1><p>Four-check advisory calculation · direct ORM-managed instances · application connectivity not tested</p><div class="orm-preview-grid"><section class="orm-preview-account"><h2>Redis · ormsample1</h2><div class="orm-fleet-health">
                     <p><strong>Recent-sample advisory:</strong>
-                                              100/100 · 3/4 checks evaluated
+                                              100/100 · 4/4 checks evaluated
                                           </p>
                     <p>Service: running.
-                      Cache metrics: recent sample (&lt;15 min).
+                      Cache metrics: recent verified sample (up to 15 min).
                       Application connectivity: not checked.</p>
                     <p>Service and configuration generation:
                       matched to this sample.
                       A match does not verify live Redis settings or application connectivity.</p>
-                    <details open><summary>Evidence: 3/4 checks
+                    <details open><summary>Evidence: 4/4 checks
                       · sample age 75 seconds                    </summary>
                       <ul>
                                                   <li>Verified running service: pass</li>
                                                   <li>Memory below 85% of configured limit: pass</li>
                                                   <li>Clients below 85% of configured limit: pass</li>
-                                                  <li>Cumulative hit ratio at least 50% after 100 lookups: unknown</li>
+                                                  <li>Cumulative hit ratio at least 50% after 100 lookups: pass</li>
                                               </ul>
                       <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
                     </details>
                   </div></section><section class="orm-preview-account"><h2>Valkey · ormsample2</h2><div class="orm-fleet-health">
                     <p><strong>Recent-sample advisory:</strong>
-                                              33/100 · 3/4 checks evaluated
+                                              25/100 · 4/4 checks evaluated
                                           </p>
                     <p>Service: running.
-                      Cache metrics: recent sample (&lt;15 min).
+                      Cache metrics: recent verified sample (up to 15 min).
                       Application connectivity: not checked.</p>
                     <p>Service and configuration generation:
                       matched to this sample.
                       A match does not verify live Redis settings or application connectivity.</p>
-                    <details open><summary>Evidence: 3/4 checks
+                    <details open><summary>Evidence: 4/4 checks
                       · sample age 75 seconds                    </summary>
                       <ul>
                                                   <li>Verified running service: pass</li>
                                                   <li>Memory below 85% of configured limit: fail</li>
                                                   <li>Clients below 85% of configured limit: fail</li>
-                                                  <li>Cumulative hit ratio at least 50% after 100 lookups: unknown</li>
+                                                  <li>Cumulative hit ratio at least 50% after 100 lookups: fail</li>
                                               </ul>
                       <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
                     </details>
-                  </div></section></div><p>Hit ratio is unknown in WHM snapshots. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>
+                  </div></section></div><p>These synthetic snapshots contain sufficient hit and miss counters. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>

@@ -86,6 +86,8 @@ namespace Orm\Cpanel {
                     'state' => 'fresh', 'generation' => 'verified', 'sampled_at' => $sampledAt,
                     'memory_limit_bytes' => 16 * 1048576, 'memory_used_bytes' => $memory,
                     'client_limit' => 40, 'connected_clients' => $clients,
+                    'keyspace_hits' => $clients === 12 ? 90 : 40,
+                    'keyspace_misses' => $clients === 12 ? 10 : 60,
                 ];
                 return ['entries' => [
                     ['username' => 'ormsample1', 'backend' => 'redis', 'state' => 'running',
@@ -321,7 +323,7 @@ namespace {
             echo '<section class="orm-preview-account"><h2>', htmlspecialchars($label, ENT_QUOTES, 'UTF-8'), '</h2>',
                 str_replace('<details>', '<details open>', $cards[0][$index]), '</section>';
         }
-        echo '</div><p>Hit ratio is unknown in WHM snapshots. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>', "\n";
+        echo '</div><p>These synthetic snapshots contain sufficient hit and miss counters. Other accounts and EA Podman containers are outside this preview.</p></main></body></html>', "\n";
         exit(0);
     }
 
@@ -733,13 +735,13 @@ namespace {
         'show the support preview alongside the account row');
     \Orm\Cpanel\BrokerClient::$healthPreview = true;
     $healthPage = $render([], 'root');
-    $assert(str_contains($healthPage, '100/100 · 3/4 checks evaluated')
-        && str_contains($healthPage, '33/100 · 3/4 checks evaluated')
+    $assert(str_contains($healthPage, '100/100 · 4/4 checks evaluated')
+        && str_contains($healthPage, '25/100 · 4/4 checks evaluated')
         && str_contains($healthPage, 'recent verified sample (up to 15 min)')
         && str_contains($healthPage, 'Service and configuration generation:')
         && str_contains($healthPage, 'matched to this sample')
         && !str_contains($healthPage, 'Strong signals')
-        && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: unknown'),
+        && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: fail'),
         'keep coverage and generation limits inline with Redis and Valkey snapshot advisories');
     \Orm\Backend\BackendPolicyStore::$mode = 'auto';
     $autoPage = $render([], 'root');
