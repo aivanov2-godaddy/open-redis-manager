@@ -7,6 +7,8 @@ namespace Orm\Security;
 final class WhmSupportReport
 {
     private const MAX_JSON_BYTES = 16384;
+    private const USAGE_FRESH_SECONDS = 900;
+    private const DIAGNOSTICS_FRESH_SECONDS = 60;
     private const DIAGNOSTIC_NUMBERS = [
         'blocked_clients', 'commands_per_second', 'connected_clients', 'database_keys',
         'evicted_keys', 'expired_keys', 'keyspace_hits', 'keyspace_misses', 'maxclients',
@@ -96,12 +98,21 @@ final class WhmSupportReport
             return null;
         }
 
+        // Re-evaluate freshness at export time, even if the broker marked a sample fresh.
+        if ($capturedAt !== null && $capturedAt > $now) {
+            return null;
+        }
+        if ($usage['state'] === 'fresh' && $capturedAt !== null
+            && $now - $capturedAt > self::USAGE_FRESH_SECONDS) {
+            $usage['state'] = 'stale';
+        }
+
         $diagnostics = null;
         $diagnosticsAt = $source['diagnostics_captured_at'] ?? null;
         if ($source['diagnostics_coverage'] === 'fresh') {
             $raw = $source['diagnostics'] ?? null;
             if ($source['state'] !== 'running' || !is_array($raw)
-                || !is_int($diagnosticsAt) || $diagnosticsAt < 1 || $diagnosticsAt > $now + 5
+                || !is_int($diagnosticsAt) || $diagnosticsAt < 1 || $diagnosticsAt > $now
                 || !is_string($raw['server_version'] ?? null)
                 || preg_match('/\A[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:[-+][A-Za-z0-9.-]{1,24})?\z/', $raw['server_version']) !== 1) {
                 return null;
@@ -124,8 +135,14 @@ final class WhmSupportReport
             || ($source['diagnostics_coverage'] === 'not_running' && $source['state'] === 'running')) {
             return null;
         }
+        $diagnosticsCoverage = $source['diagnostics_coverage'];
+        if ($diagnosticsCoverage === 'fresh' && $now - $diagnosticsAt > self::DIAGNOSTICS_FRESH_SECONDS) {
+            $diagnosticsCoverage = 'unavailable';
+            $diagnostics = null;
+            $diagnosticsAt = null;
+        }
         $partial = $source['status_coverage'] !== 'verified' || $usage['state'] !== 'fresh'
-            || $source['diagnostics_coverage'] !== 'fresh';
+            || $diagnosticsCoverage !== 'fresh';
         return [
             'schema_version' => 1,
             'generated_at_utc' => gmdate('Y-m-d\TH:i:s\Z', $now),
@@ -148,7 +165,7 @@ final class WhmSupportReport
                 'memory_used_bytes' => $usage['memory_used_bytes'],
             ],
             'diagnostics' => [
-                'coverage' => $source['diagnostics_coverage'],
+                'coverage' => $diagnosticsCoverage,
                 'sampled_at_utc' => $diagnosticsAt === null ? null : gmdate('Y-m-d\TH:i:s\Z', $diagnosticsAt),
                 'values' => $diagnostics,
             ],
