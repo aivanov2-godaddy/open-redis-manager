@@ -150,4 +150,15 @@ ok(!Orm::Broker::Server::_rate_allowed(\%rates, 0, 101, 1, 1, 10, $bucket),
 ok(Orm::Broker::Server::_rate_allowed(\%rates, 0, 110, 1, 1, 10, $bucket),
     'admit a new request after the rate window');
 
+my $counted_usage = { %{$usage}, keyspace_hits => 90, keyspace_misses => 10 };
+ok(Orm::Broker::FleetInventory::_valid_fleet_usage($counted_usage),
+    'accept paired bounded hit counters from a protected snapshot');
+delete $counted_usage->{keyspace_misses};
+ok(!Orm::Broker::FleetInventory::_valid_fleet_usage($counted_usage), 'reject an incomplete counter pair');
+$counted_usage->{keyspace_misses} = -1;
+ok(!Orm::Broker::FleetInventory::_valid_fleet_usage($counted_usage), 'reject a negative counter');
+$counted_usage->{keyspace_misses} = 0;
+$counted_usage->{state} = 'unknown';
+ok(!Orm::Broker::FleetInventory::_valid_fleet_usage($counted_usage), 'reject counters on an unknown sample');
+
 done_testing();

@@ -30,6 +30,19 @@ $assert($healthy['score']['value'] === 100 && $healthy['score']['label'] === 'St
 $assert($healthy['checks'] === ['service' => 'pass', 'memory' => 'pass',
     'clients' => 'pass', 'hit_ratio' => 'unknown'] && $healthy['sample_age_seconds'] === 75,
     'explain every counted and unknown check with exact sample age');
+$withCounters = $row;
+$withCounters['usage']['keyspace_hits'] = 40;
+$withCounters['usage']['keyspace_misses'] = 60;
+$scored = HealthGuidance::buildForFleetEntry($withCounters, $now);
+$assert($scored['score']['value'] === 75 && $scored['score']['coverage_percent'] === 100
+    && $scored['checks']['hit_ratio'] === 'fail', 'score verified cumulative hit counters');
+$withCounters['usage']['keyspace_hits'] = 0;
+$withCounters['usage']['keyspace_misses'] = 0;
+$assert(HealthGuidance::buildForFleetEntry($withCounters, $now)['checks']['hit_ratio'] === 'unknown',
+    'exclude reset counters from coverage');
+$withCounters['usage']['generation'] = 'changed';
+$assert(HealthGuidance::buildForFleetEntry($withCounters, $now)['score']['value'] === null,
+    'withhold counters when generation changed');
 $changedGeneration = $row;
 $changedGeneration['usage']['generation'] = 'changed';
 $changed = HealthGuidance::buildForFleetEntry($changedGeneration, $now);

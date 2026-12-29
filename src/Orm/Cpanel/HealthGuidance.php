@@ -166,8 +166,8 @@ final class HealthGuidance
 
     /**
      * Adapt a broker-validated WHM direct-instance row to the same four-check
-     * heuristic as cPanel. The fleet snapshot has no hit/miss counters, so that
-     * check stays unknown; no extra per-row Redis probe is made.
+     * heuristic as cPanel. Legacy snapshots without hit/miss counters leave
+     * that check unknown; no extra per-row Redis probe is made.
      *
      * @return array{state:string,score:array<string,int|string|null>,checks:array<string,string>,findings:list<array<string,string>>,sample_age_seconds:?int}
      */
@@ -222,7 +222,9 @@ final class HealthGuidance
                 'config' => ['memory_mib' => $memoryMib, 'maxclients' => $clientLimit]],
             ['success' => $metricsAvailable, 'stale' => !$fresh,
                 'memory_used_bytes' => $usage['memory_used_bytes'] ?? null,
-                'connected_clients' => $usage['connected_clients'] ?? null]
+                'connected_clients' => $usage['connected_clients'] ?? null,
+                'keyspace_hits' => $usage['keyspace_hits'] ?? null,
+                'keyspace_misses' => $usage['keyspace_misses'] ?? null]
         );
         $guidance['sample_age_seconds'] = $age;
         return $guidance;

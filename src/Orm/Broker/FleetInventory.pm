@@ -1644,7 +1644,17 @@ sub _valid_backup_entry {
 sub _valid_fleet_usage {
     my ($usage) = @_;
     return 0 if ref($usage) ne 'HASH';
-    my $keys = join(',', sort keys %{$usage});
+    my %base = %{$usage};
+    if (exists($base{keyspace_hits}) || exists($base{keyspace_misses})) {
+        for my $field (qw(keyspace_hits keyspace_misses)) {
+            return 0 if !defined($base{$field}) || ref($base{$field})
+                || $base{$field} !~ /\A(?:0|[1-9][0-9]{0,15})\z/
+                || $base{$field} > 9_000_000_000_000_000;
+            delete $base{$field};
+        }
+        return 0 if ($usage->{state} // '') eq 'unknown';
+    }
+    my $keys = join(',', sort keys %base);
     return 0 if $keys ne 'client_limit,connected_clients,memory_limit_bytes,memory_used_bytes,sampled_at,state'
         && $keys ne 'client_limit,connected_clients,generation,memory_limit_bytes,memory_used_bytes,sampled_at,state';
     return 0 if exists($usage->{generation})
