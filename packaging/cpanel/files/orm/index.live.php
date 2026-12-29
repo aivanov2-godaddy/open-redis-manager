@@ -165,6 +165,8 @@ $podmanInstallStatus = $brokerVerified && $showSetupWizard && $setupMode === 'po
     ? \Orm\Cpanel\PodmanInstallJob::status($account->username(), $podmanInstallJobId) : null;
 $nativeDiscovery = $showSetupWizard && $setupMode === 'native'
     ? (new \Orm\Backend\BackendDiscovery())->discover() : null;
+$nativePolicy = $brokerVerified && $showSetupWizard && $setupMode === 'native'
+    ? $instanceClient->request('provider.backend.status') : null;
 $canRequestMetrics = $brokerVerified && is_array($instanceStatus) && ($instanceStatus['success'] ?? false) === true
     && ($instanceStatus['state'] ?? null) !== 'not_configured';
 $authStatus = $canRequestMetrics ? $instanceClient->authStatus() : null;
@@ -561,6 +563,18 @@ try {
           <p class="orm-note">If your account already has an EA Podman cache, it appears in the Podman section on this page.</p>
           <?php elseif ($setupMode === 'native'): ?>
             <h4>Native service readiness</h4>
+            <?php $nativeMode = $nativePolicy['mode'] ?? null; $nativeState = $nativePolicy['state'] ?? null; ?>
+            <?php if ($nativeState === 'binaries_available'): ?>
+              <p class="orm-setup-status" role="status">Provider-selected backend: <strong><?= htmlspecialchars(ucfirst($nativeMode), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. Its server and CLI are available. Package policy is checked again during initialization.</p>
+            <?php elseif ($nativeState === 'binaries_missing'): ?>
+              <p class="orm-setup-status" role="status">The provider-selected backend is missing a server or matching CLI. Ask your hosting administrator to repair the installation.</p>
+            <?php elseif ($nativeState === 'auto_unavailable'): ?>
+              <p class="orm-setup-status" role="status">Automatic backend selection is unavailable on this host. Ask your hosting administrator to select an installed backend in WHM.</p>
+            <?php elseif ($nativeState === 'policy_required'): ?>
+              <p class="orm-setup-status" role="status">Your hosting administrator must select a native backend in WHM before initialization.</p>
+            <?php else: ?>
+              <p class="orm-setup-status" role="status">The provider's backend selection could not be verified. Ask your hosting administrator to check ORM.</p>
+            <?php endif; ?>
             <?php if (($nativeDiscovery['status'] ?? null) !== 'supported-platform'): ?>
               <p class="orm-setup-status" role="status">Host discovery is unavailable or this platform is unsupported. Ask your hosting administrator to verify a supported Linux Redis/Valkey package and the WHM backend selection.</p>
             <?php else: ?>
@@ -595,7 +609,7 @@ try {
                 </ul>
               <?php endif; ?>
               <p>New ORM-managed native instances use the default backend selected by your hosting provider in WHM. This page cannot install host packages or change that provider setting.</p>
-              <?php if ($detectedNativeBackends !== []): ?>
+              <?php if ($nativeState === 'binaries_available' && in_array($nativeMode, array_column($detectedNativeBackends, 'id'), true)): ?>
               <form method="post" class="orm-preset-form">
                 <input type="hidden" name="orm_action" value="provision">
                 <?php if (!$developerExposure): ?>
