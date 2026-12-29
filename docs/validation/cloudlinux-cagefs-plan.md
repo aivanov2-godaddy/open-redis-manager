@@ -48,6 +48,12 @@ Also record the fixture domain's selected PHP version and handler in WHM MultiPH
 
 The website probe must be restricted to the disposable fixture, removed afterward, and never expose its details publicly. A CLI-only result is insufficient because the domain's handler and PHP extension selection may differ. Test lifecycle separately with a fresh cPanel session and verified fixture identity; record before/after state and account-private file ownership without Redis keys or values.
 
+## Local live socket fixture
+
+Before testing a hosting clone, run `python3 tests/php-socket-live.py PHP REDIS_SERVER VALKEY_SERVER` as an unprivileged user in a disposable Linux guest. Supply executable names or absolute paths. PHP needs the Redis and POSIX extensions. The test starts its own temporary, TCP-disabled, password-protected servers, checks successful authentication, incorrect credentials, missing credentials and a missing socket, then stops the processes and removes its temporary files. It accepts no existing socket or account target. Repeat for each PHP runtime. This proves CLI probe behavior for the tested versions only and cannot establish CageFS, domain-handler or cPanel support.
+
+The local disposable Debian guest run of source commit `0078646c8d544ad5f1d4dfedd4844bda771d2edc` passed all four checks for each combination of PHP 8.1, 8.4 and 8.5 with Redis 8.0.2 and Valkey 8.1.1. This was a non-root CLI fixture run, without cPanel or CageFS. It did not test a website handler, account isolation, or the CloudLinux release rows above. Repeat against the final release package and the exact installed versions before making a hosting support claim.
+
 ## Refresh and release gate
 
 CloudLinux says `cagefsctl --update` updates the CageFS skeleton after PHP configuration or software changes. It is a host-wide operation, so ORM must not run it automatically or present a per-account refresh as harmless. Any future administrator-controlled flow needs a clone snapshot, exact package/selector/CageFS preflight, service-impact review, bounded execution, post-refresh verification, and rollback plan before implementation. [CloudLinux's CageFS documentation](https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/) and [CLI reference](https://docs.cloudlinux.com/cloudlinuxos/command-line_tools/) are the source for that operation.
