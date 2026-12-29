@@ -70,12 +70,11 @@ PHP;
     if ($password !== null) {
         $environment['ORM_REDIS_PASSWORD'] = $password;
     }
-    $process = proc_open([PHP_BINARY, '-n'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+    $process = proc_open([PHP_BINARY, '-n', '-r', substr($example, 5)], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
         $pipes, null, $environment);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not launch the PHP diagnostic fixture.');
     }
-    fwrite($pipes[0], $example);
     fclose($pipes[0]);
     $out = stream_get_contents($pipes[1]);
     $err = stream_get_contents($pipes[2]);
