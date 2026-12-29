@@ -19,3 +19,14 @@ The example uses a short-lived cache value. Use application-specific expiration 
 See the [phpredis project documentation](https://github.com/phpredis/phpredis) for supported methods and options. Its maintainers also document a [Unix socket connection example](https://github.com/phpredis/phpredis/issues/1664).
 
 ORM-managed instances disable TCP and rely on the account-owned socket directory for access control. This example has not yet been validated across cPanel PHP versions.
+
+The cPanel connection details also include a **PHP CLI connection check**.
+Save it outside the document root and run it using the site's intended PHP
+CLI binary as the account owner. It returns a nonzero exit status if PhpRedis,
+the connection, or authentication cannot be verified. For AUTH-enabled
+instances, supply `ORM_REDIS_PASSWORD` through the protected environment.
+For a cPanel-owned container with unknown AUTH settings, supply the variable
+only if its owner confirms a password is required. Avoid shell history and
+public diagnostic endpoints. CLI and web PHP can have different extensions,
+permissions, and CageFS views, so a successful check does not verify the web
+runtime or the application's configuration.

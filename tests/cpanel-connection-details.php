@@ -47,6 +47,54 @@ $assert(ConnectionDetails::checkPhpRuntime('demo', $running, false,
     static fn () => throw new RuntimeException('private detail'), $identity) === 'connection_failed',
     'return a fixed failure without exposing exception details');
 
+// Execute the generated CLI diagnostic with a local fake client. No socket,
+// credential store or application data is accessed by this fixture.
+$runCheck = static function (string $example, ?string $password): array {
+    token_get_all($example, TOKEN_PARSE);
+    $example = str_replace(
+        ["!extension_loaded('redis') || !class_exists('Redis', false)", 'new Redis()'],
+        ['false', 'new OrmTestRedis()'],
+        $example
+    );
+    $fixture = <<<'PHP'
+class OrmTestRedis {
+    public function connect(...$args): bool { return $args[1] === 0 && $args[2] === 1.0; }
+    public function auth(string $password): bool { return $password === 'fixture-password'; }
+    public function ping(): string { return 'PONG'; }
+    public function close(): void {}
+}
+PHP;
+    $example = substr_replace($example, "\n" . $fixture . "\n", strlen('<?php'), 0);
+    $environment = getenv();
+    unset($environment['ORM_REDIS_PASSWORD']);
+    if ($password !== null) {
+        $environment['ORM_REDIS_PASSWORD'] = $password;
+    }
+    $process = proc_open([PHP_BINARY, '-n'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes, null, $environment);
+    if (!is_resource($process)) {
+        throw new RuntimeException('Could not launch the PHP diagnostic fixture.');
+    }
+    fwrite($pipes[0], $example);
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1]);
+    $err = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    return [proc_close($process), $out, $err];
+};
+$checkOff = ConnectionDetails::forSocket('demo', '/var/lib/orm-instances/demo/redis.sock', false)['php_check_example'];
+$checkAuth = ConnectionDetails::forSocket('demo', '/var/lib/orm-instances/demo/redis.sock', true)['php_check_example'];
+$checkUnknown = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')['php_check_example'];
+[$code, $out, $err] = $runCheck($checkOff, 'ignored-secret');
+$assert($code === 0 && str_contains($out, 'connection confirmed') && $err === '', 'verify the no-AUTH CLI check');
+[$code, $out, $err] = $runCheck($checkAuth, null);
+$assert($code !== 0 && str_contains($err, 'protected environment'), 'require a protected password when AUTH is enabled');
+[$code, $out, $err] = $runCheck($checkAuth, 'fixture-password');
+$assert($code === 0 && !str_contains($out . $err, 'fixture-password'), 'never print the password on success');
+[$code, $out, $err] = $runCheck($checkUnknown, 'wrong-secret');
+$assert($code !== 0 && !str_contains($out . $err, 'wrong-secret'), 'never print the password on failure');
+
 $details = ConnectionDetails::forAccount('demo', ['success' => true, 'state' => 'stopped']);
 $assert(is_array($details), 'provisioned stopped instance has connection details');
 $assert($details['socket_path'] === '/var/lib/orm-instances/demo/redis.sock', 'socket path is account-scoped');

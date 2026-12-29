@@ -833,6 +833,11 @@ try {
                         <pre><code><?= htmlspecialchars($podmanDetails['php_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                       </details>
                       <details>
+                        <summary>PHP CLI connection check</summary>
+                        <p class="orm-note">Run this privately with the site's PHP CLI. If the container requires AUTH, set ORM_REDIS_PASSWORD in its protected environment first.</p>
+                        <pre><code><?= htmlspecialchars($podmanDetails['php_check_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                      </details>
+                      <details>
                         <summary>Laravel</summary>
                         <pre><code><?= htmlspecialchars($podmanDetails['laravel_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                       </details>
@@ -1130,6 +1135,12 @@ try {
                     <summary>PHP with PhpRedis</summary>
                     <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy PHP with PhpRedis example" data-copy-target="orm-example-php" data-copy-label="PHP with PhpRedis">Copy example</button></div>
                     <pre><code id="orm-example-php"><?= htmlspecialchars($connectionDetails['php_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
+                  </details>
+                  <details>
+                    <summary>PHP CLI connection check</summary>
+                    <div class="orm-copy-actions"><button class="orm-copy-button" type="button" aria-label="Copy PHP CLI connection check" data-copy-target="orm-example-php-check" data-copy-label="PHP CLI connection check">Copy check</button></div>
+                    <p class="orm-note">Run privately with the site's PHP CLI. CLI and web PHP can use different extensions or CageFS views. This check reads no cache keys.</p>
+                    <pre><code id="orm-example-php-check"><?= htmlspecialchars($connectionDetails['php_check_example'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
                   </details>
                   <?php if ($developerExposure): ?>
                   <details>

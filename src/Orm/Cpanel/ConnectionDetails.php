@@ -51,7 +51,7 @@ final class ConnectionDetails
 
     /**
      * @param null|array{success?:bool,state?:string} $instanceStatus
-     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
+     * @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,php_check_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string}
      */
     public static function forAccount(string $username, ?array $instanceStatus, bool $authConfigured = false): ?array
     {
@@ -63,7 +63,7 @@ final class ConnectionDetails
         return self::forSocket($username, '/var/lib/orm-instances/' . $username . '/redis.sock', $authConfigured);
     }
 
-    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
+    /** @return null|array{socket_path:string,database:int,authentication:string,auth_configured:?bool,php_example:string,php_check_example:string,node_example:string,python_example:string,wordpress_example:string,litespeed_example:string,joomla_example:string,laravel_example:string,drupal_example:string,symfony_example:string,symfony_factory:string,magento_values:string} */
     public static function forSocket(string $username, string $socketPath, ?bool $authConfigured = null): ?array
     {
         if (preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $username) !== 1
@@ -83,6 +83,49 @@ final class ConnectionDetails
             . '$redis->connect(' . var_export($socketPath, true) . ");\n"
             . ($authConfigured ? "\$redis->auth(getenv('ORM_REDIS_PASSWORD'));\n" : '')
             . "\$redis->select(0);\n";
+        $phpCheck = <<<'PHP'
+<?php
+// Run from the site's PHP CLI runtime. This does not read or write cache keys.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+if (!extension_loaded('redis') || !class_exists('Redis', false)) {
+    fwrite(STDERR, "PhpRedis CLI runtime unavailable.\n");
+    exit(1);
+}
+$authMode = __AUTH_MODE__;
+$password = $authMode === 'off' ? false : getenv('ORM_REDIS_PASSWORD');
+if ($authMode === 'required' && (!is_string($password) || $password === '')) {
+    fwrite(STDERR, "Set ORM_REDIS_PASSWORD in the protected environment first.\n");
+    exit(1);
+}
+$redis = new Redis();
+$success = false;
+try {
+    if (!@$redis->connect(__SOCKET_PATH__, 0, 1.0, null, 0, 1.0)) {
+        throw new RuntimeException();
+    }
+    if (is_string($password) && $password !== '' && !@$redis->auth($password)) {
+        throw new RuntimeException();
+    }
+    $pong = @$redis->ping();
+    if (!in_array($pong, [true, 'PONG', '+PONG'], true)) {
+        throw new RuntimeException();
+    }
+    echo "Redis connection confirmed for this PHP CLI runtime.\n";
+    $success = true;
+} catch (Throwable) {
+    fwrite(STDERR, "Redis connection or authentication could not be verified.\n");
+} finally {
+    try { @$redis->close(); } catch (Throwable) {}
+}
+exit($success ? 0 : 1);
+PHP;
+        $phpCheck = strtr($phpCheck, [
+            '__SOCKET_PATH__' => var_export($socketPath, true),
+            '__AUTH_MODE__' => var_export($authConfigured === null ? 'unknown' : ($authConfigured ? 'required' : 'off'), true),
+        ]);
         $nodeExample = "import { createClient } from 'redis';\n"
             . 'const client = createClient({ socket: { path: '
             . json_encode($socketPath, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)
@@ -182,6 +225,7 @@ PHP;
                 : ($authConfigured ? 'unix_socket_permissions_and_redis_auth' : 'unix_socket_permissions'),
             'auth_configured' => $authConfigured,
             'php_example' => $phpExample,
+            'php_check_example' => $phpCheck . "\n",
             'node_example' => $nodeExample,
             'python_example' => $pythonExample,
             'wordpress_example' => $wordpressExample,
