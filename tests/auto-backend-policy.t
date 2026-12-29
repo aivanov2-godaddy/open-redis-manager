@@ -83,6 +83,17 @@ my $collector = sub {
     )->collect();
 };
 my $collected = $collector->();
+my $public = Orm::Broker::AutoBackendEvidence->new(
+    host => sub { return { os_id => 'fixtureos', os_major => '9', arch => 'x86_64' } },
+    now => sub { $now },
+    file_check => sub { return $installed{$_[0]} ? 'executable' : 'absent' },
+    command => $command,
+)->public_status();
+is_deeply($public, {
+    schema => 'orm-auto-backend-status-v1', resolution => 'unsupported',
+    backends => { redis => { state => 'present', version => '7.2.1' },
+        valkey => { state => 'absent', version => undef } },
+}, 'public status omits paths, package identity and host identity');
 is_deeply($collected->{backends}->{redis}, $evidence->{backends}->{redis},
     'collector binds fixed server and CLI versions to the RPM package');
 is_deeply($collected->{backends}->{valkey}, { state => 'absent' }, 'collector reports absent backend');

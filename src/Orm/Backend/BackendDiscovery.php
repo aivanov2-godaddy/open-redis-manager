@@ -6,6 +6,49 @@ namespace Orm\Backend;
 /** Read-only discovery of common Redis-compatible binaries and systemd units. */
 final class BackendDiscovery
 {
+    /** Root-only, on-demand diagnostic. The fixed helper never selects a backend. */
+    public function autoBackendStatus(): ?array
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return null;
+        }
+        $result = $this->run([
+            '/usr/bin/timeout', '--signal=KILL', '20s', '/usr/bin/perl',
+            '-I/usr/local/cpanel/3rdparty/orm/lib', '-MOrm::Broker::AutoBackendResolver',
+            '-MJSON::PP', '-e',
+            'print JSON::PP->new->canonical->encode(Orm::Broker::AutoBackendEvidence->new->public_status), "\n";',
+        ], 22.0);
+        if ($result['timed_out'] || $result['output_limited'] || $result['launch_failed']
+            || $result['exit_code'] !== 0) {
+            return null;
+        }
+        return self::parseAutoBackendStatus($result['stdout']);
+    }
+
+    /** @return array<string,mixed>|null */
+    public static function parseAutoBackendStatus(string $bytes): ?array
+    {
+        if (strlen($bytes) > 1024 || !str_ends_with($bytes, "\n") || substr_count($bytes, "\n") !== 1) {
+            return null;
+        }
+        $data = json_decode($bytes, true, 6);
+        if (!is_array($data) || array_keys($data) !== ['backends', 'resolution', 'schema']
+            || $data['schema'] !== 'orm-auto-backend-status-v1'
+            || !in_array($data['resolution'], ['unsupported', 'unknown', 'missing', 'incomplete', 'ambiguous', 'ready'], true)
+            || !is_array($data['backends']) || array_keys($data['backends']) !== ['redis', 'valkey']) {
+            return null;
+        }
+        foreach ($data['backends'] as $entry) {
+            if (!is_array($entry) || array_keys($entry) !== ['state', 'version']
+                || !in_array($entry['state'], ['absent', 'partial', 'present', 'unknown'], true)
+                || ($entry['state'] === 'present'
+                    ? !is_string($entry['version']) || preg_match('/\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z/D', $entry['version']) !== 1
+                    : $entry['version'] !== null)) {
+                return null;
+            }
+        }
+        return $data;
+    }
     private const BACKENDS = [
         'redis' => [
             'label' => 'Redis',
@@ -197,7 +240,7 @@ final class BackendDiscovery
      * @param list<string> $arguments
      * @return array{stdout: string, stderr: string, exit_code: ?int, timed_out: bool, output_limited: bool, launch_failed: bool}
      */
-    private function run(array $arguments): array
+    private function run(array $arguments, float $timeoutSeconds = self::PROCESS_TIMEOUT_SECONDS): array
     {
         $empty = [
             'stdout' => '',
@@ -243,7 +286,7 @@ final class BackendDiscovery
                 proc_terminate($process);
                 break;
             }
-            if (microtime(true) - $startedAt > self::PROCESS_TIMEOUT_SECONDS) {
+            if (microtime(true) - $startedAt > $timeoutSeconds) {
                 $empty['timed_out'] = true;
                 proc_terminate($process);
                 break;
