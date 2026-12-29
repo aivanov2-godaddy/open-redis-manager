@@ -35,4 +35,22 @@ final class PersistenceChangePreview
             },
         ];
     }
+
+    /** @return array{mode:string,consequence:string}|null */
+    public static function persistenceMode(array $status, string $mode, int $now): ?array
+    {
+        $count = $status['saved_databases'] ?? null;
+        if (!is_int($count) || self::databaseCount($status, (string) $count, $now) === null) {
+            return null;
+        }
+        $consequence = match ($mode) {
+            'none' => 'Scheduled RDB and AOF remain disabled. A restart can lose writes since the last independently verified snapshot.',
+            'rdb' => 'Scheduled RDB requires an approved save schedule, disk and fork-memory headroom, and a verified completed snapshot. Failed saves can affect writes.',
+            'aof' => 'AOF requires an explicit fsync policy and version-specific file handling. Initial conversion can consume disk and memory. Verify rewrite completion and recovery.',
+            'both' => 'RDB and AOF require separate disk and memory preflights, a save schedule, an fsync policy, and verified recovery. Preserve prior persistence artifacts.',
+            default => null,
+        };
+        return $consequence === null ? null : ['mode' => $mode, 'consequence' => $consequence];
+    }
+
 }

@@ -38,6 +38,15 @@ remain host-controlled until the release gates below are satisfied.
 
 Redis documents `CONFIG SET` as a runtime operation and says enabling AOF starts a background save; this does not establish that ORM can safely apply every setting on each installed version. Redis 7 and later use multipart AOF files. Redis and Valkey describe different RDB/AOF durability, latency, and disk tradeoffs. See [Redis configuration](https://redis.io/docs/latest/management/config/), [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/), [Redis CONFIG SET](https://redis.io/docs/latest/commands/config-set/), and [Valkey persistence](https://valkey.io/docs/topics/persistence/).
 
+## Read-only persistence scenarios
+
+Root WHM can preview the consequences of neither persistence mode, scheduled
+RDB, AOF, or both after a fresh matching direct-instance observation. The
+scenarios describe prerequisites and recovery risks without selecting a save
+schedule or fsync policy. They do not inspect disk space, verify backups,
+authorize a transition, or change configuration. Drift and stale observations
+suppress the preview.
+
 ## Required transaction and authorization
 
 The actor must be root WHM for an existing-instance edit. No reseller or cPanel form may submit raw configuration directives. A future request would carry typed, allowlisted values and an exact preview revision, never arbitrary Redis commands. Under the per-account operation lock, the broker must re-resolve trusted cPanel identity and package, validate the manifest, canonical config, service state, backend version, current runtime settings, and revision, then recheck the effective package ceiling. A provider default change must never mutate an existing instance. Direct and EA Podman controls must remain separate.
