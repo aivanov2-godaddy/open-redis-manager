@@ -47,6 +47,22 @@ final class BackendDiscovery
                 return null;
             }
         }
+        $states = array_count_values(array_column($data['backends'], 'state'));
+        $present = $states['present'] ?? 0;
+        $absent = $states['absent'] ?? 0;
+        $partial = $states['partial'] ?? 0;
+        // A resolution must agree with the collector's public evidence.
+        // Unsupported and unknown can occur before any backend is inspected.
+        $consistent = match ($data['resolution']) {
+            'ready' => $present === 1 && $absent === 1,
+            'missing' => $absent === 2,
+            'ambiguous' => $present === 2,
+            'incomplete' => $partial >= 1 && $present + $absent + $partial === 2,
+            default => true,
+        };
+        if (!$consistent) {
+            return null;
+        }
         return $data;
     }
     private const BACKENDS = [
