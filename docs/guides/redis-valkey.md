@@ -12,6 +12,8 @@ The root-owned policy reader accepts legacy version-1 explicit policies and vers
 
 The collector reads protected OS release identity, kernel architecture, fixed executable paths, matching server/CLI versions, and RPM ownership of both binaries. Commands have bounded output and a two-second timeout. Missing, linked, writable, ambiguous, or non-RPM evidence fails closed. It does not install packages or establish host support. A future host row must include reviewed OS ID/major/architecture, exact package state and version, and matching fixed server/CLI paths and versions. Resolution runs again inside the broker's provisioning lock; a WHM discovery response is never sufficient authorization. Issue #430 tracks disposable-host matrix validation, WHM selection, cPanel effective-choice display, and installed validation before Auto-detect can be offered.
 
+Root WHM offers an on-demand **Inspect Auto-detect prerequisites** action. It runs the bounded read-only RPM collector and shows only backend presence and matching version, plus the resolver status. A failed or unsupported probe remains unavailable. This display does not change policy or authorize provisioning, and it is not cached for the broker.
+
 ## Explicit migration
 
 Migration operates on one chosen account: check the target service and configuration, take and verify a snapshot, stop/switch/start as necessary, check health and connectivity, then roll back to the old backend if a required check fails. Show expected interruption and rollback limits before confirmation. A readiness diagnostic alone must never mutate an account.

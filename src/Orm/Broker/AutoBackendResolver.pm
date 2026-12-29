@@ -189,6 +189,27 @@ sub collect {
     return { %{$host}, observed_at => $self->{now}->(), backends => \%backends };
 }
 
+# A deliberately path-free operator view. This is diagnostic only and never
+# substitutes for the fresh resolution under the provisioning lock.
+sub public_status {
+    my ($self) = @_;
+    my $evidence = $self->collect();
+    my $resolution = Orm::Broker::AutoBackendResolver->new(
+        evidence_probe => sub { $evidence },
+    )->resolve();
+    my %backends;
+    for my $backend (qw(redis valkey)) {
+        my $entry = ref($evidence) eq 'HASH' ? $evidence->{backends}->{$backend} : undef;
+        my $state = ref($entry) eq 'HASH' ? $entry->{state} : 'unknown';
+        $state = 'unknown' if !defined($state) || $state !~ /\A(?:absent|partial|present)\z/;
+        my $version = $state eq 'present' ? $entry->{server_version} : undef;
+        $version = undef if defined($version) && $version !~ /\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z/;
+        $backends{$backend} = { state => $state, version => $version };
+    }
+    return { schema => 'orm-auto-backend-status-v1', resolution => $resolution->{status},
+        backends => \%backends };
+}
+
 sub _file_state {
     my ($path) = @_;
     my $directory = $path;

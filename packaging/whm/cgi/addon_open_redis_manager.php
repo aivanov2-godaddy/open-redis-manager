@@ -1052,6 +1052,13 @@ if ($fleetMigrationRequest) {
     }
 }
 $policyMessage = null;
+$autoBackendStatus = null;
+if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
+    && ($_POST['orm_action'] ?? null) === 'backend.auto.inspect') {
+    header('Cache-Control: private, no-store, max-age=0');
+    header('X-Content-Type-Options: nosniff');
+    $autoBackendStatus = (new \Orm\Backend\BackendDiscovery())->autoBackendStatus() ?? ['unavailable' => true];
+}
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && ($_POST['orm_action'] ?? null) === 'backend.select') {
     $submittedBackend = $_POST['backend'] ?? null;
@@ -2533,6 +2540,23 @@ WHM::header('Open Redis Manager', 0, 0);
       </form>
       <?php endif; ?>
       <p>Auto-detect is not selectable yet: ORM has no reviewed host/package compatibility row. The broker fails closed if a version-2 Auto-detect policy is present.</p>
+      <form method="post">
+        <input type="hidden" name="orm_action" value="backend.auto.inspect">
+        <button type="submit">Inspect Auto-detect prerequisites</button>
+      </form>
+      <?php if ($autoBackendStatus !== null): ?>
+        <?php if (isset($autoBackendStatus['unavailable'])): ?>
+          <p role="status">Package evidence is unavailable. Check the host package manager and ORM installation.</p>
+        <?php else: ?>
+          <p role="status">Auto-detect resolution: <?= htmlspecialchars($autoBackendStatus['resolution'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
+          <ul>
+            <?php foreach ($autoBackendStatus['backends'] as $backendId => $evidence): ?>
+              <li><?= htmlspecialchars(ucfirst($backendId), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> · <?= htmlspecialchars($evidence['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?= $evidence['version'] !== null ? ' · ' . htmlspecialchars($evidence['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') : '' ?></li>
+            <?php endforeach; ?>
+          </ul>
+          <p>Evidence is a point-in-time diagnostic. It does not authorize provisioning or change existing services.</p>
+        <?php endif; ?>
+      <?php endif; ?>
       <p>This setting selects the backend for future instances only. It does not install packages or migrate existing data.</p>
       <?php endif; ?>
     </section>

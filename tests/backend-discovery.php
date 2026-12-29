@@ -23,4 +23,23 @@ $assert(BackendDiscovery::availabilityStatus(null, '/usr/bin/redis-cli') === 'cl
 $assert(BackendDiscovery::availabilityStatus(null, null) === 'not-detected',
     'report neither binary found as not detected rather than claiming global absence.');
 
+$status = ['backends' => [
+    'redis' => ['state' => 'present', 'version' => '7.2.1'],
+    'valkey' => ['state' => 'absent', 'version' => null],
+], 'resolution' => 'unsupported', 'schema' => 'orm-auto-backend-status-v1'];
+$encode = static fn (array $value): string => json_encode($value, JSON_THROW_ON_ERROR) . "\n";
+$assert(BackendDiscovery::parseAutoBackendStatus($encode($status)) === $status,
+    'accept bounded path-free evidence.');
+$invalid = $status;
+$invalid['backends']['redis']['version'] = '/private/path';
+$assert(BackendDiscovery::parseAutoBackendStatus($encode($invalid)) === null, 'reject path disclosure.');
+$invalid = $status;
+$invalid['backends']['valkey']['version'] = '7.2.1';
+$assert(BackendDiscovery::parseAutoBackendStatus($encode($invalid)) === null, 'reject contradictory absence.');
+$invalid = $status;
+$invalid['extra'] = 'unexpected';
+$assert(BackendDiscovery::parseAutoBackendStatus($encode($invalid)) === null
+    && BackendDiscovery::parseAutoBackendStatus(str_repeat('x', 1025)) === null,
+    'reject extra fields and oversized responses.');
+
 fwrite(STDOUT, "Backend discovery checks passed: {$checks}\n");
