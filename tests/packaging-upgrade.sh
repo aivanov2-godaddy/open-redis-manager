@@ -554,6 +554,37 @@ MOCK
             "$ORM_PODMAN_STATE_ROOT" "$ORM_RESTART_CPANELD"
         declare -f assert_fixture_targets_confined
         printf 'assert_fixture_targets_confined\n'
+        cat <<'RUNNER_FLEET_GUARDS'
+# Packaging tests must never inspect the host's fleet job store. The product
+# defaults remain in lib.sh; only these generated fixture runners override them.
+eval "$(declare -f orm_fleet_backup_uninstall_ready \
+    | sed '1s/^orm_fleet_backup_uninstall_ready ()$/orm_fixture_original_fleet_backup_uninstall_ready ()/')"
+declare -F orm_fixture_original_fleet_backup_uninstall_ready >/dev/null || exit 1
+
+orm_fixture_fleet_backup_store() {
+    [[ $# -eq 0 ]] || return 1
+    assert_fixture_targets_confined || return 1
+    local store="$TEST_ROOT/var/cpanel/orm/fleet-backup-jobs" resolved
+    resolved="$(realpath -m -- "$store")" || return 1
+    [[ "$store" == "$TEST_ROOT/"* && "$resolved" == "$TEST_ROOT/"* ]] || return 1
+    printf '%s\n' "$store"
+}
+
+orm_fleet_backup_uninstall_ready() {
+    [[ $# -le 1 ]] || return 1
+    local store
+    store="$(orm_fixture_fleet_backup_store)" || return 1
+    [[ $# -eq 0 || "$1" == "$store" ]] || return 1
+    orm_fixture_original_fleet_backup_uninstall_ready "$store"
+}
+
+orm_fleet_backup_package_mutation_ready() {
+    [[ $# -eq 0 ]] || return 1
+    local store
+    store="$(orm_fixture_fleet_backup_store)" || return 1
+    _orm_fleet_backup_package_mutation_ready_at "$store"
+}
+RUNNER_FLEET_GUARDS
         printf '# ORM_SCRIPT_BODY\n'
         tail -n +4 "$repo_root/packaging/upgrade.sh"
     } >"$runner"
