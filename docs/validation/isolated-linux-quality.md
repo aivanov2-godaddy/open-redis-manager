@@ -215,7 +215,12 @@ requests. It exercises the unmodified staging worker, installed preview
 verifier, tampered-download rejection, signed archive publication, retry, and
 preview-toolchain drift. It never writes to host cPanel or ORM paths, mounts
 filesystems, or executes release contents. The disposable guest gate destroys
-the chroot after the test. Run `python tests/staging-chroot-e2e.py --self-test`
+the chroot after the test. On failure it can identify a refused initial, recovery
+or conflict preview and whether the operation reached ten seconds, or a verified
+preview that failed to report the expected conflict. This is the elapsed time
+of the whole call. It cannot identify which subprocess timed out. The runner
+withholds raw errors and rejects unknown, duplicate or annotated markers.
+Run `python tests/staging-chroot-e2e.py --self-test`
 on Windows for path and manifest checks only. The privileged end-to-end case is
 available solely through the attested Linux guest runner. Neither case validates
 live origin delivery or cPanel installation.

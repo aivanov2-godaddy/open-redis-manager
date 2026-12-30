@@ -148,7 +148,18 @@ namespace {
     }
     $listed = LocalReleaseDiscovery::listCandidates('root', $post, $list);
     $assert($listed['ok'] && $listed['candidateIds'] === [$result['candidateId']], 'WHM candidate listing');
-    $previewed = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
+    // Only expected-success previews get a latency marker. The signed verifier
+    // stays unmodified and a slow failure must never be treated as a pass.
+    $checkedPreview = static function (string $stage) use ($post, $preview): array {
+        $started = hrtime(true);
+        $reply = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
+        if (!$reply['ok']) {
+            $bucket = hrtime(true) - $started >= 10_000_000_000 ? 'at-least-10s' : 'under-10s';
+            fwrite(STDERR, "ORM_STAGE_FAILURE $stage $bucket\n");
+        }
+        return $reply;
+    };
+    $previewed = $checkedPreview('initial-preview');
     $assert($previewed['ok'] && $previewed['candidateId'] === $result['candidateId']
         && $previewed['installedVersion'] === '0.1.0' && $previewed['candidateVersion'] === '0.2.0'
         && $previewed['release']['artifactSha256'] === $artifactHash
@@ -210,7 +221,7 @@ namespace {
     } finally {
         $assert(rename($revokedPath, $keyPath), 'fixture key restoration');
     }
-    $assert(LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'preview after fixture recovery');
+    $assert($checkedPreview('recovery-preview')['ok'], 'preview after fixture recovery');
     $assert(LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'staging after fixture recovery');
     $assert(scandir($updates) === $updateEntries
         && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
@@ -244,8 +255,12 @@ namespace {
     $assert(is_string($installedBytes) && file_put_contents($installedFile, $installedBytes . "\nfixture conflict\n") !== false,
         'conflicting installed file setup');
     try {
-        $conflict = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
-        $assert($conflict['ok'] && $conflict['summary']['conflict'] > 0, 'real preview conflict');
+        $conflict = $checkedPreview('conflict-preview');
+        $assert($conflict['ok'], 'installed drift preview availability');
+        if (($conflict['summary']['conflict'] ?? 0) < 1) {
+            fwrite(STDERR, "ORM_STAGE_FAILURE missing-conflict\n");
+        }
+        $assert($conflict['summary']['conflict'] > 0, 'real preview conflict');
         $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok'], 'conflicting promotion rejected');
     } finally {
         $assert(file_put_contents($installedFile, $installedBytes) === strlen($installedBytes), 'installed file restoration');

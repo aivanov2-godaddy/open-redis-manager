@@ -173,6 +173,18 @@ def fleet_timer_contract(state: dict) -> None:
 def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
+    checkpoint = state["staging_failure_checkpoint"]
+    driver_args = [sys.executable, "tests/staging-chroot-e2e.py", "--root-fixture"]
+    marker = "STAGING_CHECKPOINT recovery-preview at-least-10s\n"
+    if checkpoint(driver_args, "unpublished diagnostic\n" + marker) != " at recovery-preview at-least-10s":
+        raise SystemExit("signed staging failure marker missing")
+    for command, output in (
+        (driver_args[:-1], marker), (driver_args, marker * 2),
+        (driver_args, marker.rstrip() + " internal"), (driver_args, "STAGING_CHECKPOINT private\n"),
+        (driver_args, "prefix " + marker), (driver_args, "STAGING_CHECKPOINT initial-preview 1.5\n"),
+    ):
+        if checkpoint(command, output):
+            raise SystemExit("unreviewed fixture details escaped guest")
     fleet_timer_contract(state)
     policy = state["fleet_worker_policy"]
     unit = (ROOT / "packaging/systemd/orm-fleet-backup-step.service").read_text(encoding="utf-8")

@@ -159,6 +159,17 @@ def populate_fixture(root: Path) -> None:
     (root / "fixture/chroot-only").write_text("orm-staging-fixture-v1", encoding="utf-8")
 
 
+def staging_checkpoint(stderr: bytes) -> str:
+    """Map one complete fixture marker to fixed text. No raw child text crosses this boundary."""
+    markers = [line for line in stderr.splitlines() if line.startswith(b"ORM_STAGE_FAILURE ")]
+    if len(markers) != 1:
+        return ""
+    if markers[0] == b"ORM_STAGE_FAILURE missing-conflict":
+        return "missing-conflict"
+    match = re.fullmatch(rb"ORM_STAGE_FAILURE (initial|recovery|conflict)-preview (under-10s|at-least-10s)", markers[0])
+    return f"{match[1].decode()}-preview {match[2].decode()}" if match else ""
+
+
 def self_test() -> None:
     # Pure checks are safe on Windows and never invoke chroot or privileged operations.
     if str(logical_path(Path("/fixture"), "/etc/orm")) != str(Path("/fixture/etc/orm")):
@@ -169,6 +180,17 @@ def self_test() -> None:
         except ValueError:
             continue
         raise AssertionError("unsafe path accepted")
+    for step in (b"initial", b"recovery", b"conflict"):
+        for bucket in (b"under-10s", b"at-least-10s"):
+            marker = step + b"-preview " + bucket
+            if staging_checkpoint(b"ORM_STAGE_FAILURE " + marker + b"\n") != marker.decode():
+                raise AssertionError("bounded preview checkpoint missing")
+    if staging_checkpoint(b"ORM_STAGE_FAILURE missing-conflict\n") != "missing-conflict":
+        raise AssertionError("conflict marker missing")
+    for bad in (b"", b"ORM_STAGE_FAILURE missing-conflict other", b"ORM_STAGE_FAILURE raw details",
+                b"ORM_STAGE_FAILURE missing-conflict\n" * 2, b"ORM_STAGE_FAILURE initial-preview under-10s\xff"):
+        if staging_checkpoint(bad):
+            raise AssertionError("unapproved fixture text accepted")
     required = set((ROOT / "packaging/release-required-files.txt").read_text(encoding="utf-8").splitlines())
     keys, targets = set(), set()
     for row in (ROOT / "packaging/release-install-map.txt").read_text(encoding="utf-8").splitlines():
@@ -222,6 +244,9 @@ def main() -> int:
         result = subprocess.run(command, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=480)
         if result.returncode != 0:
+            checkpoint = staging_checkpoint(result.stderr)
+            if checkpoint:
+                print(f"STAGING_CHECKPOINT {checkpoint}", file=sys.stderr, flush=True)
             raise RuntimeError("isolated staging driver failed; inspect the disposable guest privately")
         print("Isolated signed staging workflow passed.")
     finally:
