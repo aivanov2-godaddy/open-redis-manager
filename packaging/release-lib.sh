@@ -61,8 +61,15 @@ orm_release_safe_root_directory() {
 }
 
 orm_semver_compare() {
-    local left="${1:-}" right="${2:-}" result
+    local left="${1:-}" right="${2:-}"
     orm_valid_version "$left" && orm_valid_version "$right" || return 2
+    _orm_semver_compare_validated "$left" "$right"
+}
+
+# Both arguments must already have passed orm_valid_version. Keep the
+# validation on the public comparator used by the standalone package builder.
+_orm_semver_compare_validated() {
+    local left="$1" right="$2" result
     result="$("$ORM_PERL" - "$left" "$right" <<'PERL'
 use strict;
 use warnings;
@@ -209,13 +216,15 @@ orm_release_metadata_verify() {
     (( expires_epoch > current_epoch && expires_epoch > created_epoch \
         && expires_epoch - created_epoch <= ORM_RELEASE_METADATA_MAX_AGE_SECONDS )) || return 1
 
-    compare_result="$(orm_semver_compare "$minimum_version" "$maximum_version")" || return 1
+    # All four versions were validated above. Avoid eight redundant Perl
+    # startups when WHM checks the signed compatibility range.
+    compare_result="$(_orm_semver_compare_validated "$minimum_version" "$maximum_version")" || return 1
     [[ "$compare_result" != 1 ]] || return 1
-    compare_result="$(orm_semver_compare "$minimum_version" "$installed_version")" || return 1
+    compare_result="$(_orm_semver_compare_validated "$minimum_version" "$installed_version")" || return 1
     [[ "$compare_result" != 1 ]] || return 1
-    compare_result="$(orm_semver_compare "$installed_version" "$maximum_version")" || return 1
+    compare_result="$(_orm_semver_compare_validated "$installed_version" "$maximum_version")" || return 1
     [[ "$compare_result" != 1 ]] || return 1
-    compare_result="$(orm_semver_compare "$version" "$installed_version")" || return 1
+    compare_result="$(_orm_semver_compare_validated "$version" "$installed_version")" || return 1
     [[ "$compare_result" == 1 ]] || return 1
 
     actual_digest="$(sha256sum -- "$artifact" | awk '{print $1}')" || return 1
