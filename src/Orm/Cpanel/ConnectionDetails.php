@@ -221,7 +221,9 @@ JS;
             . 'REDIS_HOST="' . $dotenvSocket . "\"\n"
             . "REDIS_PORT=0\n"
             . "REDIS_DB=0\n"
-            . ($authConfigured === true ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n"
+            . "REDIS_CACHE_DB=0\n"
+            . ($authConfigured === true ? "# Set ORM_REDIS_PASSWORD in the protected environment before loading this file.\n"
+                    . "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n"
                 : ($authConfigured === null ? "# Verify container AUTH. Set REDIS_PASSWORD through protected configuration if required.\n" : ''));
         $drupalExample = "\$settings['redis.connection']['interface'] = 'PhpRedis';\n"
             . "\$settings['redis.connection']['host'] = " . var_export($socketPath, true) . ";\n"

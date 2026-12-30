@@ -192,10 +192,15 @@ $assert(str_contains($details['joomla_example'], 'Redis server host: /var/lib/or
     && str_contains($details['joomla_example'], 'database dedicated')
     && str_contains($details['joomla_example'], 'verify whether this instance requires a password'),
     'Joomla helper provides the socket and a valid form port without exposing credentials');
-$assert(str_contains($details['laravel_example'], 'REDIS_HOST="/var/lib/orm-instances/demo/redis.sock"')
-    && str_contains($details['laravel_example'], 'REDIS_PORT=0')
-    && !str_contains($details['laravel_example'], 'REDIS_PASSWORD'),
-    'Laravel helper uses the socket host and port zero without a password');
+$laravelSocket = "REDIS_CLIENT=phpredis\n"
+    . "REDIS_HOST=\"/var/lib/orm-instances/demo/redis.sock\"\n"
+    . "REDIS_PORT=0\nREDIS_DB=0\nREDIS_CACHE_DB=0\n";
+$assert($details['laravel_example'] === $laravelSocket,
+    'Laravel selects the only valid default and cache database on a one-database instance without AUTH');
+$laravelGuide = file_get_contents(dirname(__DIR__) . '/docs/guides/applications/laravel.md');
+$assert(is_string($laravelGuide)
+    && str_contains($laravelGuide, "```dotenv\n" . str_replace('/demo/', '/<your-cpanel-account>/', $laravelSocket) . "```"),
+    'Laravel setup guide matches the direct instance helper with a placeholder account');
 $settings = [];
 eval($details['drupal_example']);
 $assert(($settings['redis.connection'] ?? null) === [
@@ -221,7 +226,9 @@ $assert(str_contains($authDetails['php_example'], "->auth(getenv('ORM_REDIS_PASS
     'provide client-specific environment variable placeholders without embedding a real password');
 $assert(str_contains($authDetails['wordpress_example'], 'WP_REDIS_PASSWORD')
     && str_contains($authDetails['litespeed_example'], 'Password: set to the ORM_REDIS_PASSWORD environment value')
-    && str_contains($authDetails['laravel_example'], 'REDIS_PASSWORD=${ORM_REDIS_PASSWORD}')
+    && $authDetails['laravel_example'] === $laravelSocket
+        . "# Set ORM_REDIS_PASSWORD in the protected environment before loading this file.\n"
+        . 'REDIS_PASSWORD=${ORM_REDIS_PASSWORD}' . "\n"
     && str_contains($authDetails['magento_values'], 'password=<paste the rotated ORM password>'),
     'include password guidance for WordPress, LiteSpeed, Laravel, and Magento');
 $assert(str_contains($authDetails['joomla_example'], 'supply the instance password')
@@ -271,7 +278,8 @@ $assert(str_contains($podmanDetails['php_example'], "getenv('ORM_REDIS_PASSWORD'
     && str_contains($podmanDetails['python_example'], 'os.environ.get("ORM_REDIS_PASSWORD")')
     && str_contains($podmanDetails['wordpress_example'], "getenv('ORM_REDIS_PASSWORD')"),
     'unknown container AUTH permits an explicitly supplied password without assuming it is disabled');
-$assert(str_contains($podmanDetails['laravel_example'], 'Set REDIS_PASSWORD')
+$assert($podmanDetails['laravel_example'] === str_replace($details['socket_path'], $podmanDetails['socket_path'], $laravelSocket)
+        . "# Verify container AUTH. Set REDIS_PASSWORD through protected configuration if required.\n"
     && str_contains($podmanDetails['drupal_example'], "getenv('ORM_REDIS_PASSWORD')")
     && str_contains($podmanDetails['symfony_example'], 'If container AUTH is required')
     && str_contains($podmanDetails['magento_values'], 'Verify container AUTH'),
@@ -295,7 +303,9 @@ $assert(is_array($podmanDetails)
     && str_contains($podmanDetails['php_example'], "->connect('/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock')"),
     'build application connection helpers for the current account Redis pod socket');
 $valkeyPodmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea-valkey72.demo.02/valkey.sock');
-$assert(is_array($valkeyPodmanDetails) && str_contains($valkeyPodmanDetails['laravel_example'], 'REDIS_PORT=0')
+$assert(is_array($valkeyPodmanDetails)
+    && $valkeyPodmanDetails['laravel_example'] === str_replace($podmanDetails['socket_path'],
+        $valkeyPodmanDetails['socket_path'], $podmanDetails['laravel_example'])
     && $valkeyPodmanDetails['auth_configured'] === null
     && $valkeyPodmanDetails['authentication'] === 'unix_socket_permissions_auth_unknown',
     'Valkey Podman socket guidance keeps AUTH unassessed');
