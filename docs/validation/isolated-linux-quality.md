@@ -111,7 +111,9 @@ Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `systemctl`,
 `mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
 8.4, and 8.5 with their test dependencies.
 Install the source-suite tools on system paths executable by `nobody`; its
-private pre-commit cache may need to fetch hook environments on the first run.
+private pre-commit cache must fetch the pinned hook source and build its
+environment on every run.
+See [offline guest preparation](isolated-linux-offline.md) for an isolated VM without network access.
 The guest's `/tmp` must be a root-owned sticky directory on a reviewed local
 filesystem, mounted with execution permitted. The runner checks these conditions
 before it creates the cache fixture.
