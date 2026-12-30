@@ -754,8 +754,8 @@ sub transport_status {
     };
 }
 
-# Root WHM inspection of configuration only. This never inspects keyspace data
-# or persistence files, and does not infer that any write is durable on disk.
+# Root WHM inspection of configuration and bounded keyspace counts. This never
+# reads key names, values, or persistence files, or infers write durability.
 sub persistence_status {
     my ($self, $account) = @_;
     return _failure('invalid_request') if !_valid_account($account);
@@ -857,8 +857,8 @@ sub _persistence_highest_database {
     return $highest;
 }
 
-# Each fixed CONFIG GET pattern works with Redis 6.2 and Valkey. No key/value,
-# INFO keyspace, persistence file, or raw CLI output leaves this routine.
+# Each fixed CONFIG GET pattern works with Redis 6.2 and Valkey. The caller
+# separately summarizes INFO keyspace; raw output and key/value data stay private.
 sub _persistence_runtime_config {
     my ($self, $backend, $socket) = @_;
     return undef if !defined($backend) || $backend !~ /\A(?:redis|valkey)\z/

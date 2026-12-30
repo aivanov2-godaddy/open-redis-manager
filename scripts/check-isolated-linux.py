@@ -157,6 +157,7 @@ EXCLUDED_SHELL_FIXTURES = (
 )
 LIVE_PERL_FIXTURE = "tests/podman-metrics-live.t"
 SUPPLEMENTAL_CASES = (
+    ("php", "tests/remote-release-tls.php"),
     ("python", "tests/packaging-fixture-identity.py", "--self-test"),
     ("python", "tests/cpanel-live-smoke.py", "--help"),
     ("python", "tests/cpanel-live-session-token-smoke.py", "--help"),
@@ -502,6 +503,11 @@ def require_commands() -> dict[str, str]:
     ).strip()
     if default != "8.1":
         raise GateError("default php must be PHP 8.1 for former Quality-job parity")
+    command(
+        "PHP TLS fixture capabilities",
+        ["php", "-r", "exit(extension_loaded('curl') && extension_loaded('openssl') && function_exists('proc_open') && defined('CURLOPT_CONNECT_TO') ? 0 : 1);"],
+        announce=False,
+    )
     return php_bins
 
 
