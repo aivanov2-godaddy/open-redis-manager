@@ -123,6 +123,20 @@ expect_invalid() {
 write_metadata 0.2.0 0.1.0-dev 0.1.0-dev '' '' test-release "$retired_target"
 [[ "$(orm_release_verify_bundle "$metadata" "$signature" "$artifact" "$key_dir" '0.1.0-dev')" == 0.2.0 ]] \
     || { printf 'valid signed release was rejected.\n' >&2; exit 1; }
+# A root-owned sticky ancestor such as /tmp is allowed. The immediate
+# container of each signed input must still prohibit group and other writes.
+sticky_copy="$unsafe_parent/release.tar.gz"
+cp -- "$artifact" "$sticky_copy"
+chmod 01777 "$unsafe_parent"
+orm_release_safe_root_directory "$unsafe_parent" || exit 1
+if orm_release_metadata_verify "$metadata" "$signature" "$sticky_copy" "$key_dir" '0.1.0-dev' >/dev/null 2>&1; then
+    printf 'signed artifact with a writable immediate parent was accepted.\n' >&2
+    exit 1
+fi
+chmod 0755 "$unsafe_parent"
+orm_release_metadata_verify "$metadata" "$signature" "$sticky_copy" "$key_dir" '0.1.0-dev' >/dev/null \
+    || { printf 'signed artifact in a protected parent was rejected.\n' >&2; exit 1; }
+
 staged_alias="$test_root/release.tar.gz"
 cp -- "$artifact" "$staged_alias"
 [[ "$(orm_release_verify_bundle "$metadata" "$signature" "$staged_alias" "$key_dir" '0.1.0-dev')" == 0.2.0 ]] \
