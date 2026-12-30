@@ -7,6 +7,27 @@ require dirname(__DIR__) . '/src/Orm/Update/ReleaseApplyJob.php';
 
 use Orm\Update\ReleaseApplyJob;
 
+// Existing contract fixtures model an installation without a fleet timer.
+// Dedicated cases below exercise the real inventory routing separately.
+function fleetAbsentRunner(callable $runner): callable
+{
+    return static function (array $argv, array $environment) use ($runner): array {
+        if (in_array('--type=timer', $argv, true)
+            && (in_array('list-unit-files', $argv, true) || in_array('list-units', $argv, true))) {
+            return ['exit_code' => 0, 'stdout' => ''];
+        }
+        return $runner($argv, $environment);
+    };
+}
+function preflightWithFleet(array $preview, callable $runner): array
+{
+    return ReleaseApplyJob::maintenancePreflight($preview, fleetAbsentRunner($runner));
+}
+function submitWithFleet(string $user, array $server, array $request, array $preview, callable $runner): array
+{
+    return ReleaseApplyJob::submit($user, $server, $request, $preview, fleetAbsentRunner($runner));
+}
+
 $assertions = 0;
 $assert = static function (bool $condition, string $message) use (&$assertions): void {
     ++$assertions;
@@ -116,11 +137,11 @@ $maintenancePreview['fileActions'][0]['requiresReview'] = true;
 $assert(!ReleaseApplyJob::previewRequiresMaintenance($maintenancePreview), 'exact adopted broker files do not require a maintenance window');
 $maintenancePreview['fileActions'][0]['action'] = 'replace';
 $maintenancePreview['fileActions'][0]['requiresReview'] = false;
-$activePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+$activePreflight = preflightWithFleet($maintenancePreview,
     static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => "active\n"]);
 $assert($activePreflight['required'] && $activePreflight['ready'] && $activePreflight['state'] === 'active',
     'an active broker can use the installed coordinator for a maintenance-required preview');
-$inactivePreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+$inactivePreflight = preflightWithFleet($maintenancePreview,
     static fn (array $argv, array $environment): array => in_array('is-active', $argv, true)
         ? ['exit_code' => 3, 'stdout' => "inactive\n"] : ['exit_code' => 0, 'stdout' => '']);
 $assert($inactivePreflight['required'] && $inactivePreflight['ready'] && $inactivePreflight['state'] === 'inactive',
@@ -142,7 +163,7 @@ foreach ([
     ['', "unrecognized unit output\n", 'unavailable'],
     [str_repeat('x', 65537), '', 'unavailable'],
 ] as [$jobs, $units, $expected]) {
-    $result = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+    $result = preflightWithFleet($maintenancePreview,
         static function (array $argv, array $environment) use ($jobs, $units): array {
             if (in_array('is-active', $argv, true)) {
                 return ['exit_code' => 3, 'stdout' => "inactive\n"];
@@ -152,23 +173,64 @@ foreach ([
     $assert($result['state'] === $expected && $result['ready'] === ($expected === 'inactive'),
         "maintenance preflight handles systemd output as {$expected}");
 }
-$unavailableJobs = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+$unavailableJobs = preflightWithFleet($maintenancePreview,
     static fn (array $argv, array $environment): array => in_array('is-active', $argv, true)
         ? ['exit_code' => 3, 'stdout' => "inactive\n"] : ['exit_code' => 1, 'stdout' => '']);
 $assert(!$unavailableJobs['ready'] && $unavailableJobs['state'] === 'unavailable',
     'a systemd job query failure does not establish an idle system');
-$unknownPreflight = ReleaseApplyJob::maintenancePreflight($maintenancePreview,
+$unknownPreflight = preflightWithFleet($maintenancePreview,
     static fn (array $argv, array $environment): array => ['exit_code' => 4, 'stdout' => "unknown\n"]);
 $assert($unknownPreflight['required'] && !$unknownPreflight['ready'] && $unknownPreflight['state'] === 'unavailable',
     'an unverifiable broker state fails closed');
 $notRequiredRunnerCalled = false;
-$notRequiredPreflight = ReleaseApplyJob::maintenancePreflight($preview,
+$notRequiredPreflight = preflightWithFleet($preview,
     static function (array $argv, array $environment) use (&$notRequiredRunnerCalled): array {
         $notRequiredRunnerCalled = true;
         return ['exit_code' => 0, 'stdout' => "active\n"];
     });
 $assert(!$notRequiredPreflight['required'] && $notRequiredPreflight['ready'] && !$notRequiredRunnerCalled,
     'a non-maintenance change set does not query or depend on broker state');
+
+// A display-only plan must use the same fleet routing as the coordinator.
+foreach ([
+    ['', '', 0, 0, 'not_required'],
+    ["orm-fleet-backup-step.timer disabled enabled\n", "orm-fleet-backup-step.timer loaded inactive dead Fleet\n", 0, 0, 'not_required'],
+    ["orm-fleet-backup-step.timer enabled enabled\n", "orm-fleet-backup-step.timer loaded active waiting Fleet\n", 0, 0, 'active'],
+    ["orm-fleet-backup-step.timer enabled enabled\n", "orm-fleet-backup-step.timer loaded inactive dead Fleet\n", 0, 0, 'active'],
+    ["orm-fleet-backup-step.timer enabled-runtime enabled\n", "orm-fleet-backup-step.timer loaded inactive dead Fleet\n", 0, 0, 'active'],
+    ["orm-fleet-backup-step.timer disabled enabled\n", "orm-fleet-backup-step.timer loaded active waiting Fleet\n", 0, 0, 'active'],
+    ["orm-fleet-backup-step.timer masked enabled\n", "orm-fleet-backup-step.timer loaded inactive dead Fleet\n", 0, 0, 'unavailable'],
+    ["orm-fleet-backup-step.timer enabled enabled\n", '', 0, 0, 'unavailable'],
+    ['', "orm-fleet-backup-step.timer loaded active waiting Fleet\n", 0, 0, 'unavailable'],
+    ["orm-fleet-backup-step.timer enabled enabled\n", "orm-fleet-backup-step.timer loaded activating start Fleet\n", 0, 0, 'unavailable'],
+    ["orm-fleet-backup-step.timer enabled enabled\n", "orm-fleet-backup-step.timer not-found inactive dead Fleet\n", 0, 0, 'unavailable'],
+    ["unexpected enabled\n", '', 0, 0, 'unavailable'],
+    ["orm-fleet-backup-step.timer disabled enabled\norm-fleet-backup-step.timer disabled enabled\n", '', 0, 0, 'unavailable'],
+    ['', '', 124, 0, 'unavailable'],
+    ['', '', 0, 1, 'unavailable'],
+    [str_repeat('x', 65537), '', 0, 0, 'unavailable'],
+] as [$files, $units, $fileExit, $unitExit, $expected]) {
+    $queries = [];
+    $result = ReleaseApplyJob::maintenancePreflight($preview,
+        static function (array $argv, array $environment) use ($files, $units, $fileExit, $unitExit, &$queries): array {
+            if (in_array('--type=timer', $argv, true)) {
+                $queries[] = $argv;
+                return in_array('list-unit-files', $argv, true)
+                    ? ['exit_code' => $fileExit, 'stdout' => $files]
+                    : ['exit_code' => $unitExit, 'stdout' => $units];
+            }
+            if (end($argv) === 'orm-broker.service') {
+                return ['exit_code' => 0, 'stdout' => "active\n"];
+            }
+            throw new RuntimeException('Unexpected systemd query');
+        });
+    $assert($result['state'] === $expected && $result['ready'] === ($expected !== 'unavailable')
+        && $result['required'] === ($expected !== 'not_required'), "fleet preflight handles {$expected}");
+    foreach ($queries as $query) {
+        $assert(end($query) === 'orm-fleet-backup-step.timer' && in_array('5s', $query, true),
+            'fleet preflight queries only the fixed timer with a timeout');
+    }
+}
 
 $whmPage = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
 $assert(is_string($whmPage)
@@ -178,7 +240,7 @@ $assert(is_string($whmPage) && str_contains($whmPage, 'name="preview_plan_sha256
     && str_contains($whmPage, 'ReleaseApplyJob::previewPlanDigest($updatePreview)'),
     'the WHM confirmation form binds to the displayed release file plan');
 $assert(is_string($whmPage)
-    && str_contains($whmPage, 'This change set changes ORM broker or systemd service files and requires a maintenance window.')
+    && str_contains($whmPage, 'This update requires a maintenance window for ORM services or the fleet backup timer.')
     && str_contains($whmPage, 'The update was not queued.'),
     'the WHM page explains the maintenance requirement and fail-closed result');
 $assert(is_string($whmPage)
@@ -218,7 +280,7 @@ $session = [
     'REQUEST_METHOD' => 'POST',
     'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php',
 ];
-$denied = ReleaseApplyJob::submit('reseller', $session, $request, $preview, $runner);
+$denied = submitWithFleet('reseller', $session, $request, $preview, $runner);
 $assert(($denied['ok'] ?? true) === false && !$runnerCalled, 'non-root users cannot launch the update worker');
 $statusDenied = ReleaseApplyJob::status('reseller', $session, ['job_id' => $id], $runner);
 $assert(($statusDenied['ok'] ?? true) === false && !$runnerCalled, 'non-root users cannot inspect job status');
@@ -226,7 +288,7 @@ $badId = ReleaseApplyJob::status('root', $session, ['job_id' => '../etc/passwd']
 $assert(($badId['ok'] ?? true) === false && !$runnerCalled, 'status rejects malformed IDs before process invocation');
 $badRequest = $request;
 $badRequest['confirm_update'] = '0';
-$notConfirmed = ReleaseApplyJob::submit('root', $session, $badRequest, $preview, $runner);
+$notConfirmed = submitWithFleet('root', $session, $badRequest, $preview, $runner);
 $assert(($notConfirmed['ok'] ?? true) === false && !$runnerCalled, 'an unconfirmed request cannot reach the queue or systemd launcher');
 
 if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
@@ -239,7 +301,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     $queueRequest['preview_plan_sha256'] = ReleaseApplyJob::previewPlanDigest($queuePreview);
     $assert(is_string($queueRequest['preview_plan_sha256']), 'the maintenance queue fixture binds its exact displayed plan');
     $activeLaunchCalled = false;
-    $activeSubmission = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
+    $activeSubmission = submitWithFleet('root', $session, $queueRequest, $queuePreview,
         static function (array $argv, array $environment) use (&$activeLaunchCalled): array {
         if (end($argv) === 'orm-broker.service') {
             return ['exit_code' => 0, 'stdout' => "active\n"];
@@ -255,7 +317,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
 
     $activeSafeProbeCalled = false;
     $activeSafeLaunchCalled = false;
-    $activeSafeSubmission = ReleaseApplyJob::submit('root', $session, $request, $preview,
+    $activeSafeSubmission = submitWithFleet('root', $session, $request, $preview,
         static function (array $argv, array $environment) use (&$activeSafeProbeCalled, &$activeSafeLaunchCalled): array {
             if (end($argv) === 'orm-broker.service') {
                 $activeSafeProbeCalled = true;
@@ -280,7 +342,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         $capturedArgv = $argv;
         return ['exit_code' => 0, 'stdout' => ''];
     };
-    $queued = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview, $launchRunner);
+    $queued = submitWithFleet('root', $session, $queueRequest, $queuePreview, $launchRunner);
     $assert(($queued['ok'] ?? false) === true,
         'a confirmed preview creates an asynchronous job record: ' . (string) ($queued['message'] ?? 'unknown queue error'));
     $assert(is_array($capturedArgv) && in_array('--no-block', $capturedArgv, true)
@@ -293,7 +355,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         'the durable queue record binds the accepted release identity');
 
     $secondLaunchCalled = false;
-    $second = ReleaseApplyJob::submit('root', $session, $queueRequest, $queuePreview,
+    $second = submitWithFleet('root', $session, $queueRequest, $queuePreview,
         static function (array $argv, array $environment) use (&$secondLaunchCalled): array {
             $secondLaunchCalled = true;
             return ['exit_code' => 0, 'stdout' => ''];
@@ -324,7 +386,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         });
     $assert(($unknown['state'] ?? null) === 'queued' && $reconciliationAudits === [] && !$probeCalled,
         'an unavailable systemd probe does not reconcile or audit a stale job');
-    $unknownSubmit = ReleaseApplyJob::submit('root', $session, $request, $preview,
+    $unknownSubmit = submitWithFleet('root', $session, $request, $preview,
         static fn (array $argv, array $environment): array => ['exit_code' => 4, 'stdout' => "unknown\n"]);
     $assert(($unknownSubmit['ok'] ?? true) === false && ($unknownSubmit['jobId'] ?? null) === $queued['jobId'],
         'unknown systemd state blocks a replacement job');
@@ -350,14 +412,14 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
     @unlink($jobFile);
 
     $submitReconciliationAudits = [];
-    $staleQueueJob = ReleaseApplyJob::submit('root', $session, $request, $preview,
+    $staleQueueJob = submitWithFleet('root', $session, $request, $preview,
         static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => '']);
     $staleQueueFile = '/var/cpanel/orm/updates/jobs/' . ($staleQueueJob['jobId'] ?? '') . '.json';
     $staleQueueRecord = json_decode((string) file_get_contents($staleQueueFile), true);
     $staleQueueRecord['createdAt'] = gmdate('Y-m-d\TH:i:s\Z', time() - 120);
     $assert(file_put_contents($staleQueueFile, json_encode($staleQueueRecord, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n") !== false
         && chmod($staleQueueFile, 0600), 'prepare a stale queue-scan fixture');
-    $replacement = ReleaseApplyJob::submit('root', $session, $request, $preview,
+    $replacement = submitWithFleet('root', $session, $request, $preview,
         static function (array $argv, array $environment): array {
             return str_contains((string) end($argv), 'orm-release-apply-')
                 ? ['exit_code' => 3, 'stdout' => 'inactive']
@@ -375,7 +437,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         @unlink('/var/cpanel/orm/updates/jobs/' . $replacement['jobId'] . '.json');
     }
     foreach (['nonzero', 'timeout', 'malformed', 'exception'] as $case) {
-        $ambiguous = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        $ambiguous = submitWithFleet('root', $session, $request, $preview,
             static function (array $argv, array $environment) use ($case): mixed {
                 if ($case === 'exception') {
                     throw new RuntimeException('launch error');
@@ -392,7 +454,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
         $assert(($ambiguous['ok'] ?? true) === false && ($persisted['state'] ?? null) === 'queued',
             "ambiguous $case launch leaves the protected queued record intact");
         $retryLaunched = false;
-        $retry = ReleaseApplyJob::submit('root', $session, $request, $preview,
+        $retry = submitWithFleet('root', $session, $request, $preview,
             static function (array $argv, array $environment) use (&$retryLaunched): array {
                 $retryLaunched = true;
                 return ['exit_code' => 0, 'stdout' => ''];
@@ -449,7 +511,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
                 fclose($queue);
             }
             if ($verificationSawUnlockedQueue) {
-                $submitDuringVerification = ReleaseApplyJob::submit('root', $session, $request, $preview,
+                $submitDuringVerification = submitWithFleet('root', $session, $request, $preview,
                     static function (array $submitArgv, array $submitEnvironment) use (&$nestedSubmitLaunched): array {
                         $nestedSubmitLaunched = true;
                         return ['exit_code' => 0, 'stdout' => ''];
@@ -505,7 +567,7 @@ if (getenv('ORM_TEST_FIXED_QUEUE') === '1') {
             $ambiguousRecoveryAudits[] = $state;
             return true;
         });
-    $blockedRecoverySubmit = ReleaseApplyJob::submit('root', $session, $request, $preview,
+    $blockedRecoverySubmit = submitWithFleet('root', $session, $request, $preview,
         static fn (array $argv, array $environment): array => ['exit_code' => 0, 'stdout' => '']);
     $ambiguousRecoveryRecord = json_decode((string) file_get_contents($ambiguousRecoveryPath), true);
     $assert(($ambiguousRecovery['state'] ?? null) === 'recovery_required'

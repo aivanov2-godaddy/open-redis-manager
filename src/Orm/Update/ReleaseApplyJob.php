@@ -86,12 +86,23 @@ final class ReleaseApplyJob
                 'message' => 'A valid, conflict-free preview is required before checking maintenance readiness.',
             ];
         }
-        if (!self::previewRequiresMaintenance($preview)) {
+        // The coordinator also requires a window for an enabled or active fleet
+        // timer, even when the signed plan changes only display files.
+        $fleetTimer = self::fleetTimerMaintenanceState($runner);
+        if ($fleetTimer === 'unavailable') {
+            return [
+                'required' => true,
+                'ready' => false,
+                'state' => 'unavailable',
+                'message' => 'ORM could not verify the fleet timer state. The update was not queued.',
+            ];
+        }
+        if (!self::previewRequiresMaintenance($preview) && $fleetTimer === 'not_required') {
             return [
                 'required' => false,
                 'ready' => true,
                 'state' => 'not_required',
-                'message' => 'This change set does not replace broker or systemd service files.',
+                'message' => 'The file plan and fleet timer state do not require a maintenance window.',
             ];
         }
 
@@ -100,7 +111,7 @@ final class ReleaseApplyJob
                 'required' => true,
                 'ready' => false,
                 'state' => 'coordinator_unavailable',
-                'message' => 'This installation does not yet have the verified maintenance coordinator. Apply the reviewed bootstrap release through the documented root-only procedure before queueing broker or systemd changes.',
+                'message' => 'This installation does not yet have the verified maintenance coordinator. Apply the reviewed bootstrap release through the documented root-only procedure before queueing changes that require maintenance.',
             ];
         }
 
@@ -129,7 +140,7 @@ final class ReleaseApplyJob
                 'required' => true,
                 'ready' => true,
                 'state' => $state,
-                'message' => 'The broker is active. The installed coordinator will close new admissions, drain current work, stop only ORM services required by the signed change, and restore the original service state. It will recheck the signed plan before making changes.',
+                'message' => 'The broker is active. The installed coordinator will close new admissions, drain current work, stop active ORM timers and any services required by the signed change, and restore their original state. It will recheck the signed plan before making changes.',
             ];
         }
         return [
@@ -862,6 +873,62 @@ final class ReleaseApplyJob
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Match the coordinator's fleet routing using bounded, read-only systemd
+     * inventories. A partial or malformed inventory cannot establish absence.
+     */
+    private static function fleetTimerMaintenanceState(?callable $runner): string
+    {
+        if ($runner === null && (!is_file('/usr/bin/timeout') || !is_executable('/usr/bin/timeout')
+            || !is_file('/usr/bin/systemctl') || !is_executable('/usr/bin/systemctl')
+            || !function_exists('proc_open'))) {
+            return 'unavailable';
+        }
+        $environment = ['HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C', 'SYSTEMD_COLORS' => '0',
+            'PATH' => '/usr/sbin:/usr/bin:/sbin:/bin'];
+        $base = ['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/systemctl'];
+        $unit = 'orm-fleet-backup-step.timer';
+        $commands = [
+            array_merge($base, ['list-unit-files', '--type=timer', '--no-legend', '--no-pager', $unit]),
+            array_merge($base, ['list-units', '--all', '--type=timer', '--no-legend', '--no-pager', '--plain', $unit]),
+        ];
+        $states = [];
+        foreach ($commands as $index => $argv) {
+            $result = $runner === null ? self::execute($argv, $environment, self::MAX_SYSTEMD_OUTPUT_BYTES)
+                : $runner($argv, $environment);
+            if (!is_array($result) || ($result['exit_code'] ?? null) !== 0 || !is_string($result['stdout'] ?? null)
+                || strlen($result['stdout']) > self::MAX_SYSTEMD_OUTPUT_BYTES) {
+                return 'unavailable';
+            }
+            $lines = array_values(array_filter(explode("\n", $result['stdout']),
+                static fn (string $line): bool => preg_match('/\A[ \t]*\z/D', $line) !== 1));
+            if (count($lines) > 1) {
+                return 'unavailable';
+            }
+            if ($lines === []) {
+                $states[$index] = null;
+                continue;
+            }
+            if ($index === 0) {
+                if (preg_match('/\A[ \t]*orm-fleet-backup-step\.timer[ \t]+(enabled|enabled-runtime|disabled)(?:[ \t]+[A-Za-z0-9_-]+)?[ \t]*\z/D',
+                    $lines[0], $match) !== 1) {
+                    return 'unavailable';
+                }
+            } elseif (preg_match('/\A[ \t]*orm-fleet-backup-step\.timer[ \t]+loaded[ \t]+(active|inactive)[ \t]+[A-Za-z0-9_-]+(?:[ \t]+[^\r\n]*)?\z/D',
+                $lines[0], $match) !== 1) {
+                return 'unavailable';
+            }
+            $states[$index] = $match[1];
+        }
+        if ($states[0] === null && $states[1] === null) {
+            return 'not_required';
+        }
+        if ($states[0] === null || $states[1] === null) {
+            return 'unavailable';
+        }
+        return $states[0] !== 'disabled' || $states[1] === 'active' ? 'required' : 'not_required';
     }
 
     private static function brokerServiceState(?callable $runner): string

@@ -1634,7 +1634,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php else: ?>
           <p role="status">Signature and compatibility verified. No files were changed.</p>
           <?php if (($updateMaintenancePreflight['required'] ?? false) === true): ?>
-            <p role="note">This change set changes ORM broker or systemd service files and requires a maintenance window. ORM will not stop or restart the broker for you.</p>
+            <p role="note">This update requires a maintenance window for ORM services or the fleet backup timer. The background coordinator manages the window and restores the original service and timer states.</p>
             <?php if (($updateMaintenancePreflight['ready'] ?? false) !== true): ?>
               <?php if (($updateApplyMessage['requiresMaintenance'] ?? false) !== true): ?>
                 <p role="alert"><?= htmlspecialchars((string) ($updateMaintenancePreflight['message'] ?? 'Broker maintenance readiness could not be verified. The update was not queued.'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
