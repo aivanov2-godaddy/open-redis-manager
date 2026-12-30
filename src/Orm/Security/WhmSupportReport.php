@@ -94,15 +94,22 @@ final class WhmSupportReport
             return null;
         }
         $capturedAt = $usage['sampled_at'];
-        if ($capturedAt !== null && ($capturedAt < 1 || $capturedAt > $now + 5)) {
+        if ($capturedAt !== null && ($capturedAt < 1 || $capturedAt > $now)) {
+            return null;
+        }
+        if (array_key_exists('generation', $usage)
+            && !in_array($usage['generation'], ['verified', 'changed', 'unknown'], true)) {
             return null;
         }
 
-        // Re-evaluate freshness at export time, even if the broker marked a sample fresh.
-        if ($capturedAt !== null && $capturedAt > $now) {
-            return null;
-        }
-        if ($usage['state'] === 'fresh' && $capturedAt !== null
+        // Older brokers may omit generation or send a recent sample from a previous service.
+        // Keep current manifest limits separate from the unverified measurements.
+        if (($usage['generation'] ?? null) !== 'verified') {
+            $usage['state'] = 'unknown';
+            $usage['connected_clients'] = null;
+            $usage['memory_used_bytes'] = null;
+            $capturedAt = null;
+        } elseif ($usage['state'] === 'fresh' && $capturedAt !== null
             && $now - $capturedAt > self::USAGE_FRESH_SECONDS) {
             $usage['state'] = 'stale';
         }

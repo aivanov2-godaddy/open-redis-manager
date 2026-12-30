@@ -40,7 +40,7 @@ my $status = {
     auth_password => 'must-not-leak', version => 1,
 };
 my $usage = {
-    state => 'fresh', connected_clients => 3, client_limit => 100,
+    state => 'fresh', generation => 'verified', connected_clients => 3, client_limit => 100,
     memory_limit_bytes => 33_554_432, memory_used_bytes => 1024, sampled_at => $now - 30,
 };
 my $diagnostics = {
@@ -79,6 +79,32 @@ ok(!exists($success->{auth_password}) && index(JSON::PP->new->encode($success), 
     'never forward unrecognized status secrets');
 is_deeply($audit[-1], [0, 'ormfixture', 'diagnostics.export', 'success', 'running'],
     'audit metadata only for the selected account');
+
+for my $generation ('changed', 'unknown', 'legacy', 'invalid-token') {
+    local $manager->{usage} = { %{$usage}, keyspace_hits => 12, keyspace_misses => 1 };
+    if ($generation eq 'legacy') {
+        delete $manager->{usage}->{generation};
+    } else {
+        $manager->{usage}->{generation} = $generation;
+    }
+    my $source = $fleet->support_export('ormfixture');
+    my $valid = $generation ne 'invalid-token';
+    is_deeply($source->{usage}, {
+        client_limit => $valid ? 100 : undef, memory_limit_bytes => $valid ? 33_554_432 : undef,
+        connected_clients => undef, memory_used_bytes => undef, sampled_at => undef, state => 'unknown',
+    }, "withhold snapshot values and counters for $generation generation");
+    is($source->{diagnostics_coverage}, 'fresh', 'retain independent live evidence');
+    is_deeply($audit[-1], [0, 'ormfixture', 'diagnostics.export', 'partial', 'running'],
+        "audit partial coverage for $generation generation");
+}
+{
+    local $manager->{usage} = { %{$usage}, sampled_at => $now - 900 };
+    is($fleet->support_export('ormfixture')->{usage}->{state}, 'fresh', 'accept a verified sample at 15 minutes');
+    is($audit[-1]->[3], 'success', 'audit complete coverage at the freshness boundary');
+    $manager->{usage}->{sampled_at}--;
+    is($fleet->support_export('ormfixture')->{usage}->{state}, 'stale', 'downgrade a sample that expired during probes');
+    is($audit[-1]->[3], 'partial', 'audit partial coverage when the verified sample expired');
+}
 
 my $denied = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $frame, 1001, undef, undef, $fleet,

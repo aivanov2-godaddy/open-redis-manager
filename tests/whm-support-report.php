@@ -30,7 +30,7 @@ $fixture = [
     'preset' => 'generic', 'state' => 'running', 'status_coverage' => 'verified',
     'success' => true, 'username' => 'ormfixture',
     'usage' => [
-        'connected_clients' => 3, 'client_limit' => 100,
+        'connected_clients' => 3, 'client_limit' => 100, 'generation' => 'verified',
         'memory_limit_bytes' => 33_554_432, 'memory_used_bytes' => 1024,
         'sampled_at' => $now - 30, 'state' => 'fresh',
     ],
@@ -64,6 +64,33 @@ $assert(!str_contains($json, 'ormfixture') && !str_contains($json, 'username')
 $assert($report['generated_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now)
     && $report['usage']['sampled_at_utc'] === gmdate('Y-m-d\TH:i:s\Z', $now - 30),
     'use explicit UTC generation and source sample times');
+
+foreach (['changed', 'unknown', 'legacy'] as $generation) {
+    $previous = $fixture;
+    if ($generation === 'legacy') {
+        unset($previous['usage']['generation']);
+    } else {
+        $previous['usage']['generation'] = $generation;
+    }
+    $previousSource = $clientFor($encode($previous))->requestFleetSupportExport('ormfixture');
+    $assert($previousSource !== null, "accept a valid $generation broker response");
+    $partial = WhmSupportReport::build($previousSource, $now);
+    $assert($partial !== null && $partial['partial'] === true && $partial['usage']['coverage'] === 'unknown'
+        && $partial['usage']['sampled_at_utc'] === null && $partial['usage']['connected_clients'] === null
+        && $partial['usage']['memory_used_bytes'] === null
+        && $partial['usage']['client_limit'] === 100 && $partial['usage']['memory_limit_bytes'] === 33_554_432
+        && $partial['diagnostics'] === $report['diagnostics'],
+        "withhold $generation measurements while preserving manifest limits and live evidence");
+    $previous['usage']['state'] = 'stale';
+    $assert(WhmSupportReport::build($previous, $now)['usage'] === $partial['usage'],
+        "suppress stale measurements with $generation generation too");
+}
+foreach ([null, 'invalid-token', ['verified']] as $invalidGeneration) {
+    $untrusted = $fixture;
+    $untrusted['usage']['generation'] = $invalidGeneration;
+    $assert($clientFor($encode($untrusted))->requestFleetSupportExport('ormfixture') === null
+        && WhmSupportReport::build($untrusted, $now) === null, 'reject malformed generation evidence');
+}
 
 $aged = $fixture;
 $aged['usage']['sampled_at'] = $now - 901;

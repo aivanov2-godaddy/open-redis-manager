@@ -35,6 +35,7 @@
   "usage": {
     "connected_clients": 3,
     "client_limit": 100,
+    "generation": "verified",
     "memory_limit_bytes": 33554432,
     "memory_used_bytes": 1024,
     "sampled_at": 1797999970,
