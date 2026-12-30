@@ -1080,6 +1080,22 @@ ok(!$manager->audit_account_operation($account->{uid} + 1, $account, 'instance.s
     'refuse mismatched actor UIDs and read-only actions at the account audit writer');
 is($provisioned->{preset}, 'generic', 'default new instances to the generic preset');
 my $instance_systemctl_call = $manager->{systemctl_call};
+{
+    my $before_outage = $manager->dispatch('instance.status', $account);
+    my @lookups;
+    no warnings 'redefine';
+    local $manager->{binary_probe} = undef;
+    local *Orm::Broker::AutoBackendEvidence::trusted_executable = sub {
+        push @lookups, $_[1];
+        return $_[1] eq '/usr/bin/redis-server';
+    };
+    my $existing = $manager->dispatch('instance.status', $account);
+    is_deeply($existing, $before_outage, 'the CLI outage does not change installed instance metadata');
+    ok($existing->{success} && $existing->{state} eq 'running',
+        'a missing CLI leaves a provisioned Redis instance visible and running');
+    is_deeply(\@lookups, ['/usr/bin/redis-server'],
+        'reading an existing manifest needs only its original backend server');
+}
 $manager->{systemctl_call} = sub {
     my (@args) = @_;
     return (0, 'activating') if $args[0] eq 'is-active';

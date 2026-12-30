@@ -6,6 +6,7 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use JSON::PP ();
 use Orm::Broker::InstanceManager ();
+use Orm::Broker::AutoBackendResolver ();
 
 my $username = shift @ARGV;
 die "invalid ORM instance\n" if @ARGV || !defined($username)
@@ -32,18 +33,7 @@ die "invalid ORM instance\n" if !Orm::Broker::InstanceManager::validate_instance
 _trusted_config($config_path, $gid);
 _trusted_data_directory($data_path, $uid, $gid);
 
-my %binaries = (
-    redis => [qw(/usr/bin/redis-server /usr/sbin/redis-server /usr/local/bin/redis-server /usr/local/sbin/redis-server)],
-    valkey => [qw(/usr/bin/valkey-server /usr/sbin/valkey-server /usr/local/bin/valkey-server /usr/local/sbin/valkey-server)],
-);
-die "invalid ORM instance\n" if !defined($manifest->{backend}) || !exists($binaries{$manifest->{backend}});
-my $binary;
-for my $candidate (@{$binaries{$manifest->{backend}}}) {
-    my @stat = lstat($candidate);
-    next if !@stat || !S_ISREG($stat[2]) || $stat[4] != 0 || ($stat[2] & 0022) != 0 || !-x $candidate;
-    $binary = $candidate;
-    last;
-}
+my $binary = Orm::Broker::AutoBackendEvidence->runtime_executable($manifest->{backend}, 'server');
 die "backend unavailable\n" if !defined($binary);
 
 exec {$binary} $binary, $config_path;

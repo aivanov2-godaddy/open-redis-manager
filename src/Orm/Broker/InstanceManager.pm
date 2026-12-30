@@ -22,14 +22,6 @@ use Orm::Broker::BackupRateLedger;
 use Orm::Broker::ProviderPolicy;
 use Sys::Syslog qw(:standard :macros);
 
-my %SERVER_BINARIES = (
-    redis => [qw(/usr/bin/redis-server /usr/sbin/redis-server /usr/local/bin/redis-server /usr/local/sbin/redis-server)],
-    valkey => [qw(/usr/bin/valkey-server /usr/sbin/valkey-server /usr/local/bin/valkey-server /usr/local/sbin/valkey-server)],
-);
-my %CLIENT_BINARIES = (
-    redis => [qw(/usr/bin/redis-cli /usr/sbin/redis-cli /usr/local/bin/redis-cli /usr/local/sbin/redis-cli)],
-    valkey => [qw(/usr/bin/valkey-cli /usr/sbin/valkey-cli /usr/local/bin/valkey-cli /usr/local/sbin/valkey-cli)],
-);
 my %RDB_CHECK_BINARIES = (
     redis => [qw(/usr/bin/redis-check-rdb /usr/sbin/redis-check-rdb /usr/local/bin/redis-check-rdb /usr/local/sbin/redis-check-rdb)],
     valkey => [qw(/usr/bin/valkey-check-rdb /usr/sbin/valkey-check-rdb /usr/local/bin/valkey-check-rdb /usr/local/sbin/valkey-check-rdb)],
@@ -96,10 +88,10 @@ sub new {
         removed_lstat_call => $args{removed_lstat_call},
         removed_readdir_call => $args{removed_readdir_call},
         systemctl_states_call => $args{systemctl_states_call},
-        binary_paths => $args{binary_paths} // \%SERVER_BINARIES,
+        binary_paths => $args{binary_paths},
         binary_probe => $args{binary_probe},
-        client_paths => $args{client_paths} // \%CLIENT_BINARIES,
-        rdb_check_paths => $args{rdb_check_paths} // \%RDB_CHECK_BINARIES,
+        client_paths => $args{client_paths},
+        rdb_check_paths => $args{rdb_check_paths},
         rdb_check => $args{rdb_check},
         backend_version_probe => $args{backend_version_probe},
         restore_audit => $args{restore_audit},
@@ -2422,12 +2414,14 @@ sub _same_keyspace {
 
 sub _backend_server_version {
     my ($self, $backend) = @_;
-    my $path = $self->_available_binary($backend);
-    return undef if !defined($path);
     my $output;
     if (ref($self->{backend_version_probe}) eq 'CODE') {
+        my $path = $self->_available_binary($backend);
+        return undef if !defined($path);
         $output = eval { $self->{backend_version_probe}->($backend, $path) };
     } else {
+        my $path = Orm::Broker::AutoBackendEvidence->runtime_executable($backend, 'server');
+        return undef if !defined($path);
         my $completed = eval {
             local $SIG{ALRM} = sub { die "Backend version timeout\n" };
             local %ENV = (PATH => '/usr/bin:/bin', HOME => '/', LANG => 'C', LC_ALL => 'C');
@@ -2801,15 +2795,7 @@ sub _run_redis_cli {
     }
     my ($auth_valid, $auth_secret) = $self->_auth_secret_for_socket($socket);
     return undef if !$auth_valid;
-    my $client_name = $backend eq 'valkey' ? 'valkey' : 'redis';
-    my $path;
-    for my $candidate (@{$self->{client_paths}->{$client_name} // []}) {
-        next if !defined($candidate) || $candidate !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-cli\z};
-        my @stat = lstat($candidate);
-        next if !@stat || !S_ISREG($stat[2]) || $stat[4] != 0 || ($stat[2] & 0022) != 0 || !-x $candidate;
-        $path = $candidate;
-        last;
-    }
+    my $path = Orm::Broker::AutoBackendEvidence->runtime_executable($backend, 'cli');
     return undef if !defined($path);
 
     my ($output, $opened) = ('', 0);
@@ -3871,9 +3857,14 @@ sub _run_rdb_check {
         my $valid = eval { $self->{rdb_check}->($backend, $path, $account) };
         return $@ ? 0 : ($valid ? 1 : 0);
     }
-    return undef if !defined($backend) || !exists($self->{rdb_check_paths}->{$backend});
+    return undef if !defined($backend) || ref($backend) || !exists($RDB_CHECK_BINARIES{$backend});
     my $checker;
-    for my $candidate (@{$self->{rdb_check_paths}->{$backend}}) {
+    # Fixtures can restrict the checker inventory but cannot supply an exec
+    # path. Some packages use a protected same-engine server alias here.
+    my $allowed = $self->{rdb_check_paths};
+    for my $candidate (@{$RDB_CHECK_BINARIES{$backend}}) {
+        next if defined($allowed) && !grep { defined($_) && !ref($_) && $_ eq $candidate }
+            @{$allowed->{$backend} // []};
         $checker = _trusted_rdb_checker($candidate);
         last if defined($checker);
     }
@@ -4132,16 +4123,7 @@ sub _run_backup_cli {
     if (ref($self->{backup_create}) eq 'CODE') {
         return eval { $self->{backup_create}->($backend, $socket, $destination) } ? 1 : 0;
     }
-    my $client_name = $backend eq 'valkey' ? 'valkey' : 'redis';
-    my $path;
-    for my $candidate (@{$self->{client_paths}->{$client_name} // []}) {
-        next if !defined($candidate) || $candidate !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-cli\z};
-        my @stat = lstat($candidate);
-        next if !@stat || !S_ISREG($stat[2]) || $stat[4] != $self->{expected_owner_uid}
-            || ($stat[2] & 0022) != 0 || !-x $candidate;
-        $path = $candidate;
-        last;
-    }
+    my $path = Orm::Broker::AutoBackendEvidence->runtime_executable($backend, 'cli');
     return 0 if !defined($path);
 
     my $pid = fork();
@@ -4611,15 +4593,7 @@ sub _redis_info {
     return undef if !defined($socket) || $socket !~ m{\A/var/lib/orm-instances/[a-zA-Z0-9_-]{1,16}/redis\.sock\z};
     my ($auth_valid, $auth_secret) = $self->_auth_secret_for_socket($socket);
     return undef if !$auth_valid;
-    my $client_name = $backend eq 'valkey' ? 'valkey' : 'redis';
-    my $path;
-    for my $candidate (@{$self->{client_paths}->{$client_name} // []}) {
-        next if !defined($candidate) || $candidate !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-cli\z};
-        my @stat = lstat($candidate);
-        next if !@stat || !S_ISREG($stat[2]) || $stat[4] != 0 || ($stat[2] & 0022) != 0 || !-x $candidate;
-        $path = $candidate;
-        last;
-    }
+    my $path = Orm::Broker::AutoBackendEvidence->runtime_executable($backend, 'cli');
     return undef if !defined($path);
 
     my ($output, $opened) = ('', 0);
@@ -4818,15 +4792,19 @@ sub _valid_config {
 sub _available_binary {
     my ($self, $backend, $role) = @_;
     $role //= 'server';
-    return undef if !defined($backend) || ref($backend) || $backend !~ /\A(?:redis|valkey)\z/
-        || $role !~ /\A(?:server|cli)\z/;
+    return Orm::Broker::AutoBackendEvidence->runtime_executable($backend, $role)
+        if ref($self->{binary_probe}) ne 'CODE';
+
+    # Synthetic readiness probes can model a subset of the fixed inventory.
+    # Their paths and answers must never feed an actual open, fork or exec.
+    my @fixed = Orm::Broker::AutoBackendEvidence->binary_candidates($backend, $role);
+    return undef if !@fixed;
+    my %approved = map { $_ => 1 } @fixed;
     my $paths = $role eq 'server' ? $self->{binary_paths} : $self->{client_paths};
-    for my $path (@{$paths->{$backend} // []}) {
-        next if !defined($path) || ref($path)
-            || $path !~ m{\A/usr/(?:local/)?s?bin/\Q$backend-$role\E\z};
-        my $available = ref($self->{binary_probe}) eq 'CODE'
-            ? eval { $self->{binary_probe}->($backend, $path) }
-            : Orm::Broker::AutoBackendEvidence->trusted_executable($path);
+    my $candidates = defined($paths) ? ($paths->{$backend} // []) : \@fixed;
+    for my $path (@{$candidates}) {
+        next if !defined($path) || ref($path) || !$approved{$path};
+        my $available = eval { $self->{binary_probe}->($backend, $path) };
         return $path if $available;
     }
     return undef;

@@ -142,9 +142,9 @@ sub collect {
     my %backends;
     for my $backend (qw(redis valkey)) {
         my @found;
-        for my $paths (@{$PATHS{$backend}}) {
+        for my $role (qw(server cli)) {
             my @existing;
-            for my $path (@{$paths}) {
+            for my $path ($self->binary_candidates($backend, $role)) {
                 my $state = eval { $self->{file_check}->($path) } // 'unsafe';
                 return undef if $state ne 'absent' && $state ne 'executable';
                 push @existing, $path if $state eq 'executable';
@@ -213,8 +213,27 @@ sub public_status {
         backends => \%backends };
 }
 
-# Shared by explicit setup checks. File metadata alone does not establish
-# the host, version, or RPM evidence needed for automatic selection.
+# The collector, explicit provisioning and native runtime share the same
+# fixed search order. Return a copy so callers cannot change the path list.
+sub binary_candidates {
+    my ($class, $backend, $role) = @_;
+    return () if !defined($backend) || ref($backend) || !exists($PATHS{$backend})
+        || !defined($role) || ref($role) || $role !~ /\A(?:server|cli)\z/;
+    return @{$PATHS{$backend}->[$role eq 'server' ? 0 : 1]};
+}
+
+# Executing callers never accept injected candidates or a readiness probe.
+# Recheck the file and every ancestor under the invoking user's credentials.
+sub runtime_executable {
+    my ($class, $backend, $role) = @_;
+    for my $candidate ($class->binary_candidates($backend, $role)) {
+        return $candidate if $class->trusted_executable($candidate);
+    }
+    return undef;
+}
+
+# File metadata alone does not establish the host, version, or RPM evidence
+# needed for automatic selection.
 sub trusted_executable {
     my ($class, $path) = @_;
     return _file_state($path) eq 'executable' && -x $path;
