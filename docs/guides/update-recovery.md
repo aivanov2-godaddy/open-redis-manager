@@ -96,3 +96,21 @@ retiring the retained transaction. If a flush fails, preserve the workspace
 and retry recovery after resolving the filesystem error. A failure to sync
 the final retirement is reported separately because the package rollback
 has already been verified.
+
+## Completed maintenance journal retention
+
+Before starting another maintenance cycle, ORM preserves the validated completed
+maintenance journal in the root-only `maintenance-history` directory under the
+update state directory. Each file is named for its job identifier and is
+published without replacing an existing entry. An interrupted publication can
+resume when its private pending file matches the completed journal. Conflicting
+or unsafe entries, a reused job identifier, or a full history block the next
+cycle for administrator review. The live journal remains the authority for
+status reconciliation. Retained copies provide evidence and do not authorize
+an apply or recovery.
+
+The history is limited to 256 completed journals. ORM never automatically
+prunes these copies. Before retiring any records, preserve and verify them in
+an access-controlled archive and review the current journal and outstanding
+jobs. Do not remove pending files or change the live journal to bypass a
+failure. Job records have their own bounded retention policy.
