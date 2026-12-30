@@ -46,7 +46,14 @@ $assert(LocalReleaseDiscovery::run('root', [], true)['ok'] === false, 'deny meta
 $page = file_get_contents(dirname(__DIR__) . '/packaging/whm/cgi/addon_open_redis_manager.php');
 $assert(is_string($page) && str_contains($page, "name=\"verify_metadata\" value=\"1\"")
     && str_contains($page, "(\$_POST['verify_metadata'] ?? null) === '1'")
-    && str_contains($page, 'The archive has not been verified or staged.'),
+    && str_contains($page, 'Matching release metadata signature verified.')
+    && str_contains($page, 'Preview matching candidate')
+    && str_contains($page, 'Private candidate inventory unavailable')
+    && str_contains($page, 'No private candidate matches')
+    && str_contains($page, 'Advertised archive SHA-256')
+    && str_contains($page, "htmlspecialchars(\$verifiedIndex['installedVersion']")
+    && str_contains($page, "htmlspecialchars(\$releaseDiscovery['candidateId']")
+    && !str_contains($page, 'The archive has not been verified or staged.'),
     'expose only explicit metadata verification without claiming archive verification');
 $events = [];
 $writer = static function (string $identifier, string $message) use (&$events): bool {

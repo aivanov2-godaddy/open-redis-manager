@@ -91,11 +91,8 @@ quarantine for review. Keep it away from published candidate IDs. Never extract
 or execute its contents. Retry staging after the lock is released. ORM does not
 automatically delete or reconcile abandoned directories.
 
-Staging does not establish a conflict-free install plan and does not apply or
-promote the candidate. WHM and the existing update worker still use the
-separately provisioned fixed `staged` paths. Activation requires a separate
-reviewed design that binds the candidate to a fresh preview and the lifecycle
-lock. Public-origin and disposable cPanel validation remain open.
+After private staging, use the [root CLI promotion procedure](#explicit-candidate-promotion)
+to verify and hand off a conflict-free candidate for WHM review. Public-origin and disposable cPanel validation remain open.
 
 Source-level tests cover configuration, address validation, simulated cURL
 responses, bounded streaming, lock contention and interrupted publication.
@@ -115,11 +112,22 @@ The root-only **Check local signed index** action verifies a manually supplied i
 
 * /etc/orm/release-keys/KEY_ID.pem contains independently verified RSA public keys of at least 3072 bits.
 * /var/cpanel/orm/updates/discovery/release-index and release-index.sig contain the signed index and binary detached signature.
-* The existing lock file is empty. The existing state file initially contains exactly {"schema":"orm-index-state-v1","generation":0,"sha256":null} followed by LF.
+* The existing discovery lock file is empty. The installed lifecycle lock at `/run/lock/orm-lifecycle.lock` must be a root:root single-link regular file with mode 0600. Both locks are taken without waiting, discovery first. The existing state file initially contains exactly {"schema":"orm-index-state-v1","generation":0,"sha256":null} followed by LF.
 
 Initialize state only on a fresh installation. Preserve it across publications and upgrades. Resetting it removes rollback protection. The check fails closed if provisioning, permissions, the installed manifest, signatures, freshness or state cannot be verified. A successful check may atomically replace the state file while holding the discovery lock. Do not edit the index and signature during a check. A verified advertisement does not establish that its bundle is available or safe to apply.
 
-The separate **Verify advertised release metadata** action also reads release.metadata and release.sig from the same discovery directory. It verifies the selected stable row against the exact metadata and detached signature. The index generation is recorded even if the metadata check fails. No archive is read, staged or applied. A missing compatible release or mismatched metadata is reported as unavailable.
+The separate **Verify advertised release metadata** action also reads release.metadata and release.sig from the same discovery directory. It verifies the selected stable row against the exact metadata and detached signature. The index generation is recorded even if the metadata check fails. No archive is read, staged or applied.
+
+WHM shows the installed version, compatible version range, release key ID,
+source commit, size and digest from the accepted index. An index with no
+compatible stable row ends the check before metadata lookup. A failed
+metadata check keeps the signed index visible and records a failed audit event.
+
+When the metadata matches, WHM checks the protected private directory inventory
+for the exact candidate ID. An absent directory, an unsafe inventory and a
+matching directory have distinct messages. **Preview matching candidate** opens
+the read-only verifier for that ID. A directory match alone proves nothing about
+the archive contents. Every preview repeats verification before displaying a file plan.
 
 ## Index format and trust boundary
 
@@ -203,6 +211,6 @@ Preview holds the discovery and lifecycle locks in that order, without waiting f
 
 Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
 
-The optional root CLI implements fixed-origin, pinned-address HTTPS index and candidate metadata retrieval with bounded requests, protected generation state and a discovery lock. It can stage an immutable verified archive privately. Future activation or promotion needs a fresh verified preview and lifecycle-locked handoff to the existing update workflow. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
+The optional root CLI implements fixed-origin, pinned-address HTTPS index and candidate metadata retrieval with bounded requests, protected generation state and a discovery lock. It can stage an immutable verified archive privately. The separate root promotion command repeats verification under the lifecycle lock before handing off to the existing update workflow. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
 
 The generation/expiry checks address part of the rollback and freeze threat described by [The Update Framework](https://theupdateframework.io/specification/latest/). This small format is **not a TUF implementation** and does not provide TUF's delegated roles or threshold signatures. Key distribution, revocation, release publication, candidate activation, and source-matched disposable-host validation are still required before operational support.

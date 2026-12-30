@@ -1521,19 +1521,46 @@ WHM::header('Open Redis Manager', 0, 0);
     <section aria-labelledby="orm-update-preview-title">
       <h2 id="orm-update-preview-title">Signed update preview</h2>
       <h3>Local release discovery</h3>
-      <p>Check the root-provisioned signed release index. This checks advertisements only and never downloads, stages, or applies a release.</p>
+      <p>Check the signed index provisioned by root, then verify the matching metadata to find a private candidate. Both checks run offline.</p>
       <?php if (is_array($releaseDiscovery)): ?>
         <?php if (($releaseDiscovery['ok'] ?? false) !== true): ?>
           <p role="alert"><?= htmlspecialchars((string) $releaseDiscovery['message'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
-        <?php else: ?>
-          <p role="status">Index signature verified. Generation <?= (int) $releaseDiscovery['generation'] ?>, expires <?= htmlspecialchars($releaseDiscovery['expiresAt'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
-          <?php if (is_array($releaseDiscovery['latestAdvertisedCompatible'] ?? null)): ?>
-            <p>Latest advertised compatible stable release: <strong><?= htmlspecialchars($releaseDiscovery['latestAdvertisedCompatible']['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. The bundle has not been verified.</p>
+        <?php endif; ?>
+        <?php $verifiedIndex = $releaseDiscovery['verifiedIndex'] ?? $releaseDiscovery; ?>
+        <?php if (($verifiedIndex['ok'] ?? false) === true): ?>
+          <p role="status">Installed version <strong><?= htmlspecialchars($verifiedIndex['installedVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.
+            Signed index generation <?= (int) $verifiedIndex['generation'] ?> expires
+            <?= htmlspecialchars($verifiedIndex['expiresAt'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.</p>
+          <?php $advertised = $verifiedIndex['latestAdvertisedCompatible']; ?>
+          <?php if (is_array($advertised)): ?>
+            <p>Latest advertised compatible stable release: <strong><?= htmlspecialchars($advertised['version'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong></p>
+            <dl>
+              <dt>Supported installed versions</dt>
+              <dd><?= htmlspecialchars($advertised['minFromVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> through <?= htmlspecialchars($advertised['maxFromVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></dd>
+              <dt>Release signing key</dt><dd><code><?= htmlspecialchars($advertised['keyId'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></dd>
+              <dt>Source commit</dt><dd><code><?= htmlspecialchars($advertised['sourceCommit'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></dd>
+              <dt>Advertised archive size</dt><dd><?= number_format($advertised['artifactSize']) ?> bytes</dd>
+              <dt>Advertised archive SHA-256</dt><dd><code><?= htmlspecialchars($advertised['artifactSha256'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></dd>
+            </dl>
             <?php if (is_array($releaseDiscovery['metadataBinding'] ?? null)): ?>
-              <p role="status">Matching release metadata signature verified. The archive has not been verified or staged.</p>
+              <p role="status">Matching release metadata signature verified.</p>
+              <?php if ($releaseDiscovery['candidatePresence'] === 'present'): ?>
+                <p>A matching private candidate directory exists. Preview it to verify the archive and compare installed files.</p>
+                <form method="post">
+                  <input type="hidden" name="orm_action" value="update.candidate.preview">
+                  <input type="hidden" name="candidate_id" value="<?= htmlspecialchars($releaseDiscovery['candidateId'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                  <button type="submit">Preview matching candidate</button>
+                </form>
+              <?php elseif ($releaseDiscovery['candidatePresence'] === 'absent'): ?>
+                <p>No private candidate matches this signed index and metadata. Check private staging capacity before using the root CLI to stage the candidate.</p>
+              <?php else: ?>
+                <p role="alert">Private candidate inventory unavailable. Check directory permissions and contents.</p>
+              <?php endif; ?>
+            <?php elseif (($releaseDiscovery['ok'] ?? false) === true): ?>
+              <p>Verify the advertised metadata to check for a matching private candidate.</p>
             <?php endif; ?>
           <?php else: ?>
-            <p>No compatible stable release was advertised. Bundle availability remains unverified.</p>
+            <p>No compatible stable release was advertised for this installed version.</p>
           <?php endif; ?>
         <?php endif; ?>
       <?php endif; ?>
