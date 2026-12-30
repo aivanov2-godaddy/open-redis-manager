@@ -183,6 +183,10 @@ SUPPLEMENTAL_CASES = (
     ("python", "tests/packaging-live-populated-data-uninstall.py", "--help"),
     ("python", "tests/packaging-live-populated-data-uninstall.py", "--self-test"),
 )
+# Root-only filesystem fixtures run only after the disposable-guest preflight.
+SUPPLEMENTAL_ROOT_CASES = (
+    ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+)
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",
     "packaging/systemd/orm-fleet-backup-step.service",
@@ -478,7 +482,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -807,6 +811,11 @@ def supplemental_cases() -> None:
             raise GateError(f"reviewed supplemental fixture missing: {path}")
         binary = sys.executable if language == "python" else "php"
         command(f"supplemental {path} {' '.join(arguments)}", [binary, path, *arguments], timeout=180)
+    for language, path, argument, marker in SUPPLEMENTAL_ROOT_CASES:
+        if language != "php" or not (ROOT / path).is_file():
+            raise GateError(f"reviewed root supplemental fixture missing: {path}")
+        command(f"isolated root supplemental {path}", ["php", path, argument], timeout=180,
+                env=safe_environment({marker: "1"}))
 
 
 def systemd_verification() -> None:

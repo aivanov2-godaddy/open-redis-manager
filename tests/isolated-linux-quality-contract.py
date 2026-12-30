@@ -84,6 +84,14 @@ def php_contract_inventory() -> None:
 def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
+    root_cases = state["SUPPLEMENTAL_ROOT_CASES"]
+    if root_cases != (("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),):
+        raise SystemExit("root supplemental fixture inventory changed without review")
+    for _, path, argument, marker in root_cases:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        for required in (argument, marker, "/run/orm-qa-disposable.json", "posix_geteuid", "reserveArchiveSpace"):
+            if required not in source:
+                raise SystemExit(f"root supplemental fixture guard missing: {path}")
     valid_time = state["attestation_time_valid"]
     max_age = state["ATTESTATION_MAX_AGE_SECONDS"]
     now = 1_800_000_000

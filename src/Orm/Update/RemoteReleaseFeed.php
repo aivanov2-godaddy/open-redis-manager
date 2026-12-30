@@ -65,6 +65,57 @@ final class RemoteReleaseFeed
         return self::fetchResource($feed, $signature ? 'metadata-signature' : 'metadata');
     }
 
+    /**
+     * Stream the fixed archive endpoint into a newly opened, empty private file.
+     * The caller must supply size and digest from verified signed metadata.
+     * @param array{host:string,ipv4:string} $feed
+     * @param resource $target
+     */
+    public static function downloadCandidateArchive(array $feed, $target, int $size, string $sha256): bool
+    {
+        $validated = self::parseConfig(json_encode(['schema' => 'orm-release-feed-v1'] + $feed) ?: '');
+        if ($validated === null || !function_exists('curl_init') || !is_resource($target)
+            || $size < 1 || $size > 134217728 || !preg_match('/\A[a-f0-9]{64}\z/D', $sha256)
+            || ftell($target) !== 0 || (fstat($target)['size'] ?? -1) !== 0) {
+            return false;
+        }
+        $handle = curl_init('https://' . $validated['host'] . '/orm/release.tar.gz');
+        if ($handle === false) {
+            return false;
+        }
+        $written = 0;
+        $digest = hash_init('sha256');
+        try {
+            $options = [
+                CURLOPT_PROXY => '',
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+                CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+                CURLOPT_RESOLVE => [$validated['host'] . ':443:' . $validated['ipv4']],
+                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_TIMEOUT => 300,
+                CURLOPT_LOW_SPEED_LIMIT => 1024,
+                CURLOPT_LOW_SPEED_TIME => 30,
+                CURLOPT_HTTPHEADER => ['Accept: application/octet-stream', 'Cache-Control: no-cache'],
+                CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use ($target, $size, &$written, $digest): int {
+                    $length = strlen($chunk);
+                    if ($length > $size - $written || fwrite($target, $chunk) !== $length) {
+                        return 0;
+                    }
+                    hash_update($digest, $chunk);
+                    $written += $length;
+                    return $length;
+                },
+            ];
+            return curl_setopt_array($handle, $options) && curl_exec($handle) === true
+                && curl_getinfo($handle, CURLINFO_RESPONSE_CODE) === 200 && $written === $size
+                && hash_equals($sha256, hash_final($digest));
+        } finally {
+            unset($handle);
+        }
+    }
+
     /** @param array{host:string,ipv4:string} $feed */
     private static function fetchResource(array $feed, string $resource): ?string
     {

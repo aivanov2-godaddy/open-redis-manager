@@ -53,11 +53,11 @@ namespace {
                 }
                 $request .= $chunk;
             }
-            if ($scenario === 'redirect') {
+            if ($scenario === 'redirect' || $scenario === 'archive-redirect') {
                 @fwrite($client, "HTTP/1.1 302 Found\r\nLocation: https://releases.example.org/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             } else {
                 $body = match ($scenario) {
-                    'large', 'signature-large' => str_repeat('x', 16385),
+                    'large', 'signature-large', 'archive-large' => str_repeat('x', 16385),
                     'metadata-large' => str_repeat('x', 8193),
                     default => 'fixture-signed-index',
                 };
@@ -70,6 +70,7 @@ namespace {
         $expectedPath = match ($scenario) {
             'metadata', 'metadata-large' => '/orm/release.metadata',
             'signature', 'signature-large' => '/orm/release.sig',
+            'archive', 'archive-large', 'archive-redirect' => '/orm/release.tar.gz',
             default => '/orm/release-index',
         };
         echo $handshake && str_starts_with($request, 'GET ' . $expectedPath . " HTTP/1.")
@@ -112,7 +113,8 @@ namespace {
         }
         chmod($directory . '/server.key', 0600);
         foreach (['success', 'redirect', 'large', 'wrong-host', 'untrusted',
-            'metadata', 'signature', 'metadata-large', 'signature-large'] as $scenario) {
+            'metadata', 'signature', 'metadata-large', 'signature-large',
+            'archive', 'archive-large', 'archive-redirect'] as $scenario) {
             $pipes = [];
             $process = proc_open([PHP_BINARY, __FILE__, '--server', $directory, $scenario], [
                 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
@@ -131,17 +133,31 @@ namespace {
                 $GLOBALS['fixtureCa'] = $directory . ($scenario === 'untrusted' ? '/other-ca.pem' : '/server.pem');
                 $feed = ['host' => $scenario === 'wrong-host' ? 'wrong.example.org' : 'releases.example.org',
                     'ipv4' => '8.8.8.8'];
-                $result = match ($scenario) {
-                    'metadata', 'metadata-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, false),
-                    'signature', 'signature-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, true),
-                    default => RemoteReleaseFeed::fetch($feed, false),
-                };
+                if (str_starts_with($scenario, 'archive')) {
+                    $file = tmpfile();
+                    if (!is_resource($file)) {
+                        throw new RuntimeException('Cannot open archive fixture.');
+                    }
+                    try {
+                        $result = RemoteReleaseFeed::downloadCandidateArchive(
+                            $feed, $file, strlen('fixture-signed-index'), hash('sha256', 'fixture-signed-index')
+                        ) ? 'fixture-signed-index' : null;
+                    } finally {
+                        fclose($file);
+                    }
+                } else {
+                    $result = match ($scenario) {
+                        'metadata', 'metadata-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, false),
+                        'signature', 'signature-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, true),
+                        default => RemoteReleaseFeed::fetch($feed, false),
+                    };
+                }
                 $observed = trim((string) fgets($pipes[1]));
                 $expected = in_array($scenario, ['wrong-host', 'untrusted'], true) ? 'rejected' : 'request';
                 if ($observed !== $expected) {
                     throw new RuntimeException('Unexpected TLS fixture observation for ' . $scenario);
                 }
-                $success = in_array($scenario, ['success', 'metadata', 'signature'], true);
+                $success = in_array($scenario, ['success', 'metadata', 'signature', 'archive'], true);
                 if (($success && $result !== 'fixture-signed-index') || (!$success && $result !== null)) {
                     throw new RuntimeException('Unexpected result for ' . $scenario);
                 }

@@ -245,6 +245,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-remote-release-staging
+        name: Remote release candidate staging checks
+        entry: php tests/remote-release-staging.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-release-index-publisher
         name: Offline release index publisher checks
         entry: php tests/release-index-publisher.php

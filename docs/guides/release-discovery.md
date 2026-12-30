@@ -26,7 +26,7 @@ accepted from a WHM request. The worker takes the discovery lock, verifies the
 index against pinned RSA keys and the saved generation, then records the
 generation before replacing the local pair. An interrupted pair fails signature
 verification until a successful retry. WHM can then use its existing local check.
-The worker never downloads an archive, stages a bundle, changes a service, or
+The default discovery mode never downloads an archive, changes a service, or
 applies an update.
 
 To retrieve and verify the selected stable candidate's metadata as well, run
@@ -46,6 +46,56 @@ between them can leave metadata unavailable until a successful retry. The
 reader checks both signed digests under the discovery lock and rejects a
 mixed pair. Do not reset the generation state to recover. Restore access to the
 configured origin and protected storage, rerun the command, and verify locally.
+
+## Optional immutable candidate staging
+
+After retrieving and verifying the index and matching metadata, an
+administrator can explicitly run the root CLI with `--stage-candidate`.
+Provision `/var/cpanel/orm/updates/candidates` as a root:root mode-0700 directory
+under protected root-owned parents before using this command. The existing
+discovery state, release keys, pinned feed configuration and lifecycle lock
+must already be provisioned. The installed v3 manifest and preview toolchain
+must match their recorded digests and modes.
+
+The command downloads only `/orm/release.tar.gz` from the configured pinned
+HTTPS origin. It checks the signed size and SHA-256 while streaming, with a
+128 MiB hard limit, a 300-second timeout, no redirects and no proxy. Before
+download it reserves the signed number of bytes using
+`/usr/bin/fallocate --keep-size`. Allocation failure, unsupported filesystems,
+or missing `fallocate` or `timeout` stop the operation. The worker checks for
+at least 1 GiB of free space after reservation and the signed size plus 1 GiB
+before reservation. Other filesystem users can still consume free space.
+It then
+revalidates the signed index and metadata under the discovery lock, acquires
+the existing lifecycle lock, checks the installed version and toolchain, and
+runs the installed signed preview verifier with a 180-second limit. A complete
+directory containing the exact signed index pair, metadata pair and archive
+is published by rename and its parent is synced. The result includes
+the candidate ID. Repeating the command verifies an existing matching candidate
+in place. Neither the manual `staged` directory nor the update queue is changed.
+
+The candidate directory is immutable by convention. ORM does not overwrite
+or activate it, and root can still modify files. The command keeps at most eight
+candidate directories and refuses an unexpected entry, including an interrupted
+`.incoming-*` directory. A crash or failed cleanup can require root inspection
+of the private directory before retrying. Do not remove a directory by name
+alone or reset the index generation. A sync failure after rename can leave a
+complete candidate. Retrying verifies it and syncs the parent again.
+
+For an interrupted incoming directory, first stop staging invocations and
+verify that no worker holds the protected discovery lock. Under exclusive
+ownership of that same verified lock, inspect the directory's owner, mode,
+identity and bounded contents. Only after establishing that it is the abandoned
+incoming directory, an administrator may move it into separately protected
+quarantine for review. Keep it away from published candidate IDs. Never extract
+or execute its contents. Retry staging after the lock is released. ORM does not
+automatically delete or reconcile abandoned directories.
+
+Staging does not establish a conflict-free install plan and does not apply or
+promote the candidate. WHM and the existing update worker still use the
+separately provisioned fixed `staged` paths. Activation requires a separate
+reviewed design that binds the candidate to a fresh preview and the lifecycle
+lock. Public-origin and disposable cPanel validation remain open.
 
 Source-level tests cover configuration, address validation, simulated cURL
 responses, bounded streaming, lock contention and interrupted publication.
@@ -90,7 +140,7 @@ Rows are strictly increasing by SemVer precedence. A version with only different
 
 `SignedReleaseIndex::verify()` accepts the index bytes, detached RSA/SHA-256 signature, pinned public PEMs by key ID, installed version and **verified v3 install-manifest schema**, the previously accepted generation and SHA-256 digest, and the trusted current time. It requires an RSA public key of at least 3072 bits and verifies the exact index bytes. Older generations and a different digest at the same generation are rejected; an unchanged generation and digest may be read repeatedly. The caller must load the public keys and previous state from protected root-owned storage. The pure verifier does not validate filesystem ownership or persist the new generation itself. The WHM local check provides those operations.
 
-The result names its selected row `latestAdvertisedCompatible`. Stable releases are selected by default; preview releases require an explicit selector opt-in. It explicitly reports `bundleVerified: false`. A signed index is an advertisement, **not** proof that a release bundle exists. `SignedReleaseIndex::verifyCandidateMetadata()` reruns the index signature, expiry, generation and compatibility checks, then binds the exact metadata and detached signature digests to the selected row. It verifies the metadata RSA signature with the pinned release key, all signed row fields, and the metadata validity window. Its result explicitly reports `metadataSignatureVerified: true`, `archiveVerified: false`, and `bundleVerified: false`. The caller must still load keys and prior generation/digest from protected storage. A future staging component must verify the archive size, SHA-256, structure, and installed-file plan through the existing release verifier before calling a bundle verified. Missing, stale, untrusted, or incompatible data must be shown as unavailable or unverified rather than “up to date.”
+The result names its selected row `latestAdvertisedCompatible`. Stable releases are selected by default; preview releases require an explicit selector opt-in. It explicitly reports `bundleVerified: false`. A signed index is an advertisement, **not** proof that a release bundle exists. `SignedReleaseIndex::verifyCandidateMetadata()` reruns the index signature, expiry, generation and compatibility checks, then binds the exact metadata and detached signature digests to the selected row. It verifies the metadata RSA signature with the pinned release key, all signed row fields, and the metadata validity window. Its result explicitly reports `metadataSignatureVerified: true`, `archiveVerified: false`, and `bundleVerified: false`. The caller must still load keys and prior generation/digest from protected storage. The separate opt-in staging command verifies archive size, SHA-256 and structure. It leaves activation and approval of the installed-file plan to the existing update workflow. Missing, stale, untrusted, or incompatible data must be shown as unavailable or unverified rather than “up to date.”
 
 ## Offline index publication
 
@@ -110,6 +160,6 @@ Use a new, strictly increasing generation for each publication. The validity win
 
 Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
 
-The optional root CLI implements fixed-origin, pinned-address HTTPS index and candidate metadata retrieval with bounded requests, protected generation state and a discovery lock. Future bundle staging needs separately verified archive retrieval, atomic private staging, and concurrent staging/apply exclusion. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
+The optional root CLI implements fixed-origin, pinned-address HTTPS index and candidate metadata retrieval with bounded requests, protected generation state and a discovery lock. It can stage an immutable verified archive privately. Future activation or promotion needs a fresh verified preview and lifecycle-locked handoff to the existing update workflow. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
 
-The generation/expiry checks address part of the rollback and freeze threat described by [The Update Framework](https://theupdateframework.io/specification/latest/). This small format is **not a TUF implementation** and does not provide TUF's delegated roles or threshold signatures. Key distribution, revocation, release publication, network staging, and source-matched disposable-host validation are still required before operational support.
+The generation/expiry checks address part of the rollback and freeze threat described by [The Update Framework](https://theupdateframework.io/specification/latest/). This small format is **not a TUF implementation** and does not provide TUF's delegated roles or threshold signatures. Key distribution, revocation, release publication, candidate activation, and source-matched disposable-host validation are still required before operational support.
