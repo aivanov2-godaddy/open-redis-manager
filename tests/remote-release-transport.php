@@ -6,7 +6,9 @@ declare(strict_types=1);
 namespace Orm\Update {
     function curl_init($url) {
         $GLOBALS['fakeCurl']['url'] = $url;
-        return new \stdClass();
+        $handle = new \stdClass();
+        $GLOBALS['fakeCurl']['handle'] = \WeakReference::create($handle);
+        return $handle;
     }
     function curl_setopt_array($handle, $options) {
         $GLOBALS['fakeCurl']['options'] = $options;
@@ -26,9 +28,6 @@ namespace Orm\Update {
     }
     function curl_getinfo($handle, $option) {
         return $GLOBALS['fakeCurl']['status'] ?? 200;
-    }
-    function curl_close($handle) {
-        $GLOBALS['fakeCurl']['closed'] = true;
     }
 }
 
@@ -59,13 +58,13 @@ namespace {
             && $options[CURLOPT_SSL_VERIFYPEER] === true && $options[CURLOPT_SSL_VERIFYHOST] === 2
             && $options[CURLOPT_PROTOCOLS] === CURLPROTO_HTTPS, 'TLS and redirect policy');
         $assert($options[CURLOPT_CONNECTTIMEOUT] === 5 && $options[CURLOPT_TIMEOUT] === 15
-            && $GLOBALS['fakeCurl']['closed'], 'timeouts and cleanup');
+            && $GLOBALS['fakeCurl']['handle']->get() === null, 'timeouts and cleanup');
         foreach ([['status' => 302, 'chunks' => ['redirect']], ['tlsFailure' => true],
             ['optionFailure' => true], ['chunks' => [str_repeat('x', 16385)]],
             ['status' => 500, 'chunks' => ['error']], ['chunks' => []]] as $failure) {
             $GLOBALS['fakeCurl'] = $failure;
-            $assert(RemoteReleaseFeed::fetch($feed, true) === null && $GLOBALS['fakeCurl']['closed'],
-                'reject failed or oversized response and close handle');
+            $assert(RemoteReleaseFeed::fetch($feed, true) === null && $GLOBALS['fakeCurl']['handle']->get() === null,
+                'reject failed or oversized response and release handle');
         }
         $GLOBALS['fakeCurl'] = ['chunks' => [str_repeat('x', 16384)]];
         $assert(strlen((string) RemoteReleaseFeed::fetch($feed, true)) === 16384

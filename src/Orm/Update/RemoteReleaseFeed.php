@@ -92,7 +92,8 @@ final class RemoteReleaseFeed
             }
             return $body;
         } finally {
-            curl_close($handle);
+            // CurlHandle is released when its last reference is removed on PHP 8+.
+            unset($handle);
         }
     }
 }
