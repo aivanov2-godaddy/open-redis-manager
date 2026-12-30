@@ -52,6 +52,7 @@ namespace {
         || file_get_contents('/fixture/chroot-only') !== 'orm-staging-fixture-v1') {
         exit(2);
     }
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php';
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php';
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php';
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
@@ -108,6 +109,45 @@ namespace {
     $again = LocalReleaseDiscovery::stageConfiguredCandidate();
     $assert($again['ok'] && $again['candidateId'] === $result['candidateId']
         && $GLOBALS['fixtureRequests'] === $requests, 'idempotent staging');
+    // Exercise the same read-only WHM entry points used by the CGI. The
+    // authenticated identity and session URI are synthetic fixture inputs.
+    $post = ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+    $list = ['orm_action' => 'update.candidate.list'];
+    $preview = ['orm_action' => 'update.candidate.preview', 'candidate_id' => $result['candidateId']];
+    $updates = '/var/cpanel/orm/updates';
+    $updateEntries = scandir($updates);
+    $installedVersion = file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION');
+    $listed = LocalReleaseDiscovery::listCandidates('root', $post, $list);
+    $assert($listed['ok'] && $listed['candidateIds'] === [$result['candidateId']], 'WHM candidate listing');
+    $previewed = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
+    $assert($previewed['ok'] && $previewed['candidateId'] === $result['candidateId']
+        && $previewed['installedVersion'] === '0.1.0' && $previewed['candidateVersion'] === '0.2.0'
+        && $previewed['release']['artifactSha256'] === $artifactHash
+        && is_string($previewed['previewPlanSha256'] ?? null), 'WHM signed candidate preview');
+    foreach ([['root', ['REQUEST_METHOD' => 'GET']],
+        ['root', ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/bad']], ['other', $post]] as [$user, $server]) {
+        $assert(!LocalReleaseDiscovery::listCandidates($user, $server, $list)['ok'], 'WHM listing authorization');
+        $assert(!LocalReleaseDiscovery::previewCandidate($user, $server, $preview)['ok'], 'WHM preview authorization');
+    }
+    foreach (['../candidate', str_repeat('A', 64), str_repeat('b', 64)] as $invalidId) {
+        $invalid = $preview;
+        $invalid['candidate_id'] = $invalidId;
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $invalid)['ok'], 'WHM candidate ID rejection');
+    }
+    $extra = $preview + ['extra' => 'unexpected'];
+    $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $extra)['ok'], 'WHM extra field rejection');
+    // Tamper with the private fixture archive after publication. The actual
+    // installed preview verifier must reject it and leave no apply state.
+    $archivePath = $candidate . '/release.tar.gz';
+    $assert(file_put_contents($archivePath, $archive . "tampered") !== false, 'candidate tamper setup');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'WHM tampered candidate rejection');
+    } finally {
+        $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'candidate tamper cleanup');
+    }
+    $assert(scandir($updates) === $updateEntries
+        && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
+        && $GLOBALS['fixtureRequests'] === $requests, 'WHM preview remains read-only');
     $tool = '/usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh';
     $original = file_get_contents($tool);
     file_put_contents($tool, $original . "\n");
