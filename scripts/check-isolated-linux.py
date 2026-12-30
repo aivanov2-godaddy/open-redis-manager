@@ -942,6 +942,9 @@ def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
 
     def wait_for_tick(phase: str, expected: dict) -> None:
         nonlocal receipts, last_trigger
+        # A second denial could already have fired during a long guest stall.
+        # The trigger must belong to this phase, after the lock/marker changed.
+        phase_start = time.monotonic_ns() // 1000
         receipts += (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode()
         # A skipped condition, namespace error or stale failed state cannot
         # substitute for a fresh timer trigger with the exact CLI receipt.
@@ -970,7 +973,7 @@ def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
                         "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic",
                     ], timeout=10, announce=False).strip()
                     trigger = re.fullmatch(r"t ([1-9][0-9]{0,19})", reading)
-                    if not trigger or not last_trigger < int(trigger[1]) < 2**64:
+                    if not trigger or not max(phase_start, last_trigger) < int(trigger[1]) < 2**64:
                         raise GateError(f"fleet timer {phase}: no distinct manager activation")
                     last_trigger = int(trigger[1])
                     if not success and queue_bytes() != initial:
@@ -1011,10 +1014,21 @@ def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
         finally:
             # Stop the source of new activations first, then drain the one-shot.
             # Never operate on a wildcard or a packaged unit name.
-            if loaded(timer):
-                command("stop synthetic fleet timer", ["systemctl", "stop", timer], timeout=30)
-            if loaded(worker):
-                command("stop synthetic fleet service", ["systemctl", "stop", worker], timeout=75)
+            try:
+                if loaded(timer):
+                    command("stop synthetic fleet timer", ["systemctl", "stop", timer], timeout=30)
+            finally:
+                # A failed transient unit can stay loaded until reset-failed.
+                # Preserve the observed exit until admission checks finish.
+                if loaded(worker):
+                    command("stop synthetic fleet service", ["systemctl", "stop", worker], timeout=75)
+                    failed = command("inspect synthetic fleet service", [
+                        "systemctl", "list-units", "--state=failed", "--no-legend", "--no-pager", worker,
+                    ], timeout=10, announce=False)
+                    if failed.strip():
+                        command("retire failed synthetic worker", ["systemctl", "reset-failed", worker], timeout=10)
+            if loaded(timer) or loaded(worker):
+                raise GateError("synthetic fleet units remain loaded after drain")
             jobs = command("verify synthetic fleet units drained", [
                 "systemctl", "list-jobs", "--no-legend", "--no-pager", timer, worker,
             ], timeout=10, announce=False)
