@@ -407,8 +407,14 @@ final class LocalReleaseDiscovery
                 || !self::verifyCandidateArchive($source, $version)) {
                 return $failure;
             }
+            // Key provisioning can change while the archive preview runs.
+            // Re-read the protected trust set before publishing the candidate.
+            $freshKeys = self::trustedKeys();
+            if ($freshKeys === null || $freshKeys != $currentKeys) {
+                return $failure;
+            }
             $freshBinding = SignedReleaseIndex::verifyCandidateMetadata(
-                $index, $indexSignature, $metadata, $signature, $currentKeys, $version, 3,
+                $index, $indexSignature, $metadata, $signature, $freshKeys, $version, 3,
                 $state['generation'], $state['sha256']
             );
             if (self::candidateId($freshBinding) !== $id) {
