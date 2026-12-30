@@ -19,6 +19,13 @@ assert re.search(r"^ExecStart=/usr/bin/perl /usr/local/cpanel/3rdparty/orm/bin/o
 assert "ConditionPathExists=/var/cpanel/orm/fleet-backup-jobs/queue.lock\n" in service
 assert "TimeoutStartSec=300s\n" in service and "RuntimeMaxSec=300s\n" in service
 assert "PrivateNetwork=true\n" in service and "ProtectSystem=strict\n" in service
+# Keep the maintenance lock, updater journals and all sibling state read-only.
+# systemd appends repeated ReadWritePaths directives, so check the whole list.
+assert re.findall(r"^\s*ReadOnlyPaths\s*=(.*)$", service, re.M) == ["/var/cpanel/orm"]
+writable = re.findall(r"^\s*ReadWritePaths\s*=(.*)$", service, re.M)
+assert writable == ["/var/cpanel/orm/fleet-backup-jobs /var/lib/orm-instances /var/lib/orm-backup-rate"]
+assert not re.search(r"^\s*(?:BindPaths|TemporaryFileSystem|StateDirectory)\s*=", service, re.M)
+assert re.findall(r"^\s*ProtectSystem\s*=(.*)$", service, re.M) == ["strict"]
 assert "Unit=orm-fleet-backup-step.service\n" in timer
 assert "Persistent=false\n" in timer
 

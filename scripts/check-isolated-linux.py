@@ -484,7 +484,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "systemd-run", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -822,6 +822,61 @@ def supplemental_cases() -> None:
                 env=safe_environment({marker: "1"}))
 
 
+def fleet_worker_mount_check() -> None:
+    """Probe the packaged mount policy on private guest paths, with no installed services."""
+    unit = (ROOT / "packaging/systemd/orm-fleet-backup-step.service").read_text(encoding="utf-8")
+    # Only copy the fixed, reviewed settings below into a transient service.
+    # Never forward an executable, path override or other unit-defined argument.
+    settings = {
+        "ProtectSystem": "strict", "ProtectHome": "read-only", "PrivateNetwork": "true",
+        "NoNewPrivileges": "true", "ReadOnlyPaths": "/var/cpanel/orm",
+        "ReadWritePaths": "/var/cpanel/orm/fleet-backup-jobs /var/lib/orm-instances /var/lib/orm-backup-rate",
+    }
+    for key, value in settings.items():
+        if re.findall(rf"(?m)^[ \t]*{key}[ \t]*=(.*)$", unit) != [value]:
+            raise GateError("fleet worker mount policy changed; review the private fixture")
+    with tempfile.TemporaryDirectory(prefix="orm-fleet-mount-", dir="/run") as temp:
+        base = Path(temp)
+        for directory in ("updates", "data", "ledger"):
+            (base / directory).mkdir(mode=0o700)
+        (base / "updates/maintenance.lock").touch(mode=0o600)
+        # Reproduce the worker's nested writable exception on a separate mount.
+        settings["ReadOnlyPaths"] = temp
+        settings["ReadWritePaths"] = f"{temp}/fleet-backup-jobs {temp}/data {temp}/ledger"
+        perl = ["/usr/bin/perl", "-I", str(ROOT / "src"), "-MOrm::Broker::FleetBackupJobStore"]
+        command("private fleet queue setup", [*perl, "-e", """
+            my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(
+                directory => "$ARGV[0]/fleet-backup-jobs")->initialize_empty_queue();
+            die "fixture unavailable" unless $ready && $state eq "ready";
+        """, temp])
+        command("fleet worker mount isolation", [
+            "systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--property=RuntimeMaxSec=60s",
+            *(f"--property={key}={value}" for key, value in settings.items()),
+            *perl, "-MOrm::Broker::Server", "-MErrno=EROFS", "-e", """
+                my $base = $ARGV[0];
+                my $lock = Orm::Broker::Server::_acquire_maintenance_admission(
+                    "$base/updates/maintenance.lock", "$base/updates/maintenance.json", 0, 0);
+                die "admission failed" unless defined($lock) && defined(fileno($lock));
+                for my $dir ($base, "$base/updates") {
+                    open my $probe, ">", "$dir/forbidden" and die "unexpected write";
+                    die "read-only mount missing" unless $! == EROFS;
+                }
+                for my $dir ("$base/data", "$base/ledger") {
+                    open my $probe, ">", "$dir/allowed" or die "required writable mount missing";
+                    print {$probe} "fixture" or die "fixture write failed";
+                    close($probe) or die "fixture close failed";
+                }
+                my $store = Orm::Broker::FleetBackupJobStore->new(directory => "$base/fleet-backup-jobs");
+                my ($job, $state) = $store->create_job("a" x 32, time());
+                die "private write failed" unless $state eq "valid";
+                my ($done, $settled) = $store->mark_inventory_unknown($job->{id}, 0);
+                die "fixture did not settle" unless $settled eq "valid";
+                my ($recent, $audited) = $store->list_recent();
+                die "audit failed" unless $audited eq "valid" && $recent->{total_jobs} == 1;
+            """, temp,
+        ], timeout=90)
+
+
 def systemd_verification() -> None:
     # This path must not exist before staging. The root-owned guest is destroyed
     # after the run; cleanup here removes only the four files this function made.
@@ -950,6 +1005,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     shell_fixtures()
     CURRENT_GROUP = "systemd"
     systemd_verification()
+    fleet_worker_mount_check()
     CURRENT_GROUP = "live"
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality.", dir="/run"))
     try:
