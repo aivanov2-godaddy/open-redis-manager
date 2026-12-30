@@ -56,14 +56,24 @@ namespace {
             if ($scenario === 'redirect') {
                 @fwrite($client, "HTTP/1.1 302 Found\r\nLocation: https://releases.example.org/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             } else {
-                $body = $scenario === 'large' ? str_repeat('x', 16385) : 'fixture-signed-index';
+                $body = match ($scenario) {
+                    'large', 'signature-large' => str_repeat('x', 16385),
+                    'metadata-large' => str_repeat('x', 8193),
+                    default => 'fixture-signed-index',
+                };
                 @fwrite($client, "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($body)
                     . "\r\nConnection: close\r\n\r\n" . $body);
             }
         }
         fclose($client);
         fclose($listener);
-        echo $handshake && str_contains($request, "\r\n\r\n") ? "request\n" : "rejected\n";
+        $expectedPath = match ($scenario) {
+            'metadata', 'metadata-large' => '/orm/release.metadata',
+            'signature', 'signature-large' => '/orm/release.sig',
+            default => '/orm/release-index',
+        };
+        echo $handshake && str_starts_with($request, 'GET ' . $expectedPath . " HTTP/1.")
+            && str_contains($request, "\r\n\r\n") ? "request\n" : "rejected\n";
         fflush(STDOUT);
         exit(0);
     }
@@ -101,7 +111,8 @@ namespace {
             throw new RuntimeException('Could not generate independent fixture trust anchor.');
         }
         chmod($directory . '/server.key', 0600);
-        foreach (['success', 'redirect', 'large', 'wrong-host', 'untrusted'] as $scenario) {
+        foreach (['success', 'redirect', 'large', 'wrong-host', 'untrusted',
+            'metadata', 'signature', 'metadata-large', 'signature-large'] as $scenario) {
             $pipes = [];
             $process = proc_open([PHP_BINARY, __FILE__, '--server', $directory, $scenario], [
                 0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
@@ -120,14 +131,18 @@ namespace {
                 $GLOBALS['fixtureCa'] = $directory . ($scenario === 'untrusted' ? '/other-ca.pem' : '/server.pem');
                 $feed = ['host' => $scenario === 'wrong-host' ? 'wrong.example.org' : 'releases.example.org',
                     'ipv4' => '8.8.8.8'];
-                $result = RemoteReleaseFeed::fetch($feed, false);
+                $result = match ($scenario) {
+                    'metadata', 'metadata-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, false),
+                    'signature', 'signature-large' => RemoteReleaseFeed::fetchCandidateMetadata($feed, true),
+                    default => RemoteReleaseFeed::fetch($feed, false),
+                };
                 $observed = trim((string) fgets($pipes[1]));
                 $expected = in_array($scenario, ['wrong-host', 'untrusted'], true) ? 'rejected' : 'request';
                 if ($observed !== $expected) {
                     throw new RuntimeException('Unexpected TLS fixture observation for ' . $scenario);
                 }
-                if (($scenario === 'success' && $result !== 'fixture-signed-index')
-                    || ($scenario !== 'success' && $result !== null)) {
+                $success = in_array($scenario, ['success', 'metadata', 'signature'], true);
+                if (($success && $result !== 'fixture-signed-index') || (!$success && $result !== null)) {
                     throw new RuntimeException('Unexpected result for ' . $scenario);
                 }
                 $checks++;

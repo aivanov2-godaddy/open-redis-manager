@@ -370,7 +370,7 @@ final class LocalReleaseDiscovery
      * HTTPS origin. Nothing is installed, and no web request supplies a URL.
      * @return array{ok:bool,message:string}
      */
-    public static function fetchConfiguredIndex(): array
+    public static function fetchConfiguredIndex(bool $fetchMetadata = false): array
     {
         $failure = ['ok' => false, 'message' => 'Signed index retrieval failed or is not configured.'];
         if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
@@ -410,6 +410,14 @@ final class LocalReleaseDiscovery
             if (!self::publishVerifiedIndex($verified, $state, $index, $signature, self::replaceProtected(...))) {
                 return $failure;
             }
+            if ($fetchMetadata) {
+                $metadataFailure = ['ok' => false, 'message' => 'The index was accepted, but candidate metadata could not be verified or published. No bundle was staged.'];
+                if (!self::retrieveCandidateMetadata($feed, $index, $signature, $keys, rtrim($version, "\n"),
+                    $verified, RemoteReleaseFeed::fetchCandidateMetadata(...), self::replaceProtected(...))) {
+                    return $metadataFailure;
+                }
+                return ['ok' => true, 'message' => 'Signed candidate metadata retrieved and verified. No bundle was staged or applied.'];
+            }
             return ['ok' => true, 'message' => 'Signed index retrieved and verified. No release was applied.'];
         } catch (\Throwable $error) {
             return $failure;
@@ -418,6 +426,35 @@ final class LocalReleaseDiscovery
                 fclose($lock);
             }
         }
+    }
+
+    /**
+     * The caller holds the discovery lock and has accepted the index and its
+     * generation. The fetcher accepts only the two fixed metadata resources.
+     * @param array<string,mixed> $verified
+     * @param array<string,string> $keys
+     */
+    private static function retrieveCandidateMetadata(
+        array $feed, string $index, string $signature, array $keys, string $version,
+        array $verified, callable $fetch, callable $replace
+    ): bool {
+        if (($verified['ok'] ?? false) !== true || ($verified['latestAdvertisedCompatible'] ?? null) === null
+            || !is_int($verified['generation'] ?? null) || !is_string($verified['indexSha256'] ?? null)) {
+            return false;
+        }
+        $metadata = $fetch($feed, false);
+        if (!is_string($metadata)) {
+            return false;
+        }
+        $metadataSignature = $fetch($feed, true);
+        if (!is_string($metadataSignature)) {
+            return false;
+        }
+        $binding = SignedReleaseIndex::verifyCandidateMetadata(
+            $index, $signature, $metadata, $metadataSignature, $keys, $version, 3,
+            $verified['generation'], $verified['indexSha256']
+        );
+        return self::publishVerifiedMetadata($binding, $metadata, $metadataSignature, $replace);
     }
 
     /**
@@ -444,6 +481,23 @@ final class LocalReleaseDiscovery
             }
         }
         return $replace('release-index.sig', $signature) && $replace('release-index', $index);
+    }
+
+    /**
+     * The caller holds the discovery lock and has verified both files against
+     * the accepted index. A torn pair cannot pass the signed digest checks.
+     * @param array<string,mixed> $binding
+     */
+    private static function publishVerifiedMetadata(
+        array $binding, string $metadata, string $signature, callable $replace
+    ): bool {
+        if (($binding['ok'] ?? false) !== true || ($binding['metadataSignatureVerified'] ?? false) !== true
+            || !is_string($binding['metadataSha256'] ?? null) || !is_string($binding['signatureSha256'] ?? null)
+            || !hash_equals($binding['metadataSha256'], hash('sha256', $metadata))
+            || !hash_equals($binding['signatureSha256'], hash('sha256', $signature))) {
+            return false;
+        }
+        return $replace('release.sig', $signature) && $replace('release.metadata', $metadata);
     }
 
     /** @return array<string,string>|null */
@@ -580,7 +634,7 @@ final class LocalReleaseDiscovery
 
     private static function replaceProtected(string $name, string $bytes): bool
     {
-        if (!in_array($name, ['state', 'release-index', 'release-index.sig'], true)) {
+        if (!in_array($name, ['state', 'release-index', 'release-index.sig', 'release.metadata', 'release.sig'], true)) {
             return false;
         }
         $temporary = @tempnam(self::ROOT, '.state-');

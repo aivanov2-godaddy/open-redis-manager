@@ -54,6 +54,7 @@ PHP_CASES = (
     ("tests/local-release-discovery.php",),
     ("tests/remote-release-feed.php",),
     ("tests/remote-release-transport.php",),
+    ("tests/remote-release-metadata.php",),
     ("tests/signed-release-index.php",),
     ("tests/release-index-publisher.php",),
     ("tests/session-request-guard.php",),

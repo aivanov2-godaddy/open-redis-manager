@@ -29,6 +29,24 @@ verification until a successful retry. WHM can then use its existing local check
 The worker never downloads an archive, stages a bundle, changes a service, or
 applies an update.
 
+To retrieve and verify the selected stable candidate's metadata as well, run
+the same root-only command with `--candidate-metadata`. This opt-in mode
+requests the fixed `/orm/release.metadata` and `/orm/release.sig` endpoints
+after accepting and recording the signed index. Publish these exact bytes for
+the index's selected compatible candidate. A mismatched or rotated origin
+fails verification. The worker verifies both digests, the release signature,
+the metadata fields and validity window before replacing the protected
+discovery files. A failed metadata request may leave the newer verified index
+recorded. An interrupted metadata pair cannot pass the WHM verification unless
+both files match the accepted index. Retry the command after correcting the
+origin or storage problem. Use the existing WHM **Verify advertised release
+metadata** action to check the local pair. No archive is downloaded or applied.
+Each file replacement is atomic, but the pair uses two renames. An interruption
+between them can leave metadata unavailable until a successful retry. The
+reader checks both signed digests under the discovery lock and rejects a
+mixed pair. Do not reset the generation state to recover. Restore access to the
+configured origin and protected storage, rerun the command, and verify locally.
+
 Source-level tests cover configuration, address validation, simulated cURL
 responses, bounded streaming, lock contention and interrupted publication.
 Run `php tests/remote-release-tls.php` with PHP CLI cURL, OpenSSL and
@@ -92,6 +110,6 @@ Use a new, strictly increasing generation for each publication. The validity win
 
 Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
 
-The optional root CLI above implements fixed-origin, pinned-address HTTPS index retrieval with bounded requests and protected generation state. Future bundle staging needs separately verified metadata and archive retrieval, atomic private staging, and concurrent staging/apply exclusion. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
+The optional root CLI implements fixed-origin, pinned-address HTTPS index and candidate metadata retrieval with bounded requests, protected generation state and a discovery lock. Future bundle staging needs separately verified archive retrieval, atomic private staging, and concurrent staging/apply exclusion. Any future network-triggering WHM controls need root ACL, valid session/POST/CSRF checks, bounded no-store status, and explicit distinction among installed, advertised, staged-and-verified, and unavailable states. Discovery must never apply a package automatically. The existing update transaction and `state_migrations|none` contract remain unchanged.
 
 The generation/expiry checks address part of the rollback and freeze threat described by [The Update Framework](https://theupdateframework.io/specification/latest/). This small format is **not a TUF implementation** and does not provide TUF's delegated roles or threshold signatures. Key distribution, revocation, release publication, network staging, and source-matched disposable-host validation are still required before operational support.

@@ -56,17 +56,38 @@ final class RemoteReleaseFeed
     /** @param array{host:string,ipv4:string} $feed */
     public static function fetch(array $feed, bool $signature): ?string
     {
+        return self::fetchResource($feed, $signature ? 'index-signature' : 'index');
+    }
+
+    /** @param array{host:string,ipv4:string} $feed */
+    public static function fetchCandidateMetadata(array $feed, bool $signature): ?string
+    {
+        return self::fetchResource($feed, $signature ? 'metadata-signature' : 'metadata');
+    }
+
+    /** @param array{host:string,ipv4:string} $feed */
+    private static function fetchResource(array $feed, string $resource): ?string
+    {
         // Revalidate at the transport boundary even when called outside the worker.
         $validated = self::parseConfig(json_encode(['schema' => 'orm-release-feed-v1'] + $feed) ?: '');
         if ($validated === null || !function_exists('curl_init')) {
             return null;
         }
-        $handle = curl_init('https://' . $validated['host'] . '/orm/release-index' . ($signature ? '.sig' : ''));
+        $resources = [
+            'index' => ['/orm/release-index', SignedReleaseIndex::MAX_BYTES],
+            'index-signature' => ['/orm/release-index.sig', 16384],
+            'metadata' => ['/orm/release.metadata', 8192],
+            'metadata-signature' => ['/orm/release.sig', 16384],
+        ];
+        if (!isset($resources[$resource])) {
+            return null;
+        }
+        [$path, $limit] = $resources[$resource];
+        $handle = curl_init('https://' . $validated['host'] . $path);
         if ($handle === false) {
             return null;
         }
         $body = '';
-        $limit = $signature ? 16384 : SignedReleaseIndex::MAX_BYTES;
         try {
             $options = [
                 CURLOPT_PROXY => '',
