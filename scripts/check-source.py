@@ -51,6 +51,7 @@ PHP_CASES = (
     ("tests/provider-policy-ui.php",),
     ("tests/release-apply-job.php",),
     ("tests/release-preview.php",),
+    ("tests/whm-release-candidate-preview.php",),
     ("tests/local-release-discovery.php",),
     ("tests/remote-release-feed.php",),
     ("tests/remote-release-transport.php",),
@@ -148,6 +149,7 @@ def main() -> int:
         command("closed release target allowlists", [sys.executable, "tests/release-target-allowlists.py"])
         command("approved cPanel icon assets", [sys.executable, "tests/cpanel-icon-assets.py"])
         command("isolated Linux fixture inventory", [sys.executable, "tests/isolated-linux-quality-contract.py"])
+        command("staging chroot path checks", [sys.executable, "tests/staging-chroot-e2e.py", "--self-test"])
         command("detached no-hardlink source clone", [sys.executable,
                                                       "tests/isolated-linux-quality-clone-contract.py"])
         shell_files = tracked_files("*.sh")

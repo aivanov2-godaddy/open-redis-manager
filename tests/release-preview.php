@@ -67,6 +67,41 @@ $assert($result['release']['sourceCommit'] === str_repeat('a', 40), 'signed sour
 $assert(is_string($result['previewPlanSha256'] ?? null)
     && ReleaseApplyJob::previewPlanDigest($result) === $result['previewPlanSha256'],
     'the user confirmation digest binds the full signed preview and the sanitized display projection');
+
+// Exercise the actual install inventory, which already exceeds the old 100-action limit.
+$inventory = file(dirname(__DIR__) . '/packaging/release-install-map.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+$assert(is_array($inventory) && count($inventory) > 100 && count($inventory) <= ReleasePreview::MAX_FILE_ACTIONS,
+    'the complete current install map fits the bounded preview contract');
+$inventoryPreview = $valid;
+$inventoryPreview['fileActions'] = [];
+$inventoryTargets = [];
+foreach ($inventory as $row) {
+    [$key, , $target] = explode('|', $row);
+    $inventoryTargets[] = $target;
+    $inventoryPreview['fileActions'][] = ['key' => $key, 'action' => 'unchanged', 'target' => $target];
+}
+$inventoryPreview['summary'] = ['add' => 0, 'adopt' => 0, 'normalize' => 0, 'replace' => 0,
+    'unchanged' => count($inventory), 'move' => 0, 'conflict' => 0, 'retire' => 0];
+$fullResult = ReleasePreview::validate($json($inventoryPreview), '0.1.0-dev', $inventoryTargets);
+$assert(($fullResult['ok'] ?? false) === true && ReleaseApplyJob::previewIsConflictFree($fullResult)
+    && is_string(ReleaseApplyJob::previewPlanDigest($fullResult)),
+    'the current full install inventory can be previewed and bound to an apply plan');
+$atLimit = $inventoryPreview;
+$atLimit['fileActions'] = array_fill(0, ReleasePreview::MAX_FILE_ACTIONS, $inventoryPreview['fileActions'][0]);
+$atLimit['summary']['unchanged'] = ReleasePreview::MAX_FILE_ACTIONS;
+$limitResult = ReleasePreview::validate($json($atLimit), '0.1.0-dev', $inventoryTargets);
+$assert(($limitResult['ok'] ?? false) === true && ReleaseApplyJob::previewIsConflictFree($limitResult),
+    'the exact shared action limit is accepted by preview and apply');
+$overLimit = $atLimit;
+$overLimit['fileActions'][] = $inventoryPreview['fileActions'][0];
+$overLimit['summary']['unchanged']++;
+$assert(!(ReleasePreview::validate($json($overLimit), '0.1.0-dev', $inventoryTargets)['ok'] ?? false),
+    'oversized previews are rejected');
+$oversizedApply = $limitResult;
+$oversizedApply['fileActions'][] = $limitResult['fileActions'][0];
+$assert(!ReleaseApplyJob::previewIsConflictFree($oversizedApply)
+    && ReleaseApplyJob::previewRequiresMaintenance($oversizedApply), 'oversized apply plans fail closed');
+
 $changedPlan = $result;
 $changedPlan['previewPlan']['summary']['add']++;
 $assert(ReleaseApplyJob::previewPlanDigest($changedPlan) === null,

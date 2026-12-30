@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require dirname(__DIR__) . '/src/Orm/Security/SessionRequestGuard.php';
+require dirname(__DIR__) . '/src/Orm/Update/ReleasePreview.php';
 require dirname(__DIR__) . '/src/Orm/Update/ReleaseApplyJob.php';
 
 use Orm\Update\ReleaseApplyJob;
@@ -86,6 +87,27 @@ $assert(ReleaseApplyJob::previewRequiresMaintenance($maintenancePreview), 'a ser
 $maintenancePreview['fileActions'][0]['target'] = '/usr/local/cpanel/whostmgr/docroot/cgi/addon_open_redis_manager.php';
 $maintenancePreview['fileActions'][0]['key'] = 'instance_unit';
 $assert(ReleaseApplyJob::previewRequiresMaintenance($maintenancePreview), 'changed service units require a maintenance window');
+// Match the shell apply policy for each key pattern, including future native installer keys.
+$releasePolicy = file_get_contents(dirname(__DIR__) . '/packaging/release-lib.sh');
+$assert(is_string($releasePolicy) && preg_match('/case "\\$key" in\s+([^)]*)\) return 0/', $releasePolicy, $keyPolicy) === 1,
+    'the shell maintenance key policy is available for parity checks');
+$patterns = explode('|', $keyPolicy[1]);
+foreach (['broker_handler', 'broker_bin', 'broker_unit', 'fleet_backup_step_bin', 'instance_unit', 'metrics_service',
+    'metrics_timer', 'native_install_example', 'whm_cgi'] as $key) {
+    $shellRequires = false;
+    foreach ($patterns as $pattern) {
+        $regex = '/\\A' . str_replace('\\*', '.*', preg_quote($pattern, '/')) . '\\z/D';
+        $shellRequires = $shellRequires || preg_match($regex, $key) === 1;
+    }
+    $keyPreview = $preview;
+    $keyPreview['fileActions'][0]['key'] = $key;
+    $assert(ReleaseApplyJob::previewRequiresMaintenance($keyPreview) === $shellRequires,
+        "PHP and shell maintenance policy agree for {$key}");
+    foreach (['unchanged', 'adopt'] as $action) {
+        $keyPreview['fileActions'][0]['action'] = $action;
+        $assert(!ReleaseApplyJob::previewRequiresMaintenance($keyPreview), "{$action} {$key} needs no maintenance");
+    }
+}
 $maintenancePreview['fileActions'][0]['key'] = 'broker_handler';
 $maintenancePreview['fileActions'][0]['action'] = 'unchanged';
 $assert(!ReleaseApplyJob::previewRequiresMaintenance($maintenancePreview), 'unchanged broker files do not require a maintenance window');

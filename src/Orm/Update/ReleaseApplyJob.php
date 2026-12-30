@@ -30,7 +30,7 @@ final class ReleaseApplyJob
     public static function previewRequiresMaintenance(array $preview): bool
     {
         $actions = $preview['fileActions'] ?? null;
-        if (!is_array($actions) || count($actions) > 100) {
+        if (!is_array($actions) || count($actions) > ReleasePreview::MAX_FILE_ACTIONS) {
             return true;
         }
         foreach ($actions as $action) {
@@ -42,8 +42,8 @@ final class ReleaseApplyJob
             }
             $key = $action['key'];
             $changed = !in_array($action['action'], ['unchanged', 'adopt'], true);
-            if ($changed && (str_starts_with($key, 'broker_')
-                || in_array($key, ['broker_bin', 'broker_unit', 'instance_unit', 'metrics_service', 'metrics_timer'], true)
+            if ($changed && (str_starts_with($key, 'broker_') || str_starts_with($key, 'native_install_')
+                || in_array($key, ['fleet_backup_step_bin', 'instance_unit', 'metrics_service', 'metrics_timer'], true)
                 || self::targetRequiresMaintenance($action['target']))) {
                 return true;
             }
@@ -500,7 +500,7 @@ final class ReleaseApplyJob
             || !self::isVersion($preview['candidateVersion'] ?? null)
             || !is_string($preview['release']['artifactSha256'] ?? null)
             || !preg_match('/\A[a-f0-9]{64}\z/D', $preview['release']['artifactSha256'])
-            || !is_array($preview['fileActions'] ?? null) || count($preview['fileActions']) > 100) {
+            || !is_array($preview['fileActions'] ?? null) || count($preview['fileActions']) > ReleasePreview::MAX_FILE_ACTIONS) {
             return false;
         }
         foreach (['add', 'adopt', 'normalize', 'replace', 'unchanged', 'move', 'conflict', 'retire'] as $field) {

@@ -22,6 +22,7 @@ require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/BrokerClient.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Cpanel/HealthGuidance.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php';
+require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php';
 require_once '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
 $nativeInstallBridgePath = '/usr/local/cpanel/3rdparty/orm/src/Orm/Backend/NativeInstall.php';
 $nativeInstallBridgeTrusted = static function (string $path): bool {
@@ -370,13 +371,16 @@ $fleetHistorySeries = static function (array $buckets, string $field): array {
 };
 $updatePreview = null;
 $releaseDiscovery = null;
+$candidateList = null;
+$candidatePreview = null;
 $updateApplyMessage = null;
 $updateJobStatus = null;
 $updateMaintenancePreflight = null;
 $updateAuditWarning = false;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)) {
     $updateAction = $_POST['orm_action'] ?? null;
-    if (in_array($updateAction, ['update.discovery', 'update.preview', 'update.apply', 'update.status'], true)) {
+    if (in_array($updateAction, ['update.discovery', 'update.candidate.list', 'update.candidate.preview',
+        'update.preview', 'update.apply', 'update.status'], true)) {
         header('Cache-Control: private, no-store, max-age=0');
         header('X-Content-Type-Options: nosniff');
     }
@@ -385,6 +389,11 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
             $authenticatedUser ?? '', $_SERVER, ($_POST['verify_metadata'] ?? null) === '1'
         );
         $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updateDiscovery(($releaseDiscovery['ok'] ?? false) === true);
+    } elseif ($updateAction === 'update.candidate.list') {
+        $candidateList = \Orm\Update\LocalReleaseDiscovery::listCandidates($authenticatedUser ?? '', $_SERVER, $_POST);
+    } elseif ($updateAction === 'update.candidate.preview') {
+        $candidatePreview = \Orm\Update\LocalReleaseDiscovery::previewCandidate($authenticatedUser ?? '', $_SERVER, $_POST);
+        $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updatePreview(($candidatePreview['ok'] ?? false) === true);
     } elseif ($updateAction === 'update.preview') {
         $updatePreview = \Orm\Update\ReleasePreview::run($authenticatedUser ?? '', $_SERVER);
         $updateAuditWarning = !\Orm\Security\WhmAuditEventWriter::updatePreview(($updatePreview['ok'] ?? false) === true);
@@ -1537,6 +1546,59 @@ WHM::header('Open Redis Manager', 0, 0);
         <input type="hidden" name="verify_metadata" value="1">
         <button type="submit">Verify advertised release metadata</button>
       </form>
+      <h3>Private release candidates</h3>
+      <p>List privately staged candidate IDs and request a read-only signed preview. Candidate previews cannot queue or apply an update.</p>
+      <form method="post">
+        <input type="hidden" name="orm_action" value="update.candidate.list">
+        <button type="submit">List private candidates</button>
+      </form>
+      <?php if (is_array($candidateList)): ?>
+        <?php if (($candidateList['ok'] ?? false) !== true): ?>
+          <p role="alert"><?= htmlspecialchars((string) $candidateList['message'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+        <?php elseif ($candidateList['candidateIds'] === []): ?>
+          <p role="status">No private candidates are present.</p>
+        <?php else: ?>
+          <ul>
+          <?php foreach ($candidateList['candidateIds'] as $candidateId): ?>
+            <li>
+              <form method="post">
+                <input type="hidden" name="orm_action" value="update.candidate.preview">
+                <input type="hidden" name="candidate_id" value="<?= htmlspecialchars($candidateId, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                <code><?= htmlspecialchars($candidateId, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code>
+                <button type="submit">Preview candidate</button>
+              </form>
+            </li>
+          <?php endforeach; ?>
+          </ul>
+        <?php endif; ?>
+      <?php endif; ?>
+      <?php if (is_array($candidatePreview)): ?>
+        <?php if (($candidatePreview['ok'] ?? false) !== true): ?>
+          <p role="alert"><?= htmlspecialchars((string) $candidatePreview['message'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+        <?php else: ?>
+          <section aria-labelledby="orm-private-candidate-preview-title">
+            <h4 id="orm-private-candidate-preview-title">Read-only candidate preview</h4>
+            <p role="status">Verified candidate <strong><?= htmlspecialchars($candidatePreview['candidateVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>
+              from installed version <?= htmlspecialchars($candidatePreview['installedVersion'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
+              No update was queued.</p>
+            <p>Candidate ID <code><?= htmlspecialchars($candidatePreview['candidateId'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></p>
+            <p>File plan fingerprint <code><?= htmlspecialchars($candidatePreview['previewPlanSha256'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></p>
+            <?php if (($candidatePreview['summary']['conflict'] ?? 0) > 0): ?>
+              <p role="alert">The candidate has file conflicts. Review the plan before any future activation.</p>
+            <?php endif; ?>
+            <table>
+              <caption>Verified candidate file comparison</caption>
+              <thead><tr><th scope="col">File</th><th scope="col">Action</th></tr></thead>
+              <tbody>
+              <?php foreach ($candidatePreview['fileActions'] as $candidateFile): ?>
+                <tr><td><code><?= htmlspecialchars($candidateFile['target'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></td>
+                  <td><?= htmlspecialchars($candidateFile['action'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td></tr>
+              <?php endforeach; ?>
+              </tbody>
+            </table>
+          </section>
+        <?php endif; ?>
+      <?php endif; ?>
       <p>Verify a root-staged ORM release and review its signed version, trusted key, artifact digest, and managed file changes. Applying a reviewed release runs asynchronously and uses the transactional updater.</p>
       <p role="note">Signed updates do not verify or register the cPanel account-create and account-removal hooks. After updating, follow the <a href="https://github.com/aivanov2-godaddy/open-redis-manager/blob/main/docs/guides/update-lifecycle.md#reviewed-no-migration-release-contract">hook registration instructions</a> to verify and register them if needed. If registration fails, inspect the registry before retrying; one hook may already be registered.</p>
       <?php if ($updateAuditWarning): ?>

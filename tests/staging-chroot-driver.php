@@ -1,0 +1,161 @@
+<?php
+declare(strict_types=1);
+
+// Loaded only inside the private, mount-free test chroot. No network calls.
+namespace Orm\Update {
+    function curl_init($url) {
+        return (object) ['url' => $url];
+    }
+    function curl_setopt_array($handle, $options): bool {
+        if ($handle->url !== 'https://releases.example.org/orm/release.tar.gz'
+            || $options[CURLOPT_RESOLVE] !== ['releases.example.org:443:8.8.8.8']
+            || $options[CURLOPT_PROXY] !== '' || $options[CURLOPT_FOLLOWLOCATION] !== false
+            || $options[CURLOPT_SSL_VERIFYPEER] !== true || $options[CURLOPT_SSL_VERIFYHOST] !== 2) {
+            throw new \RuntimeException('Unexpected fixture transport.');
+        }
+        $GLOBALS['fixtureOptions'] = $options;
+        return true;
+    }
+    function curl_exec($handle): bool {
+        ++$GLOBALS['fixtureRequests'];
+        $file = fopen('/fixture/release.tar.gz', 'rb');
+        try {
+            $first = true;
+            while (!feof($file)) {
+                $chunk = fread($file, 65536);
+                if ($chunk === false) { return false; }
+                if ($chunk === '') { break; }
+                if ($first && $GLOBALS['fixtureTamper']) {
+                    $chunk[0] = $chunk[0] === 'x' ? 'y' : 'x';
+                }
+                $first = false;
+                if ($GLOBALS['fixtureOptions'][CURLOPT_WRITEFUNCTION]($handle, $chunk) !== strlen($chunk)) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            fclose($file);
+        }
+    }
+    function curl_getinfo($handle, $option): int { return 200; }
+}
+
+namespace {
+    use Orm\Update\LocalReleaseDiscovery;
+
+    // The launcher creates this marker inside its private chroot. This driver
+    // never runs against an installed cPanel tree on the host.
+    if (PHP_SAPI !== 'cli' || PHP_OS_FAMILY !== 'Linux' || file_exists('/proc/self/status')
+        || !function_exists('posix_geteuid')
+        || posix_geteuid() !== 0 || !is_file('/fixture/chroot-only')
+        || file_get_contents('/fixture/chroot-only') !== 'orm-staging-fixture-v1') {
+        exit(2);
+    }
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php';
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php';
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php';
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
+
+    $assert = static function (bool $ok, string $step): void {
+        if (!$ok) { throw new RuntimeException('Fixture failed at ' . $step . '.'); }
+    };
+    file_put_contents('/fixture/openssl.cnf', "[req]\ndistinguished_name=dn\n[dn]\n");
+    $key = openssl_pkey_new(['config' => '/fixture/openssl.cnf', 'private_key_bits' => 3072,
+        'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+    $public = $key === false ? null : (openssl_pkey_get_details($key)['key'] ?? null);
+    $assert(is_string($public), 'key creation');
+    $sign = static function (string $bytes) use ($key): string {
+        if (!openssl_sign($bytes, $signature, $key, OPENSSL_ALGO_SHA256)) {
+            throw new RuntimeException('Fixture signing failed.');
+        }
+        return $signature;
+    };
+    $archive = file_get_contents('/fixture/release.tar.gz');
+    $assert(is_string($archive) && strlen($archive) > 0, 'archive creation');
+    $source = str_repeat('a', 40);
+    $created = gmdate('Y-m-d\TH:i:s\Z', time() - 60);
+    $expires = gmdate('Y-m-d\TH:i:s\Z', time() + 3600);
+    $artifactHash = hash('sha256', $archive);
+    $metadata = implode("\n", ['orm-release-metadata-v2', 'product|orm', 'key_id|fixture', 'version|0.2.0',
+        'channel|stable', 'source_commit|' . $source, 'state_migrations|none', 'artifact|orm-0.2.0.tar.gz',
+        'artifact_size|' . strlen($archive), 'artifact_sha256|' . $artifactHash, 'min_from_version|0.1.0',
+        'max_from_version|0.1.9', 'created_at|' . $created, 'expires_at|' . $expires]) . "\n";
+    $signature = $sign($metadata);
+    $index = implode("\n", ['orm-release-index-v1', 'product|orm', 'key_id|fixture', 'generation|7',
+        'created_at|' . $created, 'expires_at|' . $expires, 'release_count|1',
+        implode('|', ['release', '0.2.0', 'stable', 'fixture', $source, 'none', hash('sha256', $metadata),
+            hash('sha256', $signature), $artifactHash, (string) strlen($archive), '0.1.0', '0.1.9'])]) . "\n";
+    $discovery = '/var/cpanel/orm/updates/discovery';
+    foreach ([$discovery . '/release-index' => $index, $discovery . '/release-index.sig' => $sign($index),
+        $discovery . '/release.metadata' => $metadata, $discovery . '/release.sig' => $signature,
+        $discovery . '/state' => json_encode(['schema' => 'orm-index-state-v1', 'generation' => 7,
+            'sha256' => hash('sha256', $index)], JSON_UNESCAPED_SLASHES) . "\n",
+        '/etc/orm/release-keys/fixture.pem' => $public] as $path => $bytes) {
+        $assert(file_put_contents($path, $bytes) === strlen($bytes), 'fixture provisioning');
+        chmod($path, 0600);
+    }
+    $GLOBALS['fixtureRequests'] = 0;
+    $GLOBALS['fixtureTamper'] = true;
+    $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'tampered download rejection');
+    $assert(array_values(array_diff(scandir('/var/cpanel/orm/updates/candidates'), ['.', '..'])) === [],
+        'failed download cleanup');
+    $GLOBALS['fixtureTamper'] = false;
+    $result = LocalReleaseDiscovery::stageConfiguredCandidate();
+    $assert($result['ok'] && is_string($result['candidateId'] ?? null), 'signed archive and installed preview');
+    $candidate = '/var/cpanel/orm/updates/candidates/' . $result['candidateId'];
+    $assert(hash_file('sha256', $candidate . '/release.tar.gz') === $artifactHash, 'published archive');
+    $requests = $GLOBALS['fixtureRequests'];
+    $again = LocalReleaseDiscovery::stageConfiguredCandidate();
+    $assert($again['ok'] && $again['candidateId'] === $result['candidateId']
+        && $GLOBALS['fixtureRequests'] === $requests, 'idempotent staging');
+    // Exercise the same read-only WHM entry points used by the CGI. The
+    // authenticated identity and session URI are synthetic fixture inputs.
+    $post = ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+    $list = ['orm_action' => 'update.candidate.list'];
+    $preview = ['orm_action' => 'update.candidate.preview', 'candidate_id' => $result['candidateId']];
+    $updates = '/var/cpanel/orm/updates';
+    $updateEntries = scandir($updates);
+    $installedVersion = file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION');
+    $listed = LocalReleaseDiscovery::listCandidates('root', $post, $list);
+    $assert($listed['ok'] && $listed['candidateIds'] === [$result['candidateId']], 'WHM candidate listing');
+    $previewed = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
+    $assert($previewed['ok'] && $previewed['candidateId'] === $result['candidateId']
+        && $previewed['installedVersion'] === '0.1.0' && $previewed['candidateVersion'] === '0.2.0'
+        && $previewed['release']['artifactSha256'] === $artifactHash
+        && is_string($previewed['previewPlanSha256'] ?? null), 'WHM signed candidate preview');
+    foreach ([['root', ['REQUEST_METHOD' => 'GET']],
+        ['root', ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/bad']], ['other', $post]] as [$user, $server]) {
+        $assert(!LocalReleaseDiscovery::listCandidates($user, $server, $list)['ok'], 'WHM listing authorization');
+        $assert(!LocalReleaseDiscovery::previewCandidate($user, $server, $preview)['ok'], 'WHM preview authorization');
+    }
+    foreach (['../candidate', str_repeat('A', 64), str_repeat('b', 64)] as $invalidId) {
+        $invalid = $preview;
+        $invalid['candidate_id'] = $invalidId;
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $invalid)['ok'], 'WHM candidate ID rejection');
+    }
+    $extra = $preview + ['extra' => 'unexpected'];
+    $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $extra)['ok'], 'WHM extra field rejection');
+    // Tamper with the private fixture archive after publication. The actual
+    // installed preview verifier must reject it and leave no apply state.
+    $archivePath = $candidate . '/release.tar.gz';
+    $assert(file_put_contents($archivePath, $archive . "tampered") !== false, 'candidate tamper setup');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'WHM tampered candidate rejection');
+    } finally {
+        $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'candidate tamper cleanup');
+    }
+    $assert(scandir($updates) === $updateEntries
+        && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
+        && $GLOBALS['fixtureRequests'] === $requests, 'WHM preview remains read-only');
+    $tool = '/usr/local/cpanel/3rdparty/orm/packaging/preview-release.sh';
+    $original = file_get_contents($tool);
+    file_put_contents($tool, $original . "\n");
+    try {
+        $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'modified preview toolchain rejection');
+    } finally {
+        file_put_contents($tool, $original);
+    }
+    $assert(!file_exists('/var/cpanel/orm/updates/staged'), 'manual staging untouched');
+    echo "Isolated staging driver passed.\n";
+}

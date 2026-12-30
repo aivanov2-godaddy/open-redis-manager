@@ -155,10 +155,24 @@ discard the guest after failure, and rerun from a fresh disposable guest.
 The shell fixtures generally use synthetic roots in verified executable guest
 `/tmp`. Retained recovery requires a private `/run` root and binds only its
 executable mock from `/tmp`. For
-for systemd verification, stage six reviewed executables under a
+systemd verification, stage six reviewed executables under a
 fake `/usr/local/cpanel` inside the guest. The runner refuses any pre-existing
 cPanel directory and removes only those six files it staged. This is why a
 shared host is outside the gate.
+
+The remote-staging regression builds a separate private, mount-free chroot
+inside `/root` after the guest attestation is verified. It copies only the
+local PHP, Perl, and command runtimes needed by the release verifier, and
+constructs synthetic install, signing-key, update-state, and candidate paths
+inside that chroot. Its cURL functions are fixture mocks, so it makes no network
+requests. It exercises the unmodified staging worker, installed preview
+verifier, tampered-download rejection, signed archive publication, retry, and
+preview-toolchain drift. It never writes to host cPanel or ORM paths, mounts
+filesystems, or executes release contents. The disposable guest gate destroys
+the chroot after the test. Run `python tests/staging-chroot-e2e.py --self-test`
+on Windows for path and manifest checks only. The privileged end-to-end case is
+available solely through the attested Linux guest runner. Neither case validates
+live origin delivery or cPanel installation.
 
 Publish only a [redacted result record](isolated-linux-quality-record-template.md)
 with the source mode, exact commit/tree, optional PR-head and current-main
