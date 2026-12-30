@@ -63,6 +63,13 @@ retired_target="$(awk -F'|' '$1 == "broker_provider_policy" { print $3 }' "$repo
     && "$(orm_semver_compare '1.2.3+build.1' '1.2.3+build.2')" == 0 ]] \
     || { printf 'SemVer comparison does not follow prerelease/build ordering.\n' >&2; exit 1; }
 
+if orm_semver_compare '1.2.3-01' '1.2.3' >/dev/null 2>&1; then
+    printf 'public comparison accepted an invalid prerelease.\n' >&2
+    exit 1
+fi
+[[ "$(orm_semver_compare '9999999999999999999999.1.1' '10000000000000000000000.1.1')" == -1 ]] \
+    || { printf 'large version identifiers were compared numerically with truncation.\n' >&2; exit 1; }
+
 write_artifact() {
     local version="$1" release_root="$test_root/orm-$1" path
     artifact="$test_root/orm-${version}.tar.gz"
@@ -478,6 +485,13 @@ expect_invalid 'expired metadata'
 
 write_metadata 0.2.0 0.2.0 0.3.0
 expect_invalid 'an installed version outside the signed compatibility range'
+
+write_metadata 0.2.0 0.0.1 0.1.0-alpha
+expect_invalid 'an installed version above the signed compatibility range'
+write_metadata 0.2.0 0.1.0-dev 0.0.9
+expect_invalid 'an inverted signed compatibility range'
+write_metadata 0.2.0 0.1.0-01 0.1.0-dev
+expect_invalid 'an invalid numeric prerelease in the signed minimum'
 
 write_metadata 0.1.0-dev
 expect_invalid 'a non-upgrade or equal-version release'

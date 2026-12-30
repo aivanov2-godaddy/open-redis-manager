@@ -21,13 +21,9 @@ sub mode_of {
     return $mode & 07777;
 }
 
-sub allowed_target {
-    my ($path) = @_;
-    $path =~ m{\A/(?:[A-Za-z0-9._@-]+/)*[A-Za-z0-9._@-]+\z}
-        or return 0;
-    my @parts = split m{/}, substr($path, 1), -1;
-    @parts && !grep { $_ eq q{} || $_ eq q{.} || $_ eq q{..} } @parts
-        or return 0;
+# Construct the literal destination inventory once. The validator is used
+# for each installed, retired and candidate row. Filesystem checks stay live.
+{
     my %allowed = map { $_ => 1 } qw(
         /usr/local/cpanel/base/frontend/jupiter/orm/index.live.php
         /usr/local/cpanel/base/frontend/jupiter/assets/application_icons/orm-cpanel-group-v4.svg
@@ -146,7 +142,16 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php
         /var/cpanel/apps/open_redis_manager.conf
     );
-    return exists $allowed{$path};
+
+    sub allowed_target {
+        my ($path) = @_;
+        $path =~ m{\A/(?:[A-Za-z0-9._@-]+/)*[A-Za-z0-9._@-]+\z}
+            or return 0;
+        my @parts = split m{/}, substr($path, 1), -1;
+        @parts && !grep { $_ eq q{} || $_ eq q{.} || $_ eq q{..} } @parts
+            or return 0;
+        return exists $allowed{$path};
+    }
 }
 
 sub physical_path {
