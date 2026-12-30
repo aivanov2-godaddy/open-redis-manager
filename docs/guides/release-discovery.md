@@ -1,6 +1,39 @@
 # Signed release discovery
 
-ORM previews and applies manually staged, separately signed release bundles. Root WHM can also check an operator-provisioned local index. No public release origin or production signing-key custodian has been approved. See [issue #431](https://github.com/aivanov2-godaddy/open-redis-manager/issues/431) for the remaining work.
+ORM previews and applies manually staged, separately signed release bundles. Root WHM can check an operator-provisioned local index. An optional root CLI can retrieve an index from a configured HTTPS origin. No public release origin or production signing-key custodian is supplied. See [issue #431](https://github.com/aivanov2-godaddy/open-redis-manager/issues/431) for the remaining work.
+
+## Optional root-only HTTPS retrieval
+
+The worker is disabled until an administrator provisions
+`/etc/orm/release-feed.json` as a root-owned regular file with mode 0600
+under root-owned, non-group/world-writable directories. Its exact JSON fields
+are `schema` (`orm-release-feed-v1`), `host` (lowercase DNS hostname) and
+`ipv4` (the independently verified public IPv4 address for that host).
+
+Provision pinned keys, the private discovery directory, lock and state
+as described below. Run the installed CLI as root using a PHP CLI with cURL,
+OpenSSL and POSIX support.
+
+    /usr/local/cpanel/3rdparty/bin/php /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php
+
+The worker retrieves only `/orm/release-index` and
+`/orm/release-index.sig` on port 443. It pins the connection to the configured
+public IPv4 address, verifies TLS certificates and the hostname, disables
+proxies and redirects, and limits each request to 15 seconds and the respective
+signed-file size limits. Update the pinned address through a reviewed root
+change when the origin moves. IPv6-only origins are unsupported. No URL is
+accepted from a WHM request. The worker takes the discovery lock, verifies the
+index against pinned RSA keys and the saved generation, then records the
+generation before replacing the local pair. An interrupted pair fails signature
+verification until a successful retry. WHM can then use its existing local check.
+The worker never downloads an archive, stages a bundle, changes a service, or
+applies an update.
+
+Source-level tests cover configuration, address validation, simulated cURL
+responses, bounded streaming, lock contention and interrupted publication.
+Live HTTPS success, redirects, TLS failures, oversized responses and source-matched
+disposable cPanel validation remain unverified. Hosting, key revocation,
+publication and scheduled execution remain operator decisions.
 
 ## Root WHM local check
 

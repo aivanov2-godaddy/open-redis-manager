@@ -301,6 +301,8 @@ my %allowed_install_targets = map { $_ => 1 } qw(
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
     /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
+    /usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php
+    /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php
     /var/cpanel/apps/open_redis_manager.conf
 );
 for my $file (@inventory) {

@@ -1273,6 +1273,8 @@ orm_package_file_map() {
         release_preview_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleasePreview.php" "$ORM_3RDPARTY/src/Orm/Update/ReleasePreview.php" 644 \
         release_apply_ui "$ORM_REPO_ROOT/src/Orm/Update/ReleaseApplyJob.php" "$ORM_3RDPARTY/src/Orm/Update/ReleaseApplyJob.php" 644 \
         release_signed_index "$ORM_REPO_ROOT/src/Orm/Update/SignedReleaseIndex.php" "$ORM_3RDPARTY/src/Orm/Update/SignedReleaseIndex.php" 644 \
+        release_remote_feed "$ORM_REPO_ROOT/src/Orm/Update/RemoteReleaseFeed.php" "$ORM_3RDPARTY/src/Orm/Update/RemoteReleaseFeed.php" 644 \
+        release_discovery_cli "$ORM_REPO_ROOT/bin/orm-release-discover.php" "$ORM_3RDPARTY/bin/orm-release-discover.php" 755 \
         whm_appconfig "$ORM_PACKAGE_ROOT/whm/open_redis_manager.conf" "$ORM_APPCONFIG" 600
 }
 
@@ -1565,6 +1567,8 @@ orm_release_install_map_is_compatible() {
         'release_recover_maintenance|packaging/recover-maintenance.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-maintenance.sh|755'
         'release_recover_uninstall_timer|packaging/recover-uninstall-timer.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall-timer.sh|755'
         'release_recover_uninstall|packaging/recover-uninstall.sh|/usr/local/cpanel/3rdparty/orm/packaging/recover-uninstall.sh|755'
+        'release_remote_feed|src/Orm/Update/RemoteReleaseFeed.php|/usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php|644'
+        'release_discovery_cli|bin/orm-release-discover.php|/usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php|755'
     )
     [[ -f "$candidate" && ! -L "$candidate" && -f "$installed" && ! -L "$installed" ]] || return 1
     cmp -s -- "$candidate" "$installed" && return 0

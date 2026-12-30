@@ -111,4 +111,6 @@ src/Orm/Broker/ProviderPolicy.pm
 src/Orm/Update/ReleasePreview.php
 src/Orm/Update/ReleaseApplyJob.php
 src/Orm/Update/SignedReleaseIndex.php
+src/Orm/Update/RemoteReleaseFeed.php
+bin/orm-release-discover.php
 packaging/whm/open_redis_manager.conf

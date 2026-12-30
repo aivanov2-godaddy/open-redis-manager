@@ -319,25 +319,9 @@ final class LocalReleaseDiscovery
             if (!self::validManifest($manifest, $version)) {
                 return $unavailable;
             }
-            if (!self::protectedDirectory(self::KEYS)) {
+            $keys = self::trustedKeys();
+            if ($keys === null) {
                 return $unavailable;
-            }
-            $keys = [];
-            $entries = new \FilesystemIterator(self::KEYS, \FilesystemIterator::SKIP_DOTS);
-            $count = 0;
-            foreach ($entries as $entry) {
-                if (++$count > 64) {
-                    return $unavailable;
-                }
-                $name = $entry->getFilename();
-                if (!preg_match('/\A([a-z0-9][a-z0-9._-]{0,63})\.pem\z/D', $name, $match)) {
-                    continue;
-                }
-                $pem = self::readProtected(self::KEYS . '/' . $name, 16384);
-                if ($pem === null) {
-                    return $unavailable;
-                }
-                $keys[$match[1]] = $pem;
             }
             $result = SignedReleaseIndex::verify(
                 $index, $signature, $keys, $version, 3, $state['generation'], $state['sha256']
@@ -379,6 +363,113 @@ final class LocalReleaseDiscovery
                 fclose($lock);
             }
         }
+    }
+
+    /**
+     * Root CLI only. Fetch an index from an explicitly provisioned, pinned
+     * HTTPS origin. Nothing is installed, and no web request supplies a URL.
+     * @return array{ok:bool,message:string}
+     */
+    public static function fetchConfiguredIndex(): array
+    {
+        $failure = ['ok' => false, 'message' => 'Signed index retrieval failed or is not configured.'];
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return $failure;
+        }
+        $lock = null;
+        try {
+            $config = self::readProtected('/etc/orm/release-feed.json', 1024, 0);
+            $feed = is_string($config) ? RemoteReleaseFeed::parseConfig($config) : null;
+            if ($feed === null) {
+                return $failure;
+            }
+            $lock = self::openProtected(self::ROOT . '/lock', 0);
+            if ($lock === null || !RemoteReleaseFeed::tryLock($lock)) {
+                return $failure;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $version = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $keys = self::trustedKeys();
+            if ($state === null || $version === null || $manifest === null || $keys === null
+                || !self::validManifest($manifest, rtrim($version, "\n"))) {
+                return $failure;
+            }
+            $index = RemoteReleaseFeed::fetch($feed, false);
+            $signature = RemoteReleaseFeed::fetch($feed, true);
+            if ($index === null || $signature === null) {
+                return $failure;
+            }
+            $verified = SignedReleaseIndex::verify(
+                $index, $signature, $keys, rtrim($version, "\n"), 3, $state['generation'], $state['sha256']
+            );
+            if (($verified['ok'] ?? false) !== true) {
+                return $failure;
+            }
+            if (!self::publishVerifiedIndex($verified, $state, $index, $signature, self::replaceProtected(...))) {
+                return $failure;
+            }
+            return ['ok' => true, 'message' => 'Signed index retrieved and verified. No release was applied.'];
+        } catch (\Throwable $error) {
+            return $failure;
+        } finally {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * The caller must hold the discovery lock and supply a verified index.
+     * Advance rollback protection before either member of the pair. An
+     * interrupted pair is rejected by the normal signature check.
+     * @param array<string,mixed> $verified
+     * @param array<string,mixed> $state
+     */
+    private static function publishVerifiedIndex(
+        array $verified, array $state, string $index, string $signature, callable $replace
+    ): bool {
+        if (($verified['ok'] ?? false) !== true) {
+            return false;
+        }
+        if ($verified['generation'] !== $state['generation']) {
+            $next = json_encode([
+                'schema' => 'orm-index-state-v1',
+                'generation' => $verified['generation'],
+                'sha256' => $verified['indexSha256'],
+            ], JSON_UNESCAPED_SLASHES) . "\n";
+            if (!$replace('state', $next)) {
+                return false;
+            }
+        }
+        return $replace('release-index.sig', $signature) && $replace('release-index', $index);
+    }
+
+    /** @return array<string,string>|null */
+    private static function trustedKeys(): ?array
+    {
+        if (!self::protectedDirectory(self::KEYS)) {
+            return null;
+        }
+        $keys = [];
+        $entries = new \FilesystemIterator(self::KEYS, \FilesystemIterator::SKIP_DOTS);
+        $count = 0;
+        foreach ($entries as $entry) {
+            if (++$count > 64) {
+                return null;
+            }
+            $name = $entry->getFilename();
+            if (!preg_match('/\A([a-z0-9][a-z0-9._-]{0,63})\.pem\z/D', $name, $match)) {
+                continue;
+            }
+            $pem = self::readProtected(self::KEYS . '/' . $name, 16384);
+            if ($pem === null) {
+                return null;
+            }
+            $keys[$match[1]] = $pem;
+        }
+        return $keys;
     }
 
     /** @return null|array{generation:int,sha256:?string} */
@@ -484,6 +575,14 @@ final class LocalReleaseDiscovery
 
     private static function replaceState(string $bytes): bool
     {
+        return self::replaceProtected('state', $bytes);
+    }
+
+    private static function replaceProtected(string $name, string $bytes): bool
+    {
+        if (!in_array($name, ['state', 'release-index', 'release-index.sig'], true)) {
+            return false;
+        }
         $temporary = @tempnam(self::ROOT, '.state-');
         if (!is_string($temporary)) {
             return false;
@@ -503,7 +602,7 @@ final class LocalReleaseDiscovery
             } finally {
                 fclose($file);
             }
-            if (!$synced || !chmod($temporary, 0600) || !rename($temporary, self::ROOT . '/state')) {
+            if (!$synced || !chmod($temporary, 0600) || !rename($temporary, self::ROOT . '/' . $name)) {
                 return false;
             }
             $directory = @fopen(self::ROOT, 'rb');

@@ -221,6 +221,18 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-remote-release-feed
+        name: Remote release feed policy checks
+        entry: php tests/remote-release-feed.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-remote-release-transport
+        name: Remote release transport failure checks
+        entry: php tests/remote-release-transport.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-release-index-publisher
         name: Offline release index publisher checks
         entry: php tests/release-index-publisher.php
