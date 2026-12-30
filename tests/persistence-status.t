@@ -268,8 +268,24 @@ my $write_ok = eval {
 ok($write_ok && !%closed_clients,
     'a disconnected client cannot terminate the broker via SIGPIPE');
 
+# Admission refusal is a private control byte, never a public payload. A
+# failure after the ready byte must still return the generic worker error.
+for my $case (['D', 1], ['Dextra', 0], ['X', 0], ['RD', 0]) {
+    pipe(my $reader, my $writer) or die 'could not open admission status pipe';
+    syswrite($writer, $case->[0]) == length($case->[0]) or die 'could not send admission status';
+    close($writer);
+    my $job = { reader => $reader, ready => 0, buffer => '' };
+    Orm::Broker::Server::_read_persistence_job($job);
+    is($job->{denied} // 0, $case->[1], 'only a standalone admission refusal can suppress a frame');
+    close($reader);
+}
+
 SKIP: {
     skip 'isolated worker and process-group cases require Linux', 1 if $^O ne 'linux';
+    my $admit = sub {
+        open(my $lease, '<', __FILE__) or return undef;
+        return $lease;
+    };
     for my $stage (qw(identity status cli)) {
         my $slow_manager = Local::PersistenceManager->new($account);
         $slow_manager->{block_stage} = $stage;
@@ -282,12 +298,10 @@ SKIP: {
         );
         socketpair(my $broker_client, my $request_client, AF_UNIX, SOCK_STREAM, 0)
             or die "could not open client fixture: $!";
-        my $inert = '';
-        open(my $admission, '<', \$inert) or die "could not open lock fixture: $!";
         my $client_fd = fileno($broker_client);
         my $started = clock_gettime(CLOCK_MONOTONIC);
         my $job = Orm::Broker::Server::_start_persistence_job(
-            'ormfixture', $client_fd, $admission, sub {
+            'ormfixture', $client_fd, $admit, sub {
                 return Orm::Broker::Handler->handle_frame(
                     $frame, 0, undef, undef, $slow_inventory
                 );
@@ -356,11 +370,9 @@ SKIP: {
     # survive that ordering rather than being replaced with an error.
     socketpair(my $broker_client, my $request_client, AF_UNIX, SOCK_STREAM, 0)
         or die "could not open success client fixture: $!";
-    my $inert = '';
-    open(my $admission, '<', \$inert) or die "could not open success lock fixture: $!";
     my $client_fd = fileno($broker_client);
     my $job = Orm::Broker::Server::_start_persistence_job(
-        'ormfixture', $client_fd, $admission, sub { return $public_frame }, 1.5,
+        'ormfixture', $client_fd, $admit, sub { return $public_frame }, 1.5,
     );
     ok(defined($job), 'clean worker starts in an isolated child');
     if (defined($job)) {

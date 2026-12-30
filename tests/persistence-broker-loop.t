@@ -2,7 +2,7 @@ use strict;
 use warnings;
 use Test::More;
 use Cwd qw(realpath);
-use Fcntl qw(O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_WRONLY :mode);
+use Fcntl qw(O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_WRONLY :mode :flock);
 use File::Temp qw(tempdir);
 use IO::Select;
 use IO::Socket::UNIX;
@@ -54,6 +54,8 @@ close($lock) or BAIL_OUT('could not close isolated maintenance lock');
 my $socket_path = "$runtime/broker.sock";
 my $marker_path = "$fixture_root/worker-pids";
 my $marker_part_path = "$fixture_root/worker-pids.part";
+my $stall_path = "$fixture_root/blocked-admission";
+my $stall_requested = 0;
 my $broker_pid;
 my $broker_was_launched = 0;
 
@@ -73,12 +75,13 @@ sub proc_identity {
 }
 
 sub read_worker_marker {
-    return undef if !defined($marker_path);
-    my @path = lstat($marker_path);
+    my $path = shift // $marker_path;
+    return undef if !defined($path);
+    my @path = lstat($path);
     return undef if !@path || !S_ISREG($path[2]) || $path[4] != 0
         || $path[5] != 0 || $path[3] != 1 || ($path[2] & 07777) != 0600
         || $path[7] > 128;
-    sysopen(my $marker, $marker_path, O_RDONLY | O_NOFOLLOW) or return undef;
+    sysopen(my $marker, $path, O_RDONLY | O_NOFOLLOW) or return undef;
     my @opened = stat($marker);
     if (!@opened || $opened[0] != $path[0] || $opened[1] != $path[1]) {
         close($marker);
@@ -100,7 +103,7 @@ sub read_worker_marker {
 # the stopped broker cannot reap it. Its PID/PGID stays reserved through the
 # group signal, even if the worker itself becomes a zombie in the meantime.
 sub stop_broker {
-    my ($marker) = @_;
+    my @markers = @_;
     return 1 if !defined($broker_pid) || $broker_pid <= 0;
     my $pid = $broker_pid;
     my $waited = waitpid($pid, WNOHANG);
@@ -118,8 +121,9 @@ sub stop_broker {
             last if defined($broker_state) && $broker_state->{state} =~ /\A[Tt]\z/;
             sleep(0.01);
         }
-        if (defined($marker) && defined($broker_state)
-            && $broker_state->{state} =~ /\A[Tt]\z/) {
+        for my $marker (@markers) {
+            next if !defined($marker) || !defined($broker_state)
+                || $broker_state->{state} !~ /\A[Tt]\z/;
             my $worker = proc_identity($marker->{worker});
             if (defined($worker) && $worker->{ppid} == $pid
                 && $worker->{pgid} == $marker->{worker}
@@ -173,9 +177,12 @@ sub _cleanup_fixture {
         sleep(0.02) while !($marker = read_worker_marker())
             && clock_gettime(CLOCK_MONOTONIC) < $marker_deadline;
     }
-    my $broker_stopped = stop_broker($marker);
-    my $safe = $broker_stopped && (defined($marker) || !$broker_was_launched);
-    if (defined($marker)) {
+    my $stall = read_worker_marker($stall_path);
+    my $broker_stopped = stop_broker($marker, $stall);
+    my $safe = $broker_stopped && (defined($marker) || !$broker_was_launched)
+        && (defined($stall) || !$stall_requested);
+    for my $marker ($marker, $stall) {
+        next if !defined($marker);
         my $end = clock_gettime(CLOCK_MONOTONIC) + 2;
         while (clock_gettime(CLOCK_MONOTONIC) < $end
             && (fixture_process_is_live($marker->{worker}, $marker->{worker_start})
@@ -197,6 +204,8 @@ sub _cleanup_fixture {
     unlink($lock_path) if -f $lock_path && !-l $lock_path;
     unlink($marker_path) if -f $marker_path && !-l $marker_path;
     unlink($marker_part_path) if -f $marker_part_path && !-l $marker_part_path;
+    unlink($stall_path) if -f $stall_path && !-l $stall_path;
+    unlink("$stall_path.part") if -f "$stall_path.part" && !-l "$stall_path.part";
     my $removed = rmdir($runtime) && rmdir($maintenance) && rmdir($accounts)
         && rmdir($fixture_root);
     $fixture_root = undef if $removed;
@@ -247,53 +256,73 @@ sub read_reply {
     return $reply;
 }
 
+# Both synthetic stalls publish process identities using the same protections.
+# Cleanup can only signal a confirmed group while its direct parent is stopped.
+sub stall_worker_group {
+    my ($published, $part) = @_;
+    my $descendant = fork();
+    POSIX::_exit(2) if !defined($descendant);
+    if ($descendant == 0) {
+        sleep(17);
+        POSIX::_exit(0);
+    }
+    my $worker_identity = proc_identity($$);
+    my $descendant_identity = proc_identity($descendant);
+    my $valid = defined($worker_identity) && defined($descendant_identity)
+        && $worker_identity->{pgid} == $$
+        && $descendant_identity->{ppid} == $$
+        && $descendant_identity->{pgid} == $$;
+    if ($valid) {
+        $valid = sysopen(my $marker, $part,
+            O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if ($valid) {
+            my $printed = print {$marker} "$$ $descendant ",
+                "$worker_identity->{start} $descendant_identity->{start}\n";
+            my $closed = close($marker);
+            $valid = $printed && $closed;
+            $valid &&= rename($part, $published);
+        }
+    }
+    if (!$valid) {
+        kill('KILL', $descendant);
+        waitpid($descendant, 0);
+        POSIX::_exit(2);
+    }
+    sleep(17);
+}
+
 $broker_pid = fork();
 BAIL_OUT('could not start isolated broker child') if !defined($broker_pid);
 if ($broker_pid == 0) {
     $broker_pid = undef;
     POSIX::setsid() >= 0 or POSIX::_exit(1);
-    # The only injected operation is a read-only synthetic callback. It never
-    # resolves a real account, launches a service or opens an installed path.
+    # The callbacks below use only the private fixture. No account is resolved
+    # and no installed path or service is opened.
     {
         no warnings 'redefine';
+        my $broker = $$;
+        my $admit = Orm::Broker::Server->can('_acquire_maintenance_admission');
+        *Orm::Broker::Server::_acquire_maintenance_admission = sub {
+            # Once the first observation is stuck with a real shared lease,
+            # stall the next persistence worker before it can acquire its own.
+            # Startup and unrelated broker requests keep the real fence.
+            if ($$ != $broker && !$_[4] && -f $marker_path && !-e $stall_path) {
+                stall_worker_group($stall_path, "$stall_path.part");
+                POSIX::_exit(3);
+            }
+            return $admit->(@_);
+        };
         *Orm::Broker::FleetInventory::page = sub {
             return { entries => [], offset => 0, success => JSON::PP::true,
                 total => 0, version => 1 };
         };
         *Orm::Broker::FleetInventory::persistence_status = sub {
             my ($self, $username) = @_;
+            return { error => 'not_configured', success => JSON::PP::false, version => 1 }
+                if $username eq 'ormclean';
             return { error => 'invalid_request', success => JSON::PP::false, version => 1 }
                 if $username ne 'ormfixture';
-            my $descendant = fork();
-            return { error => 'operation_failed', success => JSON::PP::false, version => 1 }
-                if !defined($descendant);
-            if ($descendant == 0) {
-                sleep(17);
-                POSIX::_exit(0);
-            }
-            my $worker_identity = proc_identity($$);
-            my $descendant_identity = proc_identity($descendant);
-            my $valid = defined($worker_identity) && defined($descendant_identity)
-                && $worker_identity->{pgid} == $$
-                && $descendant_identity->{ppid} == $$
-                && $descendant_identity->{pgid} == $$;
-            if ($valid) {
-                $valid = sysopen(my $marker, $marker_part_path,
-                    O_WRONLY | O_CREAT | O_EXCL, 0600);
-                if ($valid) {
-                    my $printed = print {$marker} "$$ $descendant ",
-                        "$worker_identity->{start} $descendant_identity->{start}\n";
-                    my $closed = close($marker);
-                    $valid = $printed && $closed;
-                    $valid &&= rename($marker_part_path, $marker_path);
-                }
-            }
-            if (!$valid) {
-                kill('KILL', $descendant);
-                waitpid($descendant, 0);
-                POSIX::_exit(2);
-            }
-            sleep(17);
+            stall_worker_group($marker_path, $marker_part_path);
             return {
                 backend => 'redis', config_path => '/private/fixture',
                 live_aof => 'matched', live_databases => 'matched',
@@ -320,6 +349,20 @@ my $slow = connect_broker($socket_path, 3);
 ok(defined($slow), 'actual broker starts on the isolated socket');
 if (defined($slow)) {
     my $slow_frame = "{\"operation\":\"fleet.persistence.status\",\"username\":\"ormfixture\",\"version\":1}\n";
+    # A refused shared lock closes the connection without an account lookup
+    # or a typed frame. Use a distinct synthetic account for each rate bucket.
+    sysopen(my $exclusive, $lock_path, O_WRONLY | O_NOFOLLOW)
+        or BAIL_OUT('could not open isolated lock for independent probing');
+    flock($exclusive, LOCK_EX | LOCK_NB) or BAIL_OUT('cannot fence the idle broker fixture');
+    my $refused = connect_broker($socket_path, 1);
+    my $denied_frame = $slow_frame =~ s/ormfixture/ormdenied/r;
+    ok(defined($refused) && send_request($refused, $denied_frame), 'send request during exclusive maintenance');
+    if (defined($refused)) {
+        ok(scalar(IO::Select->new($refused)->can_read(3)), 'maintenance refusal closes promptly');
+        is(read_reply($refused, 1), '', 'maintenance refusal emits no account response');
+        close($refused);
+    }
+    flock($exclusive, LOCK_UN) or BAIL_OUT('could not release private exclusive lock');
     my $persistence_started = clock_gettime(CLOCK_MONOTONIC);
     ok(send_request($slow, $slow_frame), 'root persistence request reaches the broker loop');
     my $marker_deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
@@ -334,6 +377,29 @@ if (defined($slow)) {
     is(getpgrp($descendant_pid), $worker_pid,
         'the synthetic descendant starts in the worker process group')
         if defined($worker_pid) && defined($descendant_pid);
+
+    ok(!flock($exclusive, LOCK_EX | LOCK_NB) && ($!{EAGAIN} || $!{EWOULDBLOCK}),
+        'the worker retains shared admission during the observation');
+    my $blocked = connect_broker($socket_path, 1);
+    my $admission_started = clock_gettime(CLOCK_MONOTONIC);
+    my $blocked_frame = $slow_frame =~ s/ormfixture/ormadmission/r;
+    $stall_requested = defined($blocked) && send_request($blocked, $blocked_frame);
+    ok($stall_requested, 'a second request reaches maintenance admission');
+    my $admission_deadline = $admission_started + 3;
+    my $stalled;
+    sleep(0.02) while !($stalled = read_worker_marker($stall_path))
+        && clock_gettime(CLOCK_MONOTONIC) < $admission_deadline;
+    ok(defined($stalled), 'the second isolated worker blocks inside admission before the handler');
+    if (defined($stalled)) {
+        my $limited = connect_broker($socket_path, 1);
+        ok(defined($limited) && send_request($limited, $blocked_frame), 'repeat the blocked request');
+        if (defined($limited)) {
+            is(read_reply($limited, 2), encode_response({
+                error => 'rate_limited', success => JSON::PP::false, version => 1,
+            }), 'parent rate limit applies before a second admission');
+            close($limited);
+        }
+    }
 
     my $unrelated_started = clock_gettime(CLOCK_MONOTONIC);
     my $unrelated = connect_broker($socket_path, 1);
@@ -361,12 +427,40 @@ if (defined($slow)) {
         'the entire blocked observation finishes before its mock sleeps end');
     close($slow);
 
+    if (defined($blocked)) {
+        is(read_reply($blocked, 5), encode_response({
+            error => 'operation_failed', success => JSON::PP::false, version => 1,
+        }), 'a stalled admission returns only the fixed timeout error');
+        cmp_ok(clock_gettime(CLOCK_MONOTONIC) - $admission_started, '<', 15,
+            'the deadline includes admission before account resolution');
+        close($blocked);
+    }
+    if (defined($stalled)) {
+        my $end = clock_gettime(CLOCK_MONOTONIC) + 2;
+        sleep(0.02) while (fixture_process_is_live($stalled->{worker}, $stalled->{worker_start})
+            || fixture_process_is_live($stalled->{descendant}, $stalled->{descendant_start}))
+            && clock_gettime(CLOCK_MONOTONIC) < $end;
+        ok(!fixture_process_is_live($stalled->{worker}, $stalled->{worker_start})
+            && !fixture_process_is_live($stalled->{descendant}, $stalled->{descendant_start}),
+            'the blocked admission group is gone before its sleeps end');
+    }
     if (defined($descendant_pid)) {
         my $gone_deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
         sleep(0.02) while fixture_process_is_live($descendant_pid, $marker->{descendant_start})
             && clock_gettime(CLOCK_MONOTONIC) < $gone_deadline;
         ok(!fixture_process_is_live($descendant_pid, $marker->{descendant_start}),
             'timeout terminates the worker descendant as well as the leader');
+    }
+    ok(flock($exclusive, LOCK_EX | LOCK_NB), 'timeout releases shared maintenance admission');
+    close($exclusive);
+    my $clean = connect_broker($socket_path, 1);
+    my $clean_frame = $slow_frame =~ s/ormfixture/ormclean/r;
+    ok(defined($clean) && send_request($clean, $clean_frame), 'send a fresh status after both timeouts');
+    if (defined($clean)) {
+        is(read_reply($clean, 3), encode_response({
+            error => 'not_configured', success => JSON::PP::false, version => 1,
+        }), 'the acknowledged worker forwards a validated account result');
+        close($clean);
     }
     my $after_timeout = connect_broker($socket_path, 1);
     ok(defined($after_timeout), 'the broker remains available after worker timeout');
