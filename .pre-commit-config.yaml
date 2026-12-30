@@ -18,6 +18,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: staging-chroot-paths
+        name: Staging chroot path checks
+        entry: python tests/staging-chroot-e2e.py --self-test
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-lint
         name: PHP syntax check
         entry: python bin/lint-php.py

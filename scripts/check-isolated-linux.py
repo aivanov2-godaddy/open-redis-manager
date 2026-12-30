@@ -186,6 +186,7 @@ SUPPLEMENTAL_CASES = (
 # Root-only filesystem fixtures run only after the disposable-guest preflight.
 SUPPLEMENTAL_ROOT_CASES = (
     ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+    ("python", "tests/staging-chroot-e2e.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
 )
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",
@@ -812,9 +813,11 @@ def supplemental_cases() -> None:
         binary = sys.executable if language == "python" else "php"
         command(f"supplemental {path} {' '.join(arguments)}", [binary, path, *arguments], timeout=180)
     for language, path, argument, marker in SUPPLEMENTAL_ROOT_CASES:
-        if language != "php" or not (ROOT / path).is_file():
+        if language not in {"php", "python"} or not (ROOT / path).is_file():
             raise GateError(f"reviewed root supplemental fixture missing: {path}")
-        command(f"isolated root supplemental {path}", ["php", path, argument], timeout=180,
+        binary = sys.executable if language == "python" else "php"
+        timeout = 900 if language == "python" else 180
+        command(f"isolated root supplemental {path}", [binary, path, argument], timeout=timeout,
                 env=safe_environment({marker: "1"}))
 
 

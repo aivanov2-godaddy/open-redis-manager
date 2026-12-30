@@ -85,13 +85,23 @@ def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
     root_cases = state["SUPPLEMENTAL_ROOT_CASES"]
-    if root_cases != (("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),):
+    if root_cases != (
+        ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+        ("python", "tests/staging-chroot-e2e.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+    ):
         raise SystemExit("root supplemental fixture inventory changed without review")
     for _, path, argument, marker in root_cases:
         source = (ROOT / path).read_text(encoding="utf-8")
-        for required in (argument, marker, "/run/orm-qa-disposable.json", "posix_geteuid", "reserveArchiveSpace"):
+        guards = (("/run/orm-qa-disposable.json", "posix_geteuid", "reserveArchiveSpace") if path.endswith(".php")
+                  else ("check_guest", "verify_attestation", "os.geteuid", "chroot"))
+        for required in (argument, marker, *guards):
             if required not in source:
                 raise SystemExit(f"root supplemental fixture guard missing: {path}")
+    driver = (ROOT / "tests/staging-chroot-driver.php").read_text(encoding="utf-8")
+    for required in ("PHP_OS_FAMILY !== 'Linux'", "file_exists('/proc/self/status')",
+                     "is_file('/fixture/chroot-only')", "orm-staging-fixture-v1"):
+        if required not in driver:
+            raise SystemExit("staging chroot driver is missing its chroot-only guard")
     valid_time = state["attestation_time_valid"]
     max_age = state["ATTESTATION_MAX_AGE_SECONDS"]
     now = 1_800_000_000
