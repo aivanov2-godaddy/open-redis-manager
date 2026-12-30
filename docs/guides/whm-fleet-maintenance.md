@@ -17,7 +17,7 @@ The WHM page requires a root session, a valid session token, and a POST request.
 
 If the broker is busy, throttles **Scan next page**, or WHM cannot verify the reply, wait and select **Retry next page**. WHM resubmits the same scan ID and cursor only when you click. If the broker already processed that page and still holds it, it returns the same findings and counts. Until WHM verifies a reply, the page offers no findings or download for that request.
 
-Starting a new scan can replace the active job. If the job expired, the inventory changed, or another scan replaced it, start again.
+Starting a new scan can replace the active job. Using **Scan next page** or **Cancel scan** in an older tab with a replaced job ID leaves the current scan intact. If a tab falls more than one page behind, continue from the latest verified page. Start again if the job expired or the inventory changed.
 
 ## Findings and coverage
 

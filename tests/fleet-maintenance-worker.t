@@ -10,7 +10,7 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
 use lib 'src';
 use Orm::Broker::FleetInventory;
 use Orm::Broker::MaintenanceWorker;
-use Orm::Broker::Protocol qw(encode_response);
+use Orm::Broker::Protocol qw(parse_request encode_response);
 
 our $id = 'a' x 32;
 my $start_frame = "{\"operation\":\"fleet.maintenance.start\",\"version\":1}\n";
@@ -90,6 +90,24 @@ ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($second_page)
 ok(!Orm::Broker::MaintenanceWorker->validate_reply(encode_response($second_page),
     { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 2 },
     $first_validated->{state}), 'future cursor cannot advance the scan');
+
+my $current = { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 2 };
+for my $error (qw(job_expired inventory_changed audit_unavailable operation_failed job_unavailable invalid_request)) {
+    my $failure = encode_response({ error => $error, success => JSON::PP::false, version => 1 });
+    is_deeply(Orm::Broker::MaintenanceWorker->validate_reply($failure, $current, $second_validated->{state}),
+        { raw => $failure, state => undef, retire => 1 },
+        "a matching cursor's $error still retires the worker");
+}
+my $invalid = encode_response({ error => 'invalid_request', success => JSON::PP::false, version => 1 });
+is(Orm::Broker::MaintenanceWorker->validate_reply($invalid, parse_request($next_frame),
+    $second_validated->{state})->{retire}, 1, 'a rejected exact replay is not a stale cursor');
+my $old_cancel = { operation => 'fleet.maintenance.cancel', job_id => 'b' x 32 };
+my $unexpected = encode_response({ error => 'operation_failed', success => JSON::PP::false, version => 1 });
+is(Orm::Broker::MaintenanceWorker->validate_reply($unexpected, $old_cancel, $first_validated->{state})->{retire},
+    1, 'worker failure still retires the scan even for a request from another job');
+my $extra = encode_response({ success => JSON::PP::false, version => 1, error => 'job_unavailable', entries => [] });
+ok(!Orm::Broker::MaintenanceWorker->validate_reply($extra, $old_cancel, $first_validated->{state}),
+    'a stale tab never relaxes the fixed error frame shape');
 
 if ($^O ne 'linux') {
     note('fork and /proc descriptor isolation require Linux');
@@ -241,12 +259,20 @@ while (clock_gettime(CLOCK_MONOTONIC) < $until_release) {
 }
 ok($released, 'worker releases shared admission after acknowledgement');
 close($exclusive_page);
+my $future_frame = $next_frame =~ s/"after_scanned":1/"after_scanned":9/r;
+ok($admitted_worker->send_request($future_frame), 'send an out-of-window cursor over real IPC');
+my $rejected_raw = read_page($admitted_worker);
+my $rejected_page = Orm::Broker::MaintenanceWorker->validate_reply(
+    $rejected_raw, parse_request($future_frame), $first_validated->{state});
+is($rejected_raw, $invalid, 'a stale tab receives only the invalid-request receipt');
+ok($rejected_page && !$rejected_page->{retire} && $rejected_page->{state} == $first_validated->{state},
+    'parent preserves the verified cursor for a rejected page');
+ok($admitted_worker->acknowledge_reply(), 'parent acknowledges a stale request to release its shared lease');
 ok($admitted_worker->send_request($next_frame), 'admitted worker accepts resumed page');
 my $resumed_raw = read_page($admitted_worker);
 ok(Orm::Broker::MaintenanceWorker->validate_reply($resumed_raw,
     { operation => 'fleet.maintenance.next', job_id => $id, after_scanned => 1 },
-    Orm::Broker::MaintenanceWorker->validate_reply($admitted_raw,
-        { operation => 'fleet.maintenance.start' }, undef)->{state}),
+    $rejected_page->{state}),
     'worker preserves its private scan cursor across admissions');
 ok($admitted_worker->acknowledge_reply(), 'parent acknowledges resumed page');
 $admitted_worker->stop();
