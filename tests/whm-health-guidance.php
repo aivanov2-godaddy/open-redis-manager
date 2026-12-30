@@ -101,12 +101,20 @@ $unknown['backend'] = 'unknown';
 $assert(HealthGuidance::buildForFleetEntry($unknown, $now)['score']['value'] === null,
     'withhold the score when backend identity is unverified');
 
+$boundary = $row;
+$boundary['usage']['sampled_at'] = $now - 900;
+$assert(HealthGuidance::buildForFleetEntry($boundary, $now)['score']['value'] === 100,
+    'the injected WHM clock and scorer agree at the exact 15 minute boundary');
+$boundary['usage']['state'] = 'stale';
+$assert(HealthGuidance::buildForFleetEntry($boundary, $now)['score']['value'] === null,
+    'an explicit stale flag wins within the allowed time window');
+
 $cpanelStatus = ['success' => true, 'state' => 'running',
     'config' => ['memory_mib' => 16, 'maxclients' => 40]];
 $resetCounters = HealthGuidance::build($cpanelStatus, [
-    'success' => true, 'stale' => false, 'memory_used_bytes' => 8 * 1048576,
+    'success' => true, 'stale' => false, 'sampled_at' => $now, 'retained' => false, 'memory_used_bytes' => 8 * 1048576,
     'connected_clients' => 12, 'keyspace_hits' => 0, 'keyspace_misses' => 0,
-]);
+], $now);
 $assert($resetCounters['score']['value'] === $healthy['score']['value']
     && $resetCounters['checks']['hit_ratio'] === 'unknown',
     'a reset hit/miss counter stays unknown instead of becoming a pass');

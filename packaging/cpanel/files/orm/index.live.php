@@ -176,13 +176,6 @@ $rotatedSecret = $action === 'auth.rotate' && is_array($actionResult) && ($actio
 $liveMetrics = $canRequestMetrics
     ? $instanceClient->request('instance.metrics')
     : null;
-$diagnosticGeneratedAt = time();
-$diagnosticReport = $brokerVerified
-    ? \Orm\Cpanel\DiagnosticReport::build($instanceStatus, $liveMetrics, $diagnosticGeneratedAt, $authConfigured)
-    : null;
-$diagnosticJson = $diagnosticReport !== null
-    ? json_encode($diagnosticReport, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
-    : null;
 $applicationFeedbackAction = $_POST['orm_app_feedback'] ?? null;
 $applicationFeedbackMessage = $applicationFeedbackAction !== null
     ? 'The LiteSpeed Cache display preference could not be saved safely.' : null;
@@ -203,8 +196,14 @@ $applicationScan = $brokerVerified
 if ($applicationScan !== null || $applicationFeedbackAction !== null) {
     header('Cache-Control: no-store, private');
 }
+$buildDiagnosticJson = static function (int $diagnosticGeneratedAt) use ($instanceStatus, $liveMetrics, $authConfigured): string {
+    $diagnosticReport = \Orm\Cpanel\DiagnosticReport::build($instanceStatus, $liveMetrics, $diagnosticGeneratedAt, $authConfigured);
+    return json_encode($diagnosticReport, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+};
 if ($brokerVerified && ($_SERVER['REQUEST_METHOD'] ?? null) === 'GET'
     && ($_GET['orm_diagnostics'] ?? null) === 'download') {
+    $diagnosticGeneratedAt = time();
+    $diagnosticJson = $buildDiagnosticJson($diagnosticGeneratedAt);
     $filenameTimestamp = gmdate('Ymd-His', $diagnosticGeneratedAt);
     header('Content-Type: application/json; charset=utf-8');
     header('Content-Disposition: attachment; filename="orm-diagnostics-' . $filenameTimestamp . '.json"');
@@ -284,6 +283,12 @@ $formatBytes = static function (int $bytes): string {
     }
     return number_format($value, $unit === 0 ? 0 : 1) . ' ' . $units[$unit];
 };
+// Use the same timestamp for the visible score, usage labels and redacted report
+// after any optional application scan or history request has completed.
+$diagnosticGeneratedAt = time();
+$diagnosticJson = $brokerVerified ? $buildDiagnosticJson($diagnosticGeneratedAt) : null;
+$liveMetrics = \Orm\Cpanel\HealthGuidance::usableSample($liveMetrics, $diagnosticGeneratedAt);
+$sampleAgeSeconds = $liveMetrics === null ? null : $diagnosticGeneratedAt - $liveMetrics['sampled_at'];
 $hasLiveMetrics = is_array($liveMetrics) && ($liveMetrics['success'] ?? false) === true;
 $latencyHistorySamples = is_array($metricsHistory) && ($metricsHistory['success'] ?? false) === true
     ? array_values(array_filter($metricsHistory['history'], static fn (array $sample): bool => isset($sample['ping_latency_us'])))
@@ -291,7 +296,7 @@ $latencyHistorySamples = is_array($metricsHistory) && ($metricsHistory['success'
 $latestLatencyHistory = $latencyHistorySamples === [] ? null : $latencyHistorySamples[array_key_last($latencyHistorySamples)];
 $latencyHistoryStale = $latestLatencyHistory !== null
     && ($latestLatencyHistory['sampled_at'] < time() - 7200 || $latestLatencyHistory['sampled_at'] > time() + 300);
-$healthGuidance = \Orm\Cpanel\HealthGuidance::build($instanceStatus, $liveMetrics);
+$healthGuidance = \Orm\Cpanel\HealthGuidance::build($instanceStatus, $liveMetrics, $diagnosticGeneratedAt);
 $hitCount = $hasLiveMetrics ? $liveMetrics['keyspace_hits'] + $liveMetrics['keyspace_misses'] : 0;
 $hitRatio = $hasLiveMetrics && $hitCount > 0
     ? number_format(($liveMetrics['keyspace_hits'] / $hitCount) * 100, 1) . '%'
@@ -461,6 +466,15 @@ try {
         .orm-metrics-note { color: #59677c; font-size: 13px; }
         .orm-metrics-note.is-stale { padding: 10px 12px; border-left: 3px solid #b77813; border-radius: 4px; background: #fff6e5; color: #714b0b; }
         .orm-health { margin: 22px 0; }
+        .orm-health-evidence { margin: 12px 0; }
+        .orm-health-evidence summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+        .orm-health-evidence summary:focus-visible { outline: 3px solid var(--orm-primary); outline-offset: 3px; }
+        .orm-health-evidence dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+        .orm-health-evidence dl div { padding: 10px 12px; border-left: 3px solid #8795a8; background: #f5f7fa; color: #43536b; }
+        .orm-health-evidence .is-pass { border-color: #20764c; background: #f0f8f3; color: #155739; }
+        .orm-health-evidence .is-fail { border-color: #b77813; background: #fff8ec; color: #754708; }
+        .orm-health-evidence dt { color: #536179; font-size: 13px; }
+        .orm-health-evidence dd { margin: 3px 0 0; font-weight: 650; }
         .orm-health-list { display: grid; gap: 10px; margin: 12px 0 0; padding: 0; list-style: none; }
         .orm-health-item { padding: 13px 15px; border: 1px solid #dce3ed; border-left: 4px solid #317a9d; border-radius: 8px; background: var(--orm-surface); }
         .orm-health-item.is-warning { border-left-color: #b77813; background: #fffaf0; }
@@ -536,7 +550,7 @@ try {
         .orm-copy-status:empty { display: none; }
         .orm-copy-status { color: #176b3a; }
         @media (max-width: 600px) { .orm-connection dl, .orm-config-grid { grid-template-columns: 1fr; gap: 8px; } .orm-diagnostics-head { display: block; } .orm-diagnostics-privacy { margin-top: 12px; } }
-        @media (max-width: 600px) { .orm-health-score { grid-template-columns: 68px minmax(0, 1fr); gap: 6px 12px; } .orm-health-score-value strong { font-size: 30px; } .orm-health-score-label, .orm-health-score-note { min-width: 0; overflow-wrap: anywhere; } }
+        @media (max-width: 600px) { .orm-health-score { grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; } .orm-health-score-value strong { font-size: 30px; } .orm-health-score-label, .orm-health-score-note { min-width: 0; overflow-wrap: anywhere; } }
       </style>
       <h1 id="orm-title"><?php if ($providerBranding['logo_png_base64'] !== ''): ?><img class="orm-brand-icon" src="data:image/png;base64,<?= $providerBranding['logo_png_base64'] ?>" alt=""><?php else: ?><svg class="orm-brand-icon" viewBox="0 0 256 256" aria-hidden="true"><title>Open Redis Manager cache cube</title>
   <rect x="4" y="4" width="248" height="248" rx="58" fill="#D92D20"/><rect x="5" y="5" width="246" height="246" rx="57" fill="none" stroke="#FFF" stroke-opacity=".18" stroke-width="2"/>
@@ -892,7 +906,7 @@ try {
             <section class="orm-health" aria-labelledby="orm-health-title" aria-live="polite">
               <h3 id="orm-health-title">Cache health <span class="orm-health-severity">Advisory score</span></h3>
               <div class="orm-health-score">
-                <div class="orm-health-score-value" aria-label="<?= is_int($healthGuidance['score']['value']) ? 'Score ' . $healthGuidance['score']['value'] . ' out of 100' : 'Score unavailable' ?>">
+                <div class="orm-health-score-value" role="img" aria-label="<?= is_int($healthGuidance['score']['value']) ? 'Score ' . $healthGuidance['score']['value'] . ' out of 100' : 'Score unavailable' ?>">
                   <?php if (is_int($healthGuidance['score']['value'])): ?>
                     <strong><?= $healthGuidance['score']['value'] ?></strong><span> / 100</span>
                   <?php else: ?>
@@ -904,7 +918,30 @@ try {
                   <?= $healthGuidance['score']['evaluated_checks'] ?> of <?= $healthGuidance['score']['total_checks'] ?> checks evaluated (<?= $healthGuidance['score']['coverage_percent'] ?>% evidence coverage). Unknown checks are not counted as passes.
                 </p>
               </div>
-              <p class="orm-health-note">The score uses only current, account-scoped broker data. It does not verify application connectivity, language extensions, or guarantee performance.</p>
+              <?php if ($healthGuidance['score']['evaluated_checks'] > 0): ?>
+                <details class="orm-health-evidence">
+                  <summary>Check results · Sample age <?= $sampleAgeSeconds ?> s</summary>
+                  <dl>
+                    <?php foreach ([
+                        'service' => 'Service running',
+                        'memory' => 'Memory below 85%',
+                        'clients' => 'Clients below 85%',
+                        'hit_ratio' => 'Hit ratio at least 50%',
+                    ] as $checkKey => $checkLabel): ?>
+                      <?php $checkResult = $healthGuidance['checks'][$checkKey]; ?>
+                      <div class="is-<?= htmlspecialchars($checkResult, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                        <dt><?= htmlspecialchars($checkLabel, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></dt>
+                        <dd><?= match ($checkResult) {
+                            'pass' => 'Pass', 'fail' => 'Review', default => 'Unknown',
+                        } ?></dd>
+                      </div>
+                    <?php endforeach; ?>
+                  </dl>
+                  <p class="orm-health-note">A score requires at least three checks. The hit ratio needs at least 100 lookups.</p>
+                </details>
+              <?php elseif ($sampleAgeSeconds !== null && $liveMetrics['stale']): ?>
+                <p class="orm-health-note">Saved sample captured <?= gmdate('Y-m-d H:i:s', $liveMetrics['sampled_at']) ?> UTC. Only live samples up to 15 minutes old qualify.</p>
+              <?php endif; ?>
               <ul class="orm-health-list">
                 <?php foreach ($healthGuidance['findings'] as $finding): ?>
                   <li class="orm-health-item is-<?= htmlspecialchars($finding['severity'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
@@ -915,13 +952,16 @@ try {
                   </li>
                 <?php endforeach; ?>
               </ul>
-              <p class="orm-health-note">Guidance uses current account metrics and fixed thresholds. It does not test application connectivity or guarantee cache performance.</p>
+              <p class="orm-health-note">This score covers the managed cache service. It does not test application connectivity or guarantee cache performance.</p>
             </section>
             <?php if ($instanceStatus['state'] !== 'not_configured'): ?>
               <?php if ($developerExposure): ?>
               <section aria-labelledby="orm-usage-title">
                 <h3 id="orm-usage-title">Usage metrics</h3>
                 <?php if ($hasLiveMetrics): ?>
+                  <?php if ($liveMetrics['stale']): ?>
+                    <p class="orm-metrics-note is-stale">These values are historical. The health score is paused until a live sample is available.</p>
+                  <?php endif; ?>
                   <div class="orm-metrics">
                     <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 8h8M8 12h8M8 16h5" stroke="currentColor" stroke-width="2"/></svg>Memory used</span><strong class="orm-metric-value"><?= htmlspecialchars($formatBytes($liveMetrics['memory_used_bytes']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong></div>
                     <div class="orm-metric"><span class="orm-metric-label"><svg class="orm-metric-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M7 15l4-4 3 2 5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Memory peak</span><strong class="orm-metric-value"><?= htmlspecialchars($formatBytes($liveMetrics['memory_peak_bytes']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong></div>
@@ -935,7 +975,7 @@ try {
                   <p class="orm-metrics-note<?= $liveMetrics['stale'] ? ' is-stale' : '' ?>" role="status">
                     <strong><?= $liveMetrics['stale'] ? 'Stale sample' : 'Current sample' ?>.</strong>
                     Captured <?= htmlspecialchars(gmdate('Y-m-d H:i:s', $liveMetrics['sampled_at']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> UTC.
-                    <?php if ($liveMetrics['stale'] || $liveMetrics['retained']): ?>
+                    <?php if ($liveMetrics['retained']): ?>
                       This latest sample is saved for up to 30 days.
                     <?php else: ?>
                       This live sample could not be saved for fallback use.
@@ -979,7 +1019,7 @@ try {
                     <?php elseif (is_array($metricsHistory) && ($metricsHistory['success'] ?? false) === true): ?>
                       <p class="orm-metrics-note" role="status">No hourly samples are available for this range yet. Collection runs while your cache is active<?= $metricsHistory['scheduled'] ? '.' : '; scheduled collection is currently unavailable.' ?></p>
                     <?php else: ?>
-                      <p class="orm-metrics-note" role="status">Hourly history is temporarily unavailable. The current usage sample is shown above when available.</p>
+                      <p class="orm-metrics-note" role="status">Hourly history is temporarily unavailable.</p>
                     <?php endif; ?>
                   </div>
                 <?php else: ?>
