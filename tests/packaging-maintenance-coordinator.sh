@@ -275,6 +275,18 @@ case "$1" in
             fleet_state="$(cat -- "$root/fleet-timer-state")"
             printf 'orm-fleet-backup-step.timer loaded %s waiting ORM fleet backup\n' "$fleet_state"
         elif [[ "$args" == *"--type=service,timer "* ]]; then
+            if [[ -f "$root/recovery-fleet-step" ]]; then
+                read -r inject_at activity substate <"$root/recovery-fleet-step"
+                phase="$(/usr/bin/perl -MJSON::PP -e 'local $/; print decode_json(<>)->{phase}' \
+                    "$root/var/cpanel/orm/updates/maintenance.journal.json")"
+                if [[ "$phase" == "$inject_at" || "$inject_at" == always ]]; then
+                    printf 'orm-fleet-backup-step.service loaded %s %s ORM fleet step\n' "$activity" "$substate"
+                    if [[ -f "$root/duplicate-fleet-step" ]]; then
+                        printf 'orm-fleet-backup-step.service loaded inactive dead ORM duplicate\n'
+                    fi
+                    : >"$root/observed-fleet-step"
+                fi
+            fi
             broker="$(cat -- "$root/broker-state")"
             if [[ "$broker" == active ]]; then
                 printf 'orm-broker.service loaded active running ORM broker\n'
@@ -657,6 +669,24 @@ if run_recovery "$job_pending"; then
 fi
 [[ "$(read_journal_phase)" == recovery_required && -f "$state/maintenance.json" ]]
 rm -- "$root/system-job-pending" "$root/delayed-job-after-stop"
+# A manual step can already be running without a pending systemd job. Check
+# both the initial snapshot and a start racing the admission reopen boundary.
+for sample in 'restore_intent active running' 'restore_intent failed failed' \
+    'restore_intent inactive running' 'restore_intent inactive dead' 'admission_reopen_intent active running'; do
+    printf '%s\n' "$sample" >"$root/recovery-fleet-step"
+    if [[ "$sample" == 'restore_intent inactive dead' ]]; then : >"$root/duplicate-fleet-step"; fi
+    if run_recovery "$job_pending" 2>"$root/recovery-fleet.err"; then
+        printf 'Recovery reopened admission with a busy or ambiguous fleet step.\n' >&2
+        exit 1
+    fi
+    grep -Fq 'fleet backup activity prevent' "$root/recovery-fleet.err"
+    [[ -e "$root/observed-fleet-step" && "$(read_journal_phase)" == recovery_required ]]
+    [[ -f "$state/maintenance.json" && ! -e "$root/apply-called" ]]
+    [[ "$(cat -- "$root/fleet-timer-state")" == inactive && "$(cat -- "$root/timer-state")" == inactive ]]
+    rm -- "$root/observed-fleet-step" "$root/recovery-fleet.err"
+    if [[ -e "$root/duplicate-fleet-step" ]]; then rm -- "$root/duplicate-fleet-step"; fi
+done
+printf 'always inactive dead\n' >"$root/recovery-fleet-step"
 run_recovery "$job_pending"
 [[ "$(read_journal_phase)" == complete ]]
 [[ ! -e "$state/maintenance.json" ]]
@@ -664,7 +694,14 @@ run_recovery "$job_pending"
 [[ "$(cat -- "$root/broker-state")" == active ]]
 [[ -S "$root/run/orm/broker.sock" ]]
 flock -u "$lifecycle_fd"
+# A legitimate activation after timer restoration cannot invalidate the
+# already reconciled release, or keep status verification stuck forever.
+[[ -e "$root/observed-fleet-step" && "$(cat -- "$root/fleet-timer-state")" == active ]]
+rm -- "$root/observed-fleet-step"
+printf 'always active running\n' >"$root/recovery-fleet-step"
 [[ "$(run_verify "$job_pending")" == rolled_back ]]
+[[ -e "$root/observed-fleet-step" ]]
+rm -- "$root/recovery-fleet-step" "$root/observed-fleet-step"
 flock -x "$lifecycle_fd"
 
 # Kill the coordinator at the durable timers_stopped phase. The admission

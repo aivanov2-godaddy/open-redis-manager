@@ -291,6 +291,7 @@ sub active_timers {
 }
 
 sub systemd_idle {
+    my ($require_fleet_idle) = @_;
     my ($out, $status) = capture(10, $systemctl, 'list-jobs', '--no-legend', '--no-pager', '--plain');
     $status == 0 && defined($out) && length($out) <= 65536 or return 0;
     for my $line (split /\n/, $out) {
@@ -302,12 +303,19 @@ sub systemd_idle {
     }
     my ($units, $units_status) = capture(10, $systemctl, 'list-units', '--all', '--type=service,timer', '--no-legend', '--no-pager', '--plain', 'orm-*');
     $units_status == 0 && defined($units) && length($units) <= 65536 or return 0;
+    my $fleet_seen = 0;
     for my $line (split /\n/, $units) {
         next if $line =~ /\A\s*\z/;
         my ($unit, $load, $active, $sub) = split /\s+/, $line, 5;
         defined($sub) && $unit =~ /\Aorm-[!-~]+\z/ && $load eq 'loaded'
             && $active =~ /\A(?:active|inactive|failed|activating|deactivating|reloading|maintenance|refreshing)\z/
             or return 0;
+        # A manual start can leave an active worker without a queued job.
+        # Only the pre-reopen checks require quiescence. After timers resume,
+        # a new activation can legitimately be running during status checks.
+        if ($require_fleet_idle && $unit eq 'orm-fleet-backup-step.service') {
+            return 0 if $fleet_seen++ || $active ne 'inactive' || $sub ne 'dead';
+        }
         return 0 if $active =~ /\A(?:activating|deactivating|reloading|maintenance|refreshing)\z/;
     }
     return 1;
@@ -647,7 +655,7 @@ my ($resolve_out, $resolve_status) = journal_command('recovery-resolve', $job_id
 $resolve_status == 0 or fail('the verified release identity could not be recorded for recovery.');
 $journal->{updater_outcome} = $outcome;
 set_phase('restore_intent');
-systemd_idle() or fail('ORM systemd jobs or transitional units are active; service state was not changed.');
+systemd_idle(1) or fail('ORM jobs, unit transitions or fleet backup activity prevent service restoration.');
 
 my ($enabled_out, $enabled_status) = capture(10, $systemctl, 'is-enabled', 'orm-broker.service');
 defined($enabled_out) or fail('broker enablement state could not be verified.');
@@ -675,6 +683,7 @@ if ($journal->{broker_active} eq 'active') {
 set_phase('broker_restored');
 set_phase('admission_reopen_intent');
 my $ticket_count = hook_ticket_count();
+systemd_idle(1) or fail('ORM jobs, unit transitions or fleet backup activity prevent admission reopening.');
 set_phase('admission_reopened');
 flock($admission, LOCK_UN) or fail('could not release the admission lock after restoring the broker.');
 
