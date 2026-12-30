@@ -25,6 +25,7 @@ def check_environment() -> dict[str, str]:
 # Explicit allowlist from the former deterministic PHP compatibility job.
 # Never discover and execute arbitrary tests: some scripts target live hosts.
 PHP_CASES = (
+    ("tests/application-transport-evidence.php",),
     ("tests/account-create-hook.php",),
     ("tests/account-remove-hook.php",),
     ("tests/hook-delivery-unconfirmed.php",),

@@ -1,6 +1,7 @@
 # Application connection guides
 
 See the [transport compatibility inventory](../../design/application-transport-compatibility.md) for template coverage and validation limits.
+The [evidence matrix](../../validation/application-transport-evidence.json) identifies the scope of recorded checks. A generated template does not establish a working application connection.
 
 These guides show how an application can use a Redis-compatible instance shown in ORM after its cPanel owner has configured the connection. ORM displays connection values and available service controls; the application still needs a compatible client and its own Redis integration.
 
