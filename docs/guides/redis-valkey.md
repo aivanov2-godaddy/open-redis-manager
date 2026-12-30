@@ -14,6 +14,8 @@ WHM discovery and the cPanel wizard check for both the selected server and its c
 
 If either program becomes unavailable during setup, the broker refuses new provisioning before it creates account directories or starts a service. Restore both programs using the operating system package manager, verify permissions and select **Check again** in cPanel. The broker rechecks both files under the quota lock after evaluating provider policy. Losing the CLI alone leaves existing instance manifests readable.
 
+The service launcher rechecks the server independently at startup. The broker repeats the same file and directory checks before running a CLI for commands, metrics or snapshot transfers. It skips unsafe candidates and tries the next approved path for the same engine and role. A missing CLI can interrupt those operations without changing the saved backend or stopping an existing service.
+
 ### Automatic selection
 
 The root-owned policy reader accepts legacy version-1 explicit policies and version-2 modes. WHM writes version-1 policies for explicit selections so an older broker can read them during staged update or rollback. Auto-detect remains unavailable for provisioning until a host/package row is validated. The broker has a read-only RPM evidence collector, but the reviewed production matrix is empty. A manually supplied Auto-detect policy therefore blocks new native instances before account files are created. Existing instance manifests keep their recorded backend.

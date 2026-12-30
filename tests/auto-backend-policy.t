@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use Test::More;
 use File::Path qw(make_path);
+use File::Spec;
 use File::Temp qw(tempdir);
 use lib 'src';
 use Orm::Broker::AutoBackendResolver;
@@ -145,6 +146,66 @@ is_deeply($manager->provider_backend_status(),
     local $manager->{binary_paths} = { redis => ['/usr/bin/valkey-server'] };
     is($manager->provider_backend_status()->{state}, 'binaries_missing',
         'another engine cannot fill the server slot');
+}
+{
+    no warnings 'redefine';
+    my @checked;
+    local *Orm::Broker::AutoBackendEvidence::trusted_executable = sub {
+        my ($class, $path) = @_;
+        push @checked, $path;
+        return $path =~ m{\A/usr/local/sbin/};
+    };
+    my $production = Orm::Broker::InstanceManager->new();
+    for my $backend (qw(redis valkey)) {
+        for my $role (qw(server cli)) {
+            @checked = ();
+            my $program = "$backend-$role";
+            my $selected = Orm::Broker::AutoBackendEvidence->runtime_executable($backend, $role);
+            is($selected, "/usr/local/sbin/$program", "skip untrusted earlier candidates for $program");
+            is_deeply(\@checked, [map { "$_/$program" } qw(/usr/bin /usr/sbin /usr/local/bin /usr/local/sbin)],
+                "use only the approved $program inventory, in order");
+            is($production->_available_binary($backend, $role), $selected,
+                "the production setup check selects the same trusted $program");
+        }
+    }
+    @checked = ();
+    for my $bad (['valkey', 'redis-cli'], ['redis', 'check-rdb'], ['other', 'server'],
+        ['redis', "cli\n"], [undef, 'cli'], ['redis', []]) {
+        is(Orm::Broker::AutoBackendEvidence->runtime_executable(@{$bad}), undef,
+            'reject unrecognized engine or role before searching the filesystem');
+    }
+    is(scalar @checked, 0, 'invalid engine and role combinations never reach the metadata check');
+}
+{
+    # Never run a real cache program. Even a successful synthetic readiness
+    # probe must not select a path for a real CLI, fork or version command.
+    no warnings 'redefine';
+    local $manager->{binary_probe} = sub { 1 };
+    local $manager->{binary_paths} = { redis => ['/usr/local/sbin/redis-server'] };
+    local $manager->{client_paths} = { redis => ['/usr/local/sbin/redis-cli'] };
+    local *Orm::Broker::InstanceManager::_auth_secret_for_socket = sub { return (1, undef) };
+    my @attempts;
+    local *Orm::Broker::AutoBackendEvidence::trusted_executable = sub {
+        push @attempts, $_[1];
+        return 0;
+    };
+    my $socket = '/var/lib/orm-instances/fixture/redis.sock';
+    my $target = File::Spec->catdir($manager->{data_root}, '.orm-backups', 'fixture')
+        . '/.snapshot-1234567890-aaaaaaaa.tmp';
+    ok($manager->_backend_pair_available('redis'), 'fixture observes a synthetic pair for provisioning');
+    is($manager->_backend_server_version('redis'), undef, 'untrusted server cannot run a version query');
+    is($manager->_run_redis_cli('redis', $socket, 'PING'), undef, 'untrusted CLI cannot run a control command');
+    is($manager->_redis_info('valkey', $socket), undef, 'untrusted Valkey CLI cannot collect metrics');
+    is($manager->_run_backup_cli('redis', $socket, $target), 0, 'untrusted CLI cannot start a backup transfer');
+    is_deeply(\@attempts, [map {
+        my $program = $_;
+        map { "$_/$program" } qw(/usr/bin /usr/sbin /usr/local/bin /usr/local/sbin)
+    } qw(redis-server redis-cli valkey-cli redis-cli)],
+        'version, control, metrics and snapshot execution independently recheck the full trusted inventory');
+    local $manager->{rdb_check_paths} = { redis => ['/usr/bin/valkey-check-rdb', '/tmp/redis-check-rdb'] };
+    local *Orm::Broker::InstanceManager::_trusted_rdb_checker = sub { die 'unexpected checker candidate' };
+    is($manager->_run_rdb_check('redis', $target, {}), undef,
+        'an injected or wrong-engine checker cannot become an RDB validation command');
 }
 $policy_fixture->{mode} = 'valkey';
 is($manager->provider_backend_status()->{state}, 'binaries_missing', 'missing selected binaries are reported');
