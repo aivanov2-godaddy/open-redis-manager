@@ -7,6 +7,7 @@ import runpy
 import re
 import shlex
 import stat
+import sys
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,9 +82,98 @@ def php_contract_inventory() -> None:
             raise SystemExit(f"PHP source contract does not exist: {case}")
 
 
+def fleet_timer_contract(state: dict) -> None:
+    """Exercise guest command construction and refusal paths without a service manager."""
+    policy = state["fleet_timer_policy"]
+    error = state["GateError"]
+    timer = (ROOT / "packaging/systemd/orm-fleet-backup-step.timer").read_text(encoding="utf-8")
+    schedule = policy(timer)
+    if schedule != ["--on-active=2s", "--on-unit-inactive=15s", "--timer-property=AccuracySec=1s",
+                    "--timer-property=Persistent=false"]:
+        raise SystemExit("unreviewed transient fleet timer cadence")
+    for drift in (timer + "\nUnit=other.service", timer.replace("15s", "1s"),
+                  timer.replace("2min", "5min"), timer.replace("Persistent=false", "Persistent=true"),
+                  timer.replace("Unit=orm-fleet-backup-step.service", "Unit=other.service")):
+        try:
+            policy(drift)
+        except error:
+            continue
+        raise SystemExit("isolated fleet fixture accepted unreviewed timer changes")
+
+    run = state["fleet_timer_check"]
+    denied = b'{"outcome":"unavailable","stage":"none","success":false}\n'
+    admitted = b'{"outcome":"names_sealed","stage":"names","success":true}\n'
+    for fault in ("none", "wrong-reply", "stale-trigger", "wrong-phase", "stop-error", "retained-unit", "formatted-trigger", "queue-write", "wrong-exit", "pending-job"):
+        launch = []
+        stops = []
+        ticks = iter([denied, denied * 2, denied * 2 + admitted])
+        triggers = iter(["10", "10" if fault == "stale-trigger" else "20", "30"])
+        boundaries = iter([1, 21 if fault == "wrong-phase" else 15, 25])
+        cleared = []
+        exits = iter([1, 1, 0])
+        lock, marker = mock.MagicMock(), mock.Mock()
+        fcntl = SimpleNamespace(flock=mock.Mock(), LOCK_EX=2, LOCK_NB=4, LOCK_UN=8)
+        name = "orm-qa-fleet-" + "a" * 32
+
+        def manager(label, argv, **kwargs):
+            if argv[0] == "systemd-run":
+                if "--property=StandardError=journal" not in argv:
+                    raise SystemExit("fleet timer must separate stderr from JSON receipts")
+                launch.append(argv)
+            elif argv[:2] == ["systemctl", "list-units"]:
+                if not launch:
+                    return ""
+                if argv[-1].endswith(".timer"):
+                    return "loaded" if not stops or fault == "retained-unit" else ""
+                return "" if cleared else "failed"
+            elif argv[:2] == ["systemctl", "stop"]:
+                stops.append(argv[-1])
+                if fault == "stop-error" and argv[-1].endswith(".timer"):
+                    raise error("simulated timer stop failure")
+            elif argv[:2] == ["systemctl", "reset-failed"]:
+                cleared.append(argv[-1])
+            elif argv[0] == "busctl":
+                expected = "/org/freedesktop/systemd1/unit/orm_2dqa_2dfleet_2d" + "a" * 32 + "_2etimer"
+                if argv != ["busctl", "--system", "get-property", "org.freedesktop.systemd1",
+                            expected, "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic"]:
+                    raise SystemExit("timer query escaped the generated unit")
+                return "5min 2s" if fault == "formatted-trigger" else f"t {next(triggers)}"
+            elif argv[:3] == ["systemctl", "show", f"{name}.service"]:
+                if fault != "wrong-exit" and next(exits):
+                    return "Result=exit-code\nExecMainStatus=1\nActiveState=failed\n"
+                return "Result=success\nExecMainStatus=0\nActiveState=inactive\n"
+            elif argv[:2] == ["systemctl", "list-jobs"] and fault == "pending-job":
+                return "1 synthetic-job"
+            return ""
+
+        queue = mock.Mock(side_effect=[{}, {"drift": b"1"} if fault == "queue-write" else {}, {}])
+        with (mock.patch("builtins.print"),
+              mock.patch.dict(sys.modules, {"fcntl": fcntl}),
+              mock.patch.dict(run.__globals__, {"command": manager}),
+              mock.patch.object(state["secrets"], "token_hex", return_value="a" * 32),
+              mock.patch.object(state["time"], "monotonic_ns", side_effect=lambda: next(boundaries) * 1000),
+              mock.patch.object(Path, "touch"),
+              mock.patch.object(Path, "read_bytes", side_effect=lambda: (
+                  b"incorrect" if fault == "wrong-reply" else next(ticks, denied * 2 + admitted)))):
+            try:
+                run(Path("/run/fixture"), ["--service-type=oneshot", "/usr/bin/perl"], lock, marker, queue)
+            except error:
+                if fault == "none":
+                    raise
+            else:
+                if fault != "none":
+                    raise SystemExit(f"fleet timer accepted {fault}")
+        if (len(launch) != 1 or f"--unit={name}" not in launch[0]
+                or any(option not in launch[0] for option in schedule)
+                or launch[0][-2:] != ["/usr/bin/perl", "/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl"]
+                or stops != [f"{name}.timer", f"{name}.service"] or cleared != [f"{name}.service"]):
+            raise SystemExit("fleet timer activation or cleanup escaped the isolated pair")
+
+
 def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
+    fleet_timer_contract(state)
     policy = state["fleet_worker_policy"]
     unit = (ROOT / "packaging/systemd/orm-fleet-backup-step.service").read_text(encoding="utf-8")
     properties = policy(unit)

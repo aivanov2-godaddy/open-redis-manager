@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from runpy import run_path
 
@@ -484,7 +485,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "systemd-run", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "systemd-run", "systemctl", "busctl", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -908,6 +909,135 @@ def fleet_worker_policy(unit: str) -> list[str]:
     ]
 
 
+def fleet_timer_policy(unit: str) -> list[str]:
+    """Only the fixed cadence may drive the randomly named transient pair."""
+    reviewed = [
+        "[Unit]", "[Timer]", "OnBootSec=2min", "OnUnitInactiveSec=15s", "AccuracySec=1s",
+        "Persistent=false", "Unit=orm-fleet-backup-step.service", "[Install]", "WantedBy=timers.target",
+    ]
+    lines = [line.strip() for line in unit.splitlines()
+             if line.strip() and not line.lstrip().startswith(("#", ";", "Description="))]
+    if lines != reviewed:
+        raise GateError("fleet timer changed; review its isolated activation fixture")
+    # Keep the actual repeat interval. Do not rely on guest uptime for the first tick.
+    return ["--on-active=2s", "--on-unit-inactive=15s", "--timer-property=AccuracySec=1s",
+            "--timer-property=Persistent=false"]
+
+
+def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
+                      queue_bytes: Callable[[], dict[Path, bytes]]) -> None:
+    """Observe three automatic activations of a private one-shot in the attested guest."""
+    import fcntl
+
+    schedule = fleet_timer_policy(
+        (ROOT / "packaging/systemd/orm-fleet-backup-step.timer").read_text(encoding="utf-8")
+    )
+    name = "orm-qa-fleet-" + secrets.token_hex(16)
+    timer, worker = f"{name}.timer", f"{name}.service"
+    output = root / "timer-receipts"
+    output.touch(mode=0o600, exist_ok=False)
+    initial = queue_bytes()
+    receipts = b""
+    last_trigger = 0
+
+    def wait_for_tick(phase: str, expected: dict) -> None:
+        nonlocal receipts, last_trigger
+        # A second denial could already have fired during a long guest stall.
+        # The trigger must belong to this phase, after the lock/marker changed.
+        phase_start = time.monotonic_ns() // 1000
+        receipts += (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        # A skipped condition, namespace error or stale failed state cannot
+        # substitute for a fresh timer trigger with the exact CLI receipt.
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            actual = output.read_bytes()
+            if not receipts.startswith(actual):
+                raise GateError(f"fleet timer {phase}: unexpected worker output")
+            if actual == receipts:
+                status = command("fleet scheduled exit", [
+                    "systemctl", "show", worker, "--property=ActiveState,Result,ExecMainStatus",
+                ], timeout=10, announce=False)
+                observed = dict(line.split("=", 1) for line in status.splitlines() if "=" in line)
+                if observed.get("ActiveState") not in {"activating", "deactivating"}:
+                    success = expected["success"]
+                    if observed != {"ActiveState": "inactive" if success else "failed",
+                                    "Result": "success" if success else "exit-code",
+                                    "ExecMainStatus": "0" if success else "1"}:
+                        raise GateError(f"fleet timer {phase}: wrong worker exit")
+                    # systemctl show formats monotonic values as durations on
+                    # some managers. Request the raw uint64 from the local bus.
+                    object_name = timer.replace("-", "_2d").replace(".", "_2e")
+                    reading = command("fleet timer activation", [
+                        "busctl", "--system", "get-property", "org.freedesktop.systemd1",
+                        f"/org/freedesktop/systemd1/unit/{object_name}",
+                        "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic",
+                    ], timeout=10, announce=False).strip()
+                    trigger = re.fullmatch(r"t ([1-9][0-9]{0,19})", reading)
+                    if not trigger or not max(phase_start, last_trigger) < int(trigger[1]) < 2**64:
+                        raise GateError(f"fleet timer {phase}: no distinct manager activation")
+                    last_trigger = int(trigger[1])
+                    if not success and queue_bytes() != initial:
+                        raise GateError(f"fleet timer {phase}: denied activation mutated the queue")
+                    print(f"PASS fleet timer {phase}", flush=True)
+                    return
+            time.sleep(0.25)
+        raise GateError(f"fleet timer {phase}: scheduled worker did not settle")
+
+    def loaded(unit: str) -> bool:
+        return bool(command("inspect private fleet unit", [
+            "systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager", unit,
+        ], timeout=10, announce=False).strip())
+
+    if loaded(timer) or loaded(worker):
+        raise GateError("synthetic fleet unit name already in use")
+    denied = {"success": False, "stage": "none", "outcome": "unavailable"}
+    with lock.open("rb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # systemd opens stdout before entering the private root. No unit text
+        # from the candidate is interpolated into the command.
+        try:
+            command("launch synthetic fleet timer", [
+                "systemd-run", "--quiet", f"--unit={name}", *schedule,
+                # Keep interpreter diagnostics away from the exact stdout receipt.
+                "--property=StandardError=journal",
+                f"--property=StandardOutput=append:{output}", *service,
+                "/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl",
+            ], timeout=30)
+            wait_for_tick("under exclusive admission", denied)
+            marker.mkdir(mode=0o700)
+            fcntl.flock(owner, fcntl.LOCK_UN)
+            wait_for_tick("after interruption", denied)
+            marker.rmdir()
+            wait_for_tick("after retirement", {
+                "success": True, "stage": "names", "outcome": "names_sealed",
+            })
+        finally:
+            # Stop the source of new activations first, then drain the one-shot.
+            # Never operate on a wildcard or a packaged unit name.
+            try:
+                if loaded(timer):
+                    command("stop synthetic fleet timer", ["systemctl", "stop", timer], timeout=30)
+            finally:
+                # A failed transient unit can stay loaded until reset-failed.
+                # Preserve the observed exit until admission checks finish.
+                if loaded(worker):
+                    command("stop synthetic fleet service", ["systemctl", "stop", worker], timeout=75)
+                    failed = command("inspect synthetic fleet service", [
+                        "systemctl", "list-units", "--state=failed", "--no-legend", "--no-pager", worker,
+                    ], timeout=10, announce=False)
+                    if failed.strip():
+                        command("retire failed synthetic worker", ["systemctl", "reset-failed", worker], timeout=10)
+            if loaded(timer) or loaded(worker):
+                raise GateError("synthetic fleet units remain loaded after drain")
+            jobs = command("verify synthetic fleet units drained", [
+                "systemctl", "list-jobs", "--no-legend", "--no-pager", timer, worker,
+            ], timeout=10, announce=False)
+            if jobs.strip():
+                raise GateError("synthetic fleet unit still has a pending job")
+    if output.read_bytes() != receipts:
+        raise GateError("unexpected extra fleet timer activation during drain")
+
+
 def fleet_worker_admission_check() -> None:
     """Run the shipped CLI against a synthetic queue inside a transient service root."""
     import fcntl
@@ -945,7 +1075,7 @@ def fleet_worker_admission_check() -> None:
         runtime = ["/usr/bin", "/usr/lib", "/usr/share", "/lib"]
         runtime.extend(path for path in ("/lib64", "/usr/lib64") if Path(path).is_dir())
         service = [
-            "systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=oneshot",
+            "--service-type=oneshot",
             f"--property=RootDirectory={root}", "--property=PrivateDevices=yes",
             f"--property=ConditionPathExists={queue}/queue.lock",
             "--property=TimeoutStartSec=60s", "--property=RuntimeMaxSec=60s",
@@ -962,7 +1092,8 @@ def fleet_worker_admission_check() -> None:
         def invoke(stage: str, phase: str, expected: dict) -> None:
             label = f"fleet {stage} {phase}"
             executable = f"/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-{stage}.pl"
-            output = command(label, [*service, executable], timeout=90,
+            output = command(label, ["systemd-run", "--quiet", "--collect", "--wait", "--pipe",
+                                     *service, executable], timeout=90,
                              expected_exit=0 if expected["success"] else 1, announce=False)
             # A skipped condition, loader error or failed namespace setup is
             # never evidence of a lock rejection. Require the exact CLI reply.
@@ -988,7 +1119,7 @@ def fleet_worker_admission_check() -> None:
         # Losing the process lock leaves the durable transaction behind.
         assert_fenced("after interruption")
         transaction.rmdir()
-        invoke("step", "after retirement", {"success": True, "stage": "names", "outcome": "names_sealed"})
+        fleet_timer_check(root, service, lock, transaction, queue_bytes)
         command("verify one synthetic fleet transition", [*store, """
                 my ($job, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->read_active();
                 die "wrong transition" unless $state eq "valid" && $job->{state} eq "inventory"
@@ -1002,6 +1133,7 @@ def fleet_worker_admission_check() -> None:
         invoke("target", "empty inventory", {
             "success": True, "outcome": "job_finished", "state": "complete", "completed": 0, "unknown": 0,
         })
+        invoke("step", "after timer drain", {"success": True, "stage": "none", "outcome": "idle"})
         submit("c" * 32)
         invoke("names", "second synthetic job", {
             "success": True, "outcome": "names_sealed", "discovered": 0, "malformed": 0,

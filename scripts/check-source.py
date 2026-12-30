@@ -150,6 +150,7 @@ def main() -> int:
         command("release line endings", [sys.executable, "tests/release-line-endings.py"])
         command("closed release target allowlists", [sys.executable, "tests/release-target-allowlists.py"])
         command("approved cPanel icon assets", [sys.executable, "tests/cpanel-icon-assets.py"])
+        command("fleet backup timer packaging policy", [sys.executable, "tests/fleet-backup-timer-contract.py"])
         command("isolated Linux fixture inventory", [sys.executable, "tests/isolated-linux-quality-contract.py"])
         command("staging chroot path checks", [sys.executable, "tests/staging-chroot-e2e.py", "--self-test"])
         command("detached no-hardlink source clone", [sys.executable,

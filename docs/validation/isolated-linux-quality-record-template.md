@@ -36,7 +36,7 @@ Explain every failure or skip without including raw output.
 | Perl broker and permission fixtures | TBD | TBD | TBD | Not run |
 | Packaging and hook shell fixtures | TBD | TBD | TBD | Not run |
 | Supplemental PHP/Python fixtures | TBD | TBD | TBD | Not run |
-| systemd unit verification | TBD | TBD | TBD | Not run |
+| systemd unit verification, manual admission and transient timer retries | TBD | TBD | TBD | Not run |
 | Pinned Redis and Valkey live probes including plaintext and TLS port reply format | TBD | TBD | TBD | Not run |
 
 **Remaining unverified scope:** authenticated installed cPanel and WHM flows,

@@ -107,7 +107,7 @@ A merged PR or an empty GitHub checks list is not Linux evidence; record only
 the exact tree that actually ran.
 
 Install Python 3.12, `pre-commit==4.7.0`, Perl with `IO::Socket::SSL`, `prove`,
-Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `ps`/`pgrep`,
+Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `systemctl`, `busctl`, `ps`/`pgrep`,
 `mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
 8.4, and 8.5 with their test dependencies.
 Install the source-suite tools on system paths executable by `nobody`; its
@@ -181,8 +181,27 @@ with the exclusive lock held, then with only an interrupted uninstall marker.
 After retiring the synthetic marker, the dispatcher must seal an empty name
 list. The direct commands must also advance eligible stages on synthetic jobs.
 
-These checks cover manual starts and admission under systemd. The installed
-timer, real backups and the full uninstall and recovery process still require
+The same empty queue then runs under a randomly named transient systemd
+timer. The runner checks the packaged scheduling policy before creating the
+pair. The first activation is relative to fixture startup (two seconds), so a
+fresh boot and a long-running guest exercise the same scenario. Subsequent
+starts use the packaged 15-second interval after each exit and one-second
+accuracy. The guest must support transient timers, append-mode standard
+output, and the raw monotonic timer trigger from the local systemd bus.
+Each activation must occur after the fixture enters its expected phase.
+Allow about a minute for the three scheduled starts.
+
+The first two starts must exit with the worker's denial receipt and leave
+the queue byte-identical, once under the lock and once with the interrupted
+transaction still present. After the fixture retires its marker, a third
+automatic start must seal the empty name list. Each observation requires a
+distinct manager trigger, the expected service result and a canonical CLI
+receipt. The probe stops its private timer, checks for pending jobs and
+verifies the single queue transition before the direct stages continue.
+
+These checks cover transient scheduling and manual admission. The packaged
+timer stays disabled. Real backups, installed timer state across package
+changes, and the full cPanel uninstall and recovery process still require
 separate lifecycle validation.
 
 The remote-staging regression builds a separate private, mount-free chroot
