@@ -13,6 +13,14 @@ the detached no-hardlink Git clone contract,
 syntax checks for every tracked shell and Perl file, explicitly allowlisted
 PHP contracts, and `git diff --check`. It
 executes no installer, updater, account, service, or live backend command.
+The WHM support-response fixture submits synthetic preview and download requests
+to the packaged page's POST guard, authorization, report handler and preview
+template in child PHP processes. It exercises the real broker client with an
+in-memory exchange and a synthetic administrative ACL. CLI captures the page's
+header calls. A sibling `php-cgi` executable also exercises native CGI response
+headers when available. The fixture prints which runtimes ran. It starts no
+listener and provides no evidence about installed WHM sessions or proxy headers.
+
 The PHP allowlist intentionally excludes scripts that operate on a live host;
 the isolated-runner inventory contract checks that direct PHP pre-commit hooks
 are included in the source allowlist.
