@@ -11,6 +11,7 @@ REDIS_CLIENT=phpredis
 REDIS_HOST="/var/lib/orm-instances/<your-cpanel-account>/redis.sock"
 REDIS_PORT=0
 REDIS_DB=0
+# Cache flush clears DB 0, including sessions and jobs. Use a separate cache DB when available.
 REDIS_CACHE_DB=0
 ```
 

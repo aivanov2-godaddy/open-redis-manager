@@ -194,7 +194,8 @@ $assert(str_contains($details['joomla_example'], 'Redis server host: /var/lib/or
     'Joomla helper provides the socket and a valid form port without exposing credentials');
 $laravelSocket = "REDIS_CLIENT=phpredis\n"
     . "REDIS_HOST=\"/var/lib/orm-instances/demo/redis.sock\"\n"
-    . "REDIS_PORT=0\nREDIS_DB=0\nREDIS_CACHE_DB=0\n";
+    . "REDIS_PORT=0\nREDIS_DB=0\n"
+    . "# Cache flush clears DB 0, including sessions and jobs. Use a separate cache DB when available.\nREDIS_CACHE_DB=0\n";
 $assert($details['laravel_example'] === $laravelSocket,
     'Laravel selects the only valid default and cache database on a one-database instance without AUTH');
 $laravelGuide = file_get_contents(dirname(__DIR__) . '/docs/guides/applications/laravel.md');
