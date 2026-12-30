@@ -1019,7 +1019,7 @@ try {
                     <?php elseif (is_array($metricsHistory) && ($metricsHistory['success'] ?? false) === true): ?>
                       <p class="orm-metrics-note" role="status">No hourly samples are available for this range yet. Collection runs while your cache is active<?= $metricsHistory['scheduled'] ? '.' : '; scheduled collection is currently unavailable.' ?></p>
                     <?php else: ?>
-                      <p class="orm-metrics-note" role="status">Hourly history is temporarily unavailable. The current usage sample is shown above when available.</p>
+                      <p class="orm-metrics-note" role="status">Hourly history is temporarily unavailable.</p>
                     <?php endif; ?>
                   </div>
                 <?php else: ?>

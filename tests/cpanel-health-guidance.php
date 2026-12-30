@@ -138,8 +138,11 @@ $assert(is_string($page) && str_contains($page, 'orm-health-score')
     && str_contains($page, 'Unknown checks are not counted as passes'),
     'render the score with explicit evidence coverage and an unknown-state caveat');
 
-$assert(strpos($page, '$instanceClient->metricsHistory(') < strpos($page, '$sampleAgeSeconds =')
-    && strpos($page, '$sampleAgeSeconds =') < strpos($page, 'HealthGuidance::build(')
+$historyPosition = strpos($page, '$instanceClient->metricsHistory(');
+$agePosition = strpos($page, '$sampleAgeSeconds =');
+$scorePosition = strpos($page, 'HealthGuidance::build(');
+$assert(is_int($historyPosition) && is_int($agePosition) && is_int($scorePosition)
+    && $historyPosition < $agePosition && $agePosition < $scorePosition
     && str_contains($page, 'HealthGuidance::build($instanceStatus, $liveMetrics, $diagnosticGeneratedAt)'),
     'use one render clock for sample age and scoring after the potentially slow history request');
 // Exercise only the health block from the tracked entry point, with no
