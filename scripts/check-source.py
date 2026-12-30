@@ -69,6 +69,7 @@ PHP_CASES = (
     ("tests/whmcs-adapter-module.php",),
     ("tests/whm-security-report.php",),
     ("tests/whm-support-report.php",),
+    ("tests/whm-support-response.php",),
     ("tests/whm-security-report-cutoff.php",),
     ("tests/whm-security-report-policy.php",),
     ("scripts/live-cpanel-backup-restore-smoke.php", "--self-test"),

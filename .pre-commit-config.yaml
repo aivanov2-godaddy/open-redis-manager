@@ -215,6 +215,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-whm-support-response
+        name: Offline WHM support preview and download response checks
+        entry: php tests/whm-support-response.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-whm-security-report-policy
         name: WHM security report policy checks
         entry: php tests/whm-security-report-policy.php
