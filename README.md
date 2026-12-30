@@ -89,7 +89,7 @@ See the [preset guide](docs/guides/configuration-presets.md), [instance lifecycl
 
 ## Development boundary
 
-Production integration still requires a supported host matrix and end-to-end validation on disposable cPanel systems. The repository has a reviewed privileged service layer, cPanel/WHM entry points, package discovery, and a root-only signed updater; the updater accepts only manually staged, locally signed releases for an exact v3 install manifest. An optional root CLI can retrieve a signed index from a provisioned, pinned HTTPS origin. See the docs and roadmap before treating any screen as production-ready.
+Production integration still requires a supported host matrix and end-to-end validation on disposable cPanel systems. The repository has a reviewed privileged service layer, cPanel/WHM entry points, package discovery, and a root-only signed updater; the updater accepts only manually staged, locally signed releases for an exact v3 install manifest. An optional root CLI can retrieve a signed index from a provisioned, pinned HTTPS origin, with optional signed candidate metadata verification. See the docs and roadmap before treating any screen as production-ready.
 
 ## License
 

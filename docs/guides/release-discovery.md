@@ -16,7 +16,7 @@ OpenSSL and POSIX support.
 
     /usr/local/cpanel/3rdparty/bin/php /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php
 
-The worker retrieves only `/orm/release-index` and
+By default the worker retrieves only `/orm/release-index` and
 `/orm/release-index.sig` on port 443. It pins the connection to the configured
 public IPv4 address, verifies TLS certificates and the hostname, disables
 proxies and redirects, and limits each request to 15 seconds and the respective
