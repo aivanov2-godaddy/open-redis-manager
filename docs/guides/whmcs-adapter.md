@@ -35,3 +35,7 @@ Disable delivery in root WHM first. Queued ORM events remain in its outbox until
 ## Source and validation limits
 
 The structure follows WHMCS's [addon module guide](https://developers.whmcs.com/addon-modules), [configuration fields](https://developers.whmcs.com/addon-modules/configuration), [activation and deactivation](https://developers.whmcs.com/addon-modules/installation-uninstallation), and [Capsule database API](https://developers.whmcs.com/advanced/db-interaction). WHMCS documents a public addon webhook path for its own [E-Invoicing addon](https://docs.whmcs.com/9-0/troubleshooting/troubleshoot-addon-modules/e-invoicing/e-invoicing-status-update-errors/); this does not establish ORM adapter compatibility. Validate endpoint bootstrap, setting decryption, schema creation, concurrent deduplication, admin ACL, TLS configuration, and disable/uninstall behavior on a disposable WHMCS installation before enabling a real receiver.
+
+## Future service correlation
+
+The [proposed service-correlation design](../design/whmcs-service-correlation.md) describes a separate opt-in contract for future review. It does not enable service actions or change v1 delivery.
