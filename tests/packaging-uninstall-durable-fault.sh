@@ -13,7 +13,7 @@ group=all
 selected_case=''
 if [[ $# -ne 0 ]]; then
     [[ $# -eq 2 && ( "$1" == --group || "$1" == --case ) ]] || {
-        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission|terminal] [--case rollback-link-kill-after-link]\n' "$0" >&2
+        printf 'Usage: %s [--group gates|legacy|interruptions|drift|absent-units|external|admission|terminal] [--case rollback-link-kill-after-link]\n' "$0" >&2
         exit 2
     }
     if [[ "$1" == --case ]]; then
@@ -25,16 +25,20 @@ if [[ $# -ne 0 ]]; then
     fi
 fi
 case "$group" in
-    all|gates|interruptions|drift|absent-units|external|admission|terminal) ;;
+    all|gates|legacy|interruptions|drift|absent-units|external|admission|terminal) ;;
     *) printf 'Unknown fixture group: %s\n' "$group" >&2; exit 2 ;;
 esac
 run_group() { [[ "$group" == all || "$group" == "$1" ]]; }
 checkpoint() { printf 'durable fixture checkpoint: %s\n' "$1"; }
 repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-fixture="$(mktemp -d /tmp/orm-fleet-uninstall-XXXXXXXX)"
+# The real job Store rejects every writable ancestor, including sticky /tmp.
+[[ -d /root && ! -L /root && "$(stat -c '%u:%g:%a' -- /root)" =~ ^0:0:(700|755)$ ]] || {
+    printf 'A private root-owned fixture parent is required.\n' >&2; exit 1;
+}
+fixture="$(mktemp -d /root/orm-fleet-uninstall-XXXXXXXX)"
 chmod 0700 -- "$fixture"
 cleanup_fixture() {
-    [[ "$fixture" =~ ^/tmp/orm-fleet-uninstall-[A-Za-z0-9]{8}$ && -d "$fixture" \
+    [[ "$fixture" =~ ^/root/orm-fleet-uninstall-[A-Za-z0-9]{8}$ && -d "$fixture" \
         && ! -L "$fixture" && "$(stat -c '%u:%a' -- "$fixture")" == 0:700 ]] || return 1
     local mountpoint_status=0
     mountpoint -q -- "$fixture" || mountpoint_status=$?
@@ -165,7 +169,13 @@ case "$1" in
                     printf '\n'
                 fi
                 ;;
-            SourcePath|DropInPaths) printf '\n' ;;
+            SourcePath|DropInPaths)
+                if [[ "$key" == step && -e "$TEST_ROOT/step-override" ]]; then
+                    printf '%s\n' "$TEST_ROOT/override.conf"
+                else
+                    printf '\n'
+                fi
+                ;;
             *) exit 2 ;;
         esac
         ;;
@@ -197,6 +207,9 @@ case "$1" in
         ;;
     stop)
         printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.$key-active"
+        if [[ "$key" == fleet && -f "$TEST_ROOT/drift-after-stop" ]]; then
+            : >"$TEST_ROOT/foreign-fleet-unit"
+        fi
         if [[ "$key" == fleet && "${TEST_DRIFT_PACKAGE_TARGET:-0}" == 1 ]]; then
             printf 'externally changed\n' >"$ORM_BROKER_UNIT"
         fi
@@ -323,6 +336,7 @@ SH
     orm_write_install_manifest "$ORM_INSTALL_MANIFEST"
     write_runner "$TEST_ROOT/run-uninstaller.sh" uninstall.sh
     write_runner "$TEST_ROOT/run-recovery.sh" recover-uninstall.sh
+    write_runner "$TEST_ROOT/run-timer.sh" recover-uninstall-timer.sh
 }
 
 write_runner() {
@@ -422,6 +436,66 @@ assert_preserved() {
     [[ "$(digest_tree)" == "$before_digest" ]] || { printf 'Fixture data changed.\n' >&2; exit 1; }
 }
 
+
+# A timer-only journal cannot supersede a newer uninstall or restore a
+# substituted systemd unit. Run only the remapped script in this fixture.
+if run_group legacy; then
+    checkpoint 'start legacy timer recovery'
+    configure_case legacy
+    job_state complete
+    before_digest="$(digest_tree)"
+    journal="$(orm_uninstall_timer_journal_file)"
+    orm_uninstall_timer_journal_write timer-stopped enabled-runtime active \
+        "$(sha256sum "$ORM_INSTALL_MANIFEST" | cut -d' ' -f1)" \
+        "$(sha256sum "$ORM_FLEET_BACKUP_STEP_TIMER" | cut -d' ' -f1)"
+    cp -- "$journal" "$TEST_ROOT/expected-journal"
+    printf 'disabled\n' >"$TEST_SYSTEMCTL_STATE.fleet-enabled"
+    printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
+
+    refuse_legacy() {
+        local expected="$1"
+        : >"$TEST_CALLS"
+        if bash "$TEST_ROOT/run-timer.sh" >"$TEST_ROOT/out" 2>&1; then
+            printf 'Unexpected legacy recovery success.\n' >&2
+            exit 1
+        fi
+        grep -Fq "$expected" "$TEST_ROOT/out" || { cat "$TEST_ROOT/out" >&2; exit 1; }
+        cmp -- "$journal" "$TEST_ROOT/expected-journal"
+        if grep -Eq '^(start|enable|disable|daemon-reload)( |$)' "$TEST_CALLS"; then
+            printf 'Unsafe legacy timer restoration.\n' >&2; exit 1
+        fi
+        if [[ ! -f "$TEST_ROOT/drift-after-stop" ]] && grep -q '^stop ' "$TEST_CALLS"; then
+            printf 'Timer was stopped before admission.\n' >&2; exit 1
+        fi
+        assert_preserved
+    }
+
+    workspace="$(orm_uninstall_transaction_path)"
+    mkdir -m 0700 -- "$workspace"
+    refuse_legacy 'another uninstall artifact'
+    rmdir -- "$workspace"
+    ln -s -- missing "$workspace"
+    refuse_legacy 'another uninstall artifact'
+    unlink -- "$workspace"
+    : >"$TEST_ROOT/foreign-fleet-unit"
+    refuse_legacy 'origin is unsafe'
+    unlink -- "$TEST_ROOT/foreign-fleet-unit"
+    : >"$TEST_ROOT/step-override"
+    refuse_legacy 'origin is unsafe'
+    unlink -- "$TEST_ROOT/step-override"
+
+    # Replace the loaded timer after a safe stop. No enable or start may follow.
+    : >"$TEST_ROOT/drift-after-stop"
+    refuse_legacy 'origin is unsafe'
+    grep -Fxq 'stop orm-fleet-backup-step.timer' "$TEST_CALLS"
+    unlink -- "$TEST_ROOT/drift-after-stop"
+    unlink -- "$TEST_ROOT/foreign-fleet-unit"
+    bash "$TEST_ROOT/run-timer.sh" >"$TEST_ROOT/out" 2>&1 || { cat "$TEST_ROOT/out" >&2; exit 1; }
+    [[ ! -e "$journal" && "$(cat "$TEST_SYSTEMCTL_STATE.fleet-enabled")" == enabled-runtime \
+        && "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == active ]]
+    assert_preserved
+    checkpoint 'passed legacy timer recovery'
+fi
 
 # A crash while copying snapshots can leave the workspace before `journal`
 # exists. The directory alone must block the full lifecycle, without changing

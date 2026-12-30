@@ -148,7 +148,7 @@ GROUPED_SHELL_FIXTURES = (
     ("tests/packaging-fleet-uninstall-fault.sh",
      ("readiness", "rollback", "interruption", "completion"), 900),
     ("tests/packaging-uninstall-durable-fault.sh",
-     ("gates", "interruptions", "drift", "absent-units", "external", "admission", "terminal"), 1200),
+     ("gates", "legacy", "interruptions", "drift", "absent-units", "external", "admission", "terminal"), 1200),
 )
 # These require an installed cPanel tree and are incompatible with this empty
 # guest. They belong to the separate installed-host validation matrix.
