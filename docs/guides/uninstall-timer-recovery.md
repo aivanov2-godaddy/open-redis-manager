@@ -10,6 +10,8 @@ sudo bash packaging/recover-uninstall.sh --confirm
 
 The command holds the lifecycle lock throughout recovery, takes exclusive broker admission for package changes and accepts only known original or absent package and registration state. Before controlling a fixed ORM unit, it verifies that systemd loaded the expected ORM unit path without foreign drop-ins. In-process rollback also refuses to overwrite a package target recreated with different bytes. Recovery restores exact saved bytes, cPanel and WHM registration, hooks, and service states. If the broker was active, recovery switches to shared admission so the listener can bind. Ordinary requests and fleet workers resume once verification succeeds and recovery retires the transaction. An automatic rollback can also restart the listener. Run the same recovery command to verify that rollback and reopen access. A workspace left incomplete before the first durable journal or an unknown cPanel/WHM state requires administrator review; do not remove its marker manually. This transaction does not copy or restore Redis/Valkey instance data or customer account data.
 
+Both the fleet timer and its service must be loaded from the installed ORM unit paths. A different fragment, generated unit, or systemd drop-in stops recovery. If the origin changes after the timer stops, the command keeps the journal for review. Check both unit definitions before retrying.
+
 ### A snapshot completed before the crash
 
 If the last durable phase is `prepared`, uninstall saved its snapshot before
@@ -43,7 +45,7 @@ If the process dies between a rollback or recovery hard link and removal of its 
 
 ## Older installations with only a timer journal
 
-Use this path only for a timer-only journal without an uninstall transaction. Check the original release before choosing a recovery command.
+Use this path only for a timer-only journal without an uninstall transaction. The command refuses even an incomplete transaction directory, a dangling workspace link, or a second journal artifact. If you see both formats, keep the evidence for administrator review. Check the original release before choosing a recovery command.
 
 An uninstall that finds the fleet backup timer writes a root-owned, mode-`0600` journal in `/var/cpanel/orm/updates` and syncs it before stopping the timer. The journal stores the original timer activity and enablement plus hashes of the installed manifest and timer unit. Install, upgrade, signed apply/recovery, maintenance, and uninstall refuse to proceed while the marker or an incomplete journal write remains.
 
