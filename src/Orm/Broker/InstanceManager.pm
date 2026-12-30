@@ -183,21 +183,8 @@ sub provider_backend_status {
         if !defined($mode) || $mode !~ /\A(?:redis|valkey|auto)\z/;
     return { mode => 'auto', state => 'auto_unavailable', success => JSON::PP::true, version => 1 }
         if $mode eq 'auto';
-    my $server = $self->_available_binary($mode);
-    my $client;
-    for my $path (@{$self->{client_paths}->{$mode} // []}) {
-        next if !defined($path) || $path !~ m{\A/usr/(?:local/)?(?:s?bin)/\Q$mode\E-cli\z};
-        my $available;
-        if (ref($self->{binary_probe}) eq 'CODE') {
-            $available = eval { $self->{binary_probe}->($mode, $path) };
-        } else {
-            my @stat = lstat($path);
-            $available = @stat && S_ISREG($stat[2]) && $stat[4] == 0
-                && ($stat[2] & 0022) == 0 && -x $path;
-        }
-        if ($available) { $client = $path; last }
-    }
-    return { mode => $mode, state => defined($server) && defined($client) ? 'binaries_available' : 'binaries_missing',
+    my $ready = $self->_backend_pair_available($mode);
+    return { mode => $mode, state => $ready ? 'binaries_available' : 'binaries_missing',
         success => JSON::PP::true, version => 1 };
 }
 
@@ -1588,11 +1575,12 @@ sub _provision_locked {
         ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
     return _failure('backend_policy_required') if !defined($mode);
     my $backend = $mode;
+    my $resolution;
     if ($mode eq 'auto') {
         # Re-read trusted host evidence after the quota lock, immediately before
         # the new manifest and data tree are created. No existing manifest is
         # rewritten by a policy change.
-        my $resolution = eval { $self->{auto_backend_resolver}->resolve() };
+        $resolution = eval { $self->{auto_backend_resolver}->resolve() };
         my $status = ref($resolution) eq 'HASH' ? ($resolution->{status} // '') : '';
         return _failure('backend_auto_' . $status)
             if $status =~ /\A(?:unsupported|unknown|missing|incomplete|ambiguous)\z/;
@@ -1601,8 +1589,7 @@ sub _provision_locked {
         $backend = $resolution->{backend};
     }
     return _failure('backend_policy_required') if $backend !~ /\A(?:redis|valkey)\z/;
-    my $binary = $self->_available_binary($backend);
-    return _failure('backend_unavailable') if !defined($binary);
+    return _failure('backend_unavailable') if !$self->_backend_pair_available($backend, $resolution);
     my $settings = _preset_settings($preset);
     my $provider_decision = $self->{provider_policy}->provision_decision(
         $account,
@@ -1630,8 +1617,9 @@ sub _provision_locked {
         metrics_history_retention_days => 0 + $provider_decision->{instance_defaults}->{metrics_history_retention_days},
     };
 
-    # Policy and backend probes can take time; recheck immediately before the
-    # first directory is created, while the quota lock is still held.
+    # Quota evaluation can take time. Recheck both the selected programs
+    # and account identity under the lock before creating either directory.
+    return _failure('backend_unavailable') if !$self->_backend_pair_available($backend, $resolution);
     my $current_account = $self->_current_configure_account($account);
     return _failure('account_unavailable') if !defined($current_account);
     $account = $current_account;
@@ -4825,22 +4813,35 @@ sub _valid_config {
     return wantarray ? ($settings, $auth_secret, $canonical) : $settings;
 }
 
+# Keep the server-only lookup for existing manifests. A temporary CLI
+# outage must not make an already provisioned service disappear.
 sub _available_binary {
-    my ($self, $backend) = @_;
-    return undef if !defined($backend) || !exists($self->{binary_paths}->{$backend});
-    for my $path (@{$self->{binary_paths}->{$backend}}) {
-        next if !defined($path) || $path !~ m{\A/usr/(?:local/)?(?:s?bin)/(?:redis|valkey)-server\z};
-        my $available;
-        if (ref($self->{binary_probe}) eq 'CODE') {
-            $available = eval { $self->{binary_probe}->($backend, $path) };
-        } else {
-            my @stat = lstat($path);
-            $available = @stat && S_ISREG($stat[2]) && $stat[4] == 0
-                && ($stat[2] & 0022) == 0 && -x $path;
-        }
+    my ($self, $backend, $role) = @_;
+    $role //= 'server';
+    return undef if !defined($backend) || ref($backend) || $backend !~ /\A(?:redis|valkey)\z/
+        || $role !~ /\A(?:server|cli)\z/;
+    my $paths = $role eq 'server' ? $self->{binary_paths} : $self->{client_paths};
+    for my $path (@{$paths->{$backend} // []}) {
+        next if !defined($path) || ref($path)
+            || $path !~ m{\A/usr/(?:local/)?s?bin/\Q$backend-$role\E\z};
+        my $available = ref($self->{binary_probe}) eq 'CODE'
+            ? eval { $self->{binary_probe}->($backend, $path) }
+            : Orm::Broker::AutoBackendEvidence->trusted_executable($path);
         return $path if $available;
     }
     return undef;
+}
+
+sub _backend_pair_available {
+    my ($self, $backend, $resolution) = @_;
+    my $server = $self->_available_binary($backend);
+    my $client = $self->_available_binary($backend, 'cli');
+    return 0 if !defined($server) || !defined($client);
+    return 1 if !defined($resolution);
+    # An automatic choice authorizes only the exact paths whose package
+    # evidence matched the reviewed row, never a fallback in another prefix.
+    return ($resolution->{server_binary} // '') eq $server
+        && ($resolution->{client_binary} // '') eq $client;
 }
 
 sub _systemctl {

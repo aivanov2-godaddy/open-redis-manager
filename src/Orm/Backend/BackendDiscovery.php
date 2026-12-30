@@ -173,12 +173,31 @@ final class BackendDiscovery
     private function firstExecutable(array $paths): ?string
     {
         foreach ($paths as $path) {
-            if (is_file($path) && is_executable($path)) {
+            clearstatcache(true, $path);
+            if ($this->trustedExecutable($path)) {
                 return $path;
             }
         }
 
         return null;
+    }
+
+    // Only the fixed paths declared above reach this probe. Check every
+    // component before invoking a version probe from the privileged WHM page.
+    private function trustedExecutable(string $path): bool
+    {
+        $directory = '';
+        foreach (explode('/', dirname($path)) as $part) {
+            $directory = rtrim($directory, '/') . '/' . $part;
+            $stat = @lstat($directory);
+            if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0040000
+                || $stat['uid'] !== 0 || ($stat['mode'] & 0022) !== 0) {
+                return false;
+            }
+        }
+        $file = @lstat($path);
+        return is_array($file) && ($file['mode'] & 0170000) === 0100000
+            && $file['uid'] === 0 && ($file['mode'] & 0022) === 0 && is_executable($path);
     }
 
     /** @return array{value: ?string, status: string} */

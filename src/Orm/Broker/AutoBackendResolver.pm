@@ -92,8 +92,11 @@ sub resolve {
         for my $field (qw(server_binary client_binary server_version client_version package_manager package_name package_version package_state)) {
             $matches = 0 if !defined($row->{$field}) || $row->{$field} ne $entry->{$field};
         }
-        return { backend => $backend, reason => 'reviewed_host_package_pair', row_id => $row->{id}, status => 'ready' }
-            if $matches;
+        next if !$matches;
+        return {
+            backend => $backend, reason => 'reviewed_host_package_pair', row_id => $row->{id}, status => 'ready',
+            server_binary => $entry->{server_binary}, client_binary => $entry->{client_binary},
+        };
     }
     return _result('unsupported', 'package_pair_not_reviewed');
 }
@@ -208,6 +211,13 @@ sub public_status {
     }
     return { schema => 'orm-auto-backend-status-v1', resolution => $resolution->{status},
         backends => \%backends };
+}
+
+# Shared by explicit setup checks. File metadata alone does not establish
+# the host, version, or RPM evidence needed for automatic selection.
+sub trusted_executable {
+    my ($class, $path) = @_;
+    return _file_state($path) eq 'executable' && -x $path;
 }
 
 sub _file_state {

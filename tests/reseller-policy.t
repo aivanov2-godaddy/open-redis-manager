@@ -82,7 +82,7 @@ my $manager = Orm::Broker::InstanceManager->new(
     provider_policy => $provider_policy,
     expected_owner_uid => $<,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
-    binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },
+    binary_probe => sub { return $_[0] eq 'redis' && $_[1] =~ m{\A/usr/bin/redis-(?:server|cli)\z}; },
     policy => bless({}, 'Local::ResellerTestBackendPolicy'),
     systemctl_call => sub {
         my (@args) = @_;

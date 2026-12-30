@@ -395,7 +395,7 @@ $stateClass = match ($instanceStatus['state'] ?? null) {
 };
 $errorMessages = [
     'backend_policy_required' => 'Your hosting provider must select an installed backend before you can initialize a cache.',
-    'backend_unavailable' => 'The selected cache backend is not available right now. Contact your hosting provider.',
+    'backend_unavailable' => 'ORM could not verify the selected server and matching CLI. Ask your hosting provider to check the native package, then try again.',
     'backend_auto_unsupported' => 'Automatic backend selection is not supported on this host yet. Ask your hosting provider to choose an installed backend in WHM.',
     'backend_auto_unknown' => 'The hosting provider could not verify automatic backend prerequisites. No cache was initialized.',
     'backend_auto_missing' => 'No supported native cache backend was verified. Ask your hosting provider to install one and select it in WHM.',
@@ -583,9 +583,9 @@ try {
             <h4>Native service readiness</h4>
             <?php $nativeMode = $nativePolicy['mode'] ?? null; $nativeState = $nativePolicy['state'] ?? null; ?>
             <?php if ($nativeState === 'binaries_available'): ?>
-              <p class="orm-setup-status" role="status">Provider-selected backend: <strong><?= htmlspecialchars(ucfirst($nativeMode), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. Its server and CLI are available. Package policy is checked again during initialization.</p>
+              <p class="orm-setup-status" role="status">Provider-selected backend: <strong><?= htmlspecialchars(ucfirst($nativeMode), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. ORM will recheck both programs and your package limits when you initialize the cache.</p>
             <?php elseif ($nativeState === 'binaries_missing'): ?>
-              <p class="orm-setup-status" role="status">The provider-selected backend is missing a server or matching CLI. Ask your hosting administrator to repair the installation.</p>
+              <p class="orm-setup-status" role="status">ORM could not verify the selected server and matching CLI. Ask your hosting administrator to check the installation and permissions.</p>
             <?php elseif ($nativeState === 'auto_unavailable'): ?>
               <p class="orm-setup-status" role="status">Automatic backend selection is unavailable on this host. Ask your hosting administrator to select an installed backend in WHM.</p>
             <?php elseif ($nativeState === 'policy_required'): ?>

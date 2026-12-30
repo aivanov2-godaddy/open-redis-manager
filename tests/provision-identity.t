@@ -97,6 +97,66 @@ for my $case (
         "create no files or service for $label");
 }
 
+{
+    package Local::IdentityAutoResolver;
+    sub resolve { return { %{$_[0]} }; }
+}
+
+# The wizard observation is only guidance. Exercise provisioning
+# under the quota lock without creating an account or service.
+for my $backend (qw(redis valkey)) {
+    my $server = "/usr/sbin/$backend-server";
+    my $client = "/usr/bin/$backend-cli";
+    local $manager->{binary_paths} = { $backend => [$server] };
+    local $manager->{client_paths} = { $backend => [$client] };
+    my %installed = ($server => 1, $client => 1);
+    local $manager->{binary_probe} = sub { return $installed{$_[1]}; };
+    {
+        local $manager->{binary_probe} = sub { die "probe failed" if $_[1] eq $client; return 1; };
+        my ($result, $lock) = $acquire->(sub {}, $backend);
+        is($result->{error}, 'backend_unavailable', 'a failed CLI probe blocks new provisioning');
+        is($provider->{calls}, 0, 'skip the quota scan when a binary cannot be verified');
+    }
+    $backend_policy->{mode} = $backend;
+    is($manager->provider_backend_status()->{state}, 'binaries_available',
+        "$backend has a complete pair when the setup page loads");
+    for my $missing ($client, $server) {
+        local $installed{$missing} = 1;
+        my ($result, $lock) = $acquire->(sub { $installed{$missing} = 0 }, $backend);
+        is($result->{error}, 'backend_unavailable', "reject a missing $missing after the quota lock");
+        is($manager->provider_backend_status()->{state}, 'binaries_missing', 'updated setup agrees with the refusal');
+        ok(!defined(fileno($lock)) && !-e "$etc_root/fixture" && !-e "$data_root/fixture" && !$service_calls,
+            'release the quota lock without creating a partial instance');
+    }
+    {
+        local $installed{$client} = 1;
+        my ($result, $lock) = $acquire->(sub {
+            $provider->{on_decision} = sub { $installed{$client} = 0 };
+        }, $backend);
+        is($provider->{calls}, 1, 'initial check reached the package and quota decision');
+        is($result->{error}, 'backend_unavailable', 'reject a CLI lost while calculating reseller usage');
+        is($manager->_available_binary($backend), $server, 'server-only lookup survives a CLI outage');
+        ok(!defined(fileno($lock)) && !-e "$etc_root/fixture" && !-e "$data_root/fixture" && !$service_calls,
+            'a missing CLI at the write boundary leaves no partial state');
+    }
+    {
+        local $manager->{auto_backend_resolver} = bless {
+            status => 'ready', backend => $backend,
+            server_binary => $server, client_binary => $client,
+        }, 'Local::IdentityAutoResolver';
+        my ($result, $lock) = $acquire->(sub {
+            $provider->{on_decision} = sub {
+                $manager->{client_paths}->{$backend} = ["/usr/local/bin/$backend-cli"];
+                $installed{"/usr/local/bin/$backend-cli"} = 1;
+            };
+        }, 'auto');
+        is($provider->{calls}, 1, 'a synthetic reviewed pair reaches the policy decision');
+        is($result->{error}, 'backend_unavailable', 'auto cannot fall back to another executable after resolution');
+        ok(!defined(fileno($lock)) && !-e "$etc_root/fixture" && !-e "$data_root/fixture" && !$service_calls,
+            'refuse changed automatic paths without writing or starting a service');
+    }
+}
+
 my $prewrite_lock;
 my $prewrite_result;
 $resolver->{current} = { %{$account} };

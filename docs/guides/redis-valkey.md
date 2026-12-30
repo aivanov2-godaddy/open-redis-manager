@@ -8,6 +8,14 @@ Treat Redis and Valkey as distinct backend implementations behind a common manag
 
 Root WHM currently requires an explicit Redis or Valkey selection for new ORM-managed instances. The cPanel first-run wizard reports whether the selected backend's fixed-path server and client binaries are available and guides the administrator when prerequisites are missing. Existing installations retain their current backend during upgrade unless the administrator deliberately migrates them.
 
+### What happens when you initialize an instance
+
+WHM discovery and the cPanel wizard check for both the selected server and its command-line client. ORM searches the approved directories under `/usr` and `/usr/local` independently. For example, a server in `/usr/sbin` can use its matching client in `/usr/bin`. A Redis server requires `redis-cli` and a Valkey server requires `valkey-cli`. Both files must be executable, regular, root-owned files. ORM skips symbolic links and paths where a directory or executable is owned by another user or writable by group or others.
+
+If either program becomes unavailable during setup, the broker refuses new provisioning before it creates account directories or starts a service. Restore both programs using the operating system package manager, verify permissions and select **Check again** in cPanel. The broker rechecks both files under the quota lock after evaluating provider policy. Losing the CLI alone leaves existing instance manifests readable.
+
+### Automatic selection
+
 The root-owned policy reader accepts legacy version-1 explicit policies and version-2 modes. WHM writes version-1 policies for explicit selections so an older broker can read them during staged update or rollback. Auto-detect remains unavailable for provisioning until a host/package row is validated. The broker has a read-only RPM evidence collector, but the reviewed production matrix is empty. A manually supplied Auto-detect policy therefore blocks new native instances before account files are created. Existing instance manifests keep their recorded backend.
 
 The collector reads protected OS release identity, kernel architecture, fixed executable paths, matching server/CLI versions, and RPM ownership of both binaries. Commands have bounded output and a two-second timeout. Missing, linked, writable, ambiguous, or non-RPM evidence fails closed. It does not install packages or establish host support. A future host row must include reviewed OS ID/major/architecture, exact package state and version, and matching fixed server/CLI paths and versions. Resolution runs again inside the broker's provisioning lock; a WHM discovery response is never sufficient authorization. Issue #430 tracks disposable-host matrix validation, WHM selection, cPanel effective-choice display, and installed validation before Auto-detect can be offered.

@@ -841,7 +841,7 @@ my $manager = Orm::Broker::InstanceManager->new(
     backup_admission_call => sub { open(my $admission, '<', $maintenance_lock_path); return $admission },
     restore_state_timeout => 1,
     binary_paths => { redis => ['/usr/bin/redis-server'], valkey => ['/usr/bin/valkey-server'] },
-    binary_probe => sub { return $_[0] eq 'redis' && $_[1] eq '/usr/bin/redis-server'; },
+    binary_probe => sub { return $_[0] eq 'redis' && $_[1] =~ m{\A/usr/bin/redis-(?:server|cli)\z}; },
     metrics_probe => sub {
         push @metrics_calls, [@_];
         return $metrics_info;
