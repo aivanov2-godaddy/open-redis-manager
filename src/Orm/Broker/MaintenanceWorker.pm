@@ -299,6 +299,24 @@ sub _leader_fields {
     return { state => $fields[0], group => 0 + $fields[2], start => $fields[19] };
 }
 
+# FleetInventory rejects an obsolete job ID before touching the current scan.
+# A cursor mismatch also leaves it intact, but expiry and inventory changes
+# take precedence in the child. Keep only the already validated parent state
+# for those two precise rejections so the server can ACK the error normally.
+sub _rejected_stale_request {
+    my ($request, $previous, $error) = @_;
+    return 0 if !defined($previous) || !defined($request->{job_id}) || ref($request->{job_id})
+        || $request->{job_id} !~ /\A[a-f0-9]{32}\z/;
+    my $next = $request->{operation} eq 'fleet.maintenance.next';
+    return 0 if !$next && $request->{operation} ne 'fleet.maintenance.cancel';
+    return 0 if $next && !_bounded_integer($request->{after_scanned}, 10000);
+    return $error eq 'job_unavailable' if $request->{job_id} ne $previous->{job_id};
+    return 0 if !$next || $error ne 'invalid_request';
+    my $cursor = $request->{after_scanned};
+    return $cursor != $previous->{scanned}
+        && !($previous->{before_scanned} > 0 && $cursor == $previous->{before_scanned});
+}
+
 sub validate_reply {
     my ($class, $raw, $request, $previous) = @_;
     return undef if !defined($raw) || length($raw) > $MAX_REPLY_BYTES || $raw !~ /\n\z/;
@@ -309,6 +327,8 @@ sub validate_reply {
     if (!$value->{success}) {
         return undef if _keys($value) ne 'error,success,version'
             || !defined($value->{error}) || ref($value->{error}) || !$ALLOWED_FAILURE{$value->{error}};
+        return { raw => $raw, state => $previous }
+            if _rejected_stale_request($request, $previous, $value->{error});
         return { raw => $raw, state => undef, retire => 1 };
     }
     if ($request->{operation} eq 'fleet.maintenance.cancel') {

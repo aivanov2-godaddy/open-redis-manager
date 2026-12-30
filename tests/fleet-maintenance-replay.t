@@ -5,7 +5,8 @@ use File::Temp qw(tempdir);
 use JSON::PP ();
 use lib 'src';
 use Orm::Broker::FleetInventory;
-use Orm::Broker::Protocol qw(parse_request);
+use Orm::Broker::MaintenanceWorker;
+use Orm::Broker::Protocol qw(parse_request encode_response);
 
 # This exercises the real in-memory page state machine on both Windows and
 # Linux. The inventory and protected-directory check are synthetic so that
@@ -87,11 +88,56 @@ my $restarted = $inventory->maintenance_start();
 isnt($restarted->{job_id}, $fresh->{job_id},
     'Start after an advanced page starts over instead of skipping rows');
 is($restarted->{scanned}, 16, 'restarted job begins at its first page');
-is($inventory->maintenance_next($fresh->{job_id}, 16)->{error}, 'job_unavailable',
-    'old job cannot advance after restart');
+# Exercise the parent validator as well as the child inventory. A stale WHM
+# tab can still hold an old Next or Cancel after a different scan took over.
+my $parent;
+my $validate = sub {
+    my ($request, $reply) = @_;
+    my $frame = Orm::Broker::MaintenanceWorker->validate_reply(
+        encode_response($reply), $request, $parent);
+    die 'parent rejected fixture frame' unless $frame;
+    $parent = $frame->{state};
+    return $frame;
+};
+$validate->({ operation => 'fleet.maintenance.start' }, $restarted);
+my $replaced_id = $fresh->{job_id};
+for my $verb (qw(next cancel)) {
+    my $request = { operation => "fleet.maintenance.$verb", job_id => $replaced_id };
+    $request->{after_scanned} = 16 if $verb eq 'next';
+    my $failure = $verb eq 'next' ? $inventory->maintenance_next($replaced_id, 16)
+        : $inventory->maintenance_cancel($replaced_id);
+    is($failure->{error}, 'job_unavailable', "old $verb cannot affect a replacement scan");
+    my $rejected = $validate->($request, $failure);
+    is($rejected->{raw}, encode_response({ error => 'job_unavailable', success => JSON::PP::false, version => 1 }),
+        "old $verb cannot see the replacement page");
+    ok(!$rejected->{retire} && $parent && $parent->{raw} eq encode_response($restarted),
+        "old $verb leaves the active first page available for ACK and retry");
+}
+my $active_id = $restarted->{job_id};
+my $next_page = sub {
+    my ($cursor) = @_;
+    return $validate->({ operation => 'fleet.maintenance.next', job_id => $active_id, after_scanned => $cursor },
+        $inventory->maintenance_next($active_id, $cursor));
+};
+my $active_second = $next_page->(16);
+is($active_second->{state}->{scanned}, 32, 'the replacement scan can still advance');
+my $active_final = $next_page->(32);
+is($active_final->{state}->{scanned}, 34, 'the replacement scan finishes');
+my $audit_count = scalar @audit;
+for my $cursor (16, 35) {
+    my $rejected = $next_page->($cursor);
+    is($rejected->{raw}, encode_response({ error => 'invalid_request', success => JSON::PP::false, version => 1 }),
+        'out-of-window cursor receives only the fixed rejection');
+    ok(!$rejected->{retire} && $parent && $parent->{raw} eq $active_final->{raw},
+        'out-of-window cursor preserves the last verified page');
+}
+is($next_page->(32)->{raw}, $active_final->{raw}, 'lost final page still replays after rejected requests');
+is(scalar @audit, $audit_count, 'rejections and final-page replay do not repeat scan audits');
 
 $Local::ReplayInventory::TRUSTED = 0;
-is($inventory->maintenance_next($restarted->{job_id}, 0)->{error}, 'inventory_changed',
+my $changed = $next_page->(16);
+is_deeply($changed, { raw => encode_response({ error => 'inventory_changed', success => JSON::PP::false,
+    version => 1 }), state => undef, retire => 1 },
     'replay checks the protected inventory fingerprint');
 $Local::ReplayInventory::TRUSTED = 1;
 my $expiry = $inventory->maintenance_start();
