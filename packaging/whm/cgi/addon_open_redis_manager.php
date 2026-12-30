@@ -2343,7 +2343,8 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php if ($fleetPage['total'] > 0): ?>
         <?php if ($fleetPageCount > 0): ?>
         <p>Each row shows snapshots retained for that account. Migration is available for running Redis instances only. Stop all application writers before using it; service connections will be interrupted while the snapshot is validated and the backend is switched.</p>
-        <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes; older retained samples are stale. Missing or invalid samples are unknown and are never treated as zero. Advisory health uses the same four checks and thresholds as cPanel, but these direct-instance snapshots do not include hit/miss counters; that check is unknown. EA Podman containers and application connectivity are not scored.</p>
+        <p>Per-account usage comes from the last root-owned metrics snapshot. Fresh means sampled within 15 minutes. A score requires a running service, a fresh sample that matches the current service invocation and configuration file, and at least three verified checks. Missing or invalid samples are unknown and are never treated as zero.</p>
+        <p>WHM uses the same four checks as cPanel. The hit ratio requires at least 100 lookups. If an older broker omits the counters or there are too few lookups, the hit ratio stays unknown. The service, memory and client checks can still provide 3/4 coverage. EA Podman containers and application connectivity are not scored.</p>
         <?php endif; ?>
         <?php if ($fleetBatchMessage !== null): ?><p role="<?= $fleetBatchMessage['type'] === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($fleetBatchMessage['text'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
         <?php if ($fleetPageCount > 0): ?>
@@ -2368,7 +2369,17 @@ WHM::header('Open Redis Manager', 0, 0);
               <tr><td colspan="9"><p role="status">No displayed accounts match the selected state on this scanned page. Check another page or change the filter.</p></td></tr>
             <?php endif; ?>
             <?php foreach ($fleetPage['entries'] as $entry): ?>
-              <?php $healthGuidance = \Orm\Cpanel\HealthGuidance::buildForFleetEntry($entry); ?>
+              <?php
+              $healthGuidance = \Orm\Cpanel\HealthGuidance::buildForFleetEntry($entry);
+              if ($healthGuidance['sample_age_seconds'] === null) {
+                  $metricEvidence = 'unavailable';
+              } elseif ($entry['state'] !== 'running') {
+                  $metricEvidence = 'historical sample only';
+              } else {
+                  $metricEvidence = $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] <= 900
+                      && ($entry['usage']['generation'] ?? null) === 'verified' ? 'recent verified sample (up to 15 min)' : 'stale or unverified';
+              }
+              ?>
               <tr data-account="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" data-state="<?= htmlspecialchars($entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                 <th scope="row"><label><input type="checkbox" name="accounts[]" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" form="orm-fleet-batch-create"<?= $entry['state'] === 'running' ? '' : ' disabled' ?>> <?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> <span class="orm-visually-hidden">for batch snapshot</span></label><br><label><input type="checkbox" name="accounts[]" value="<?= htmlspecialchars($entry['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" form="orm-fleet-batch-restore"<?= $entry['state'] === 'running' && $entry['backups_available'] && $entry['backups'] !== [] ? '' : ' disabled' ?>> Select for batch restore</label></th>
                 <td><?= htmlspecialchars(ucfirst($entry['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
@@ -2396,7 +2407,7 @@ WHM::header('Open Redis Manager', 0, 0);
                       <?php else: ?>Unavailable — service or current metric evidence is insufficient<?php endif; ?>
                     </p>
                     <p>Service: <?= htmlspecialchars($entry['state'] === 'unhealthy' ? 'unverifiable' : $entry['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.
-                      Cache metrics: <?= $entry['usage']['state'] === 'fresh' && $healthGuidance['sample_age_seconds'] !== null && $healthGuidance['sample_age_seconds'] <= 900 && ($entry['usage']['generation'] ?? null) === 'verified' ? 'recent verified sample (up to 15 min)' : 'stale or unverified' ?>.
+                      Cache metrics: <?= $metricEvidence ?>.
                       Application connectivity: not checked.</p>
                     <p>Service and configuration generation:
                       <?php if (($entry['usage']['generation'] ?? null) === 'verified'): ?>matched to this sample<?php elseif (($entry['usage']['generation'] ?? null) === 'changed'): ?>changed since this sample<?php else: ?>unverified<?php endif; ?>.
