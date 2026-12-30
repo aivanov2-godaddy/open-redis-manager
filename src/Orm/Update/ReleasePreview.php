@@ -289,6 +289,441 @@ final class LocalReleaseDiscovery
     private const ROOT = '/var/cpanel/orm/updates/discovery';
     private const KEYS = '/etc/orm/release-keys';
     private const PACKAGE = '/usr/local/cpanel/3rdparty/orm';
+    private const CANDIDATES = '/var/cpanel/orm/updates/candidates';
+    private const LIFECYCLE_LOCK = '/run/lock/orm-lifecycle.lock';
+    private const MIN_FREE_BYTES = 1073741824;
+
+    /**
+     * Root CLI only. Publish a verified, immutable candidate directory. This
+     * never changes the manually staged bundle or queues an update.
+     * @return array{ok:bool,message:string,candidateId?:string}
+     */
+    public static function stageConfiguredCandidate(): array
+    {
+        $failure = ['ok' => false, 'message' => 'Candidate staging failed or is unavailable. No update was applied.'];
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return $failure;
+        }
+        $discoveryLock = $lifecycleLock = $archive = null;
+        $temporary = null;
+        $oldUmask = umask(0077);
+        try {
+            $config = self::readProtected('/etc/orm/release-feed.json', 1024, 0);
+            $feed = is_string($config) ? RemoteReleaseFeed::parseConfig($config) : null;
+            if ($feed === null || !self::privateDirectory(self::CANDIDATES)) {
+                return $failure;
+            }
+            $discoveryLock = self::openProtected(self::ROOT . '/lock', 0);
+            if (!is_resource($discoveryLock) || !RemoteReleaseFeed::tryLock($discoveryLock)) {
+                return $failure;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $version = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $index = self::readProtected(self::ROOT . '/release-index', SignedReleaseIndex::MAX_BYTES);
+            $indexSignature = self::readProtected(self::ROOT . '/release-index.sig', 16384);
+            $metadata = self::readProtected(self::ROOT . '/release.metadata', 8192);
+            $signature = self::readProtected(self::ROOT . '/release.sig', 16384);
+            $keys = self::trustedKeys();
+            if ($state === null || $version === null || $manifest === null || $index === null
+                || $indexSignature === null || $metadata === null || $signature === null || $keys === null) {
+                return $failure;
+            }
+            $version = rtrim($version, "\n");
+            if (!self::validManifest($manifest, $version)) {
+                return $failure;
+            }
+            $binding = SignedReleaseIndex::verifyCandidateMetadata(
+                $index, $indexSignature, $metadata, $signature, $keys, $version, 3,
+                $state['generation'], $state['sha256']
+            );
+            // Staging requires the exact index already recorded by discovery.
+            if (($binding['indexGeneration'] ?? null) !== $state['generation']
+                || !is_string($state['sha256']) || !is_string($binding['indexSha256'] ?? null)
+                || !hash_equals($state['sha256'], $binding['indexSha256'])) {
+                return $failure;
+            }
+            $id = self::candidateId($binding);
+            if ($id === null) {
+                return $failure;
+            }
+            if (!self::candidateInventoryAllows($id)) {
+                return $failure;
+            }
+            $destination = self::CANDIDATES . '/' . $id;
+            clearstatcache(true, $destination);
+            if (@lstat($destination) !== false) {
+                if (!self::candidateMatches($destination, $index, $indexSignature, $metadata, $signature, $binding)) {
+                    return $failure;
+                }
+            } else {
+                $incoming = self::CANDIDATES . '/.incoming-' . bin2hex(random_bytes(16));
+                if (!mkdir($incoming, 0700)) {
+                    return $failure;
+                }
+                $temporary = $incoming;
+                if (!self::privateDirectory($temporary)
+                    || !self::writePrivateFile($temporary . '/release-index', $index)
+                    || !self::writePrivateFile($temporary . '/release-index.sig', $indexSignature)
+                    || !self::writePrivateFile($temporary . '/release.metadata', $metadata)
+                    || !self::writePrivateFile($temporary . '/release.sig', $signature)) {
+                    return $failure;
+                }
+                $archive = @fopen($temporary . '/release.tar.gz', 'xb');
+                if (!is_resource($archive)
+                    || !self::reserveArchiveSpace($archive, $temporary . '/release.tar.gz', $binding['artifactSize'])
+                    || !RemoteReleaseFeed::downloadCandidateArchive(
+                        $feed, $archive, $binding['artifactSize'], $binding['artifactSha256']
+                    ) || !fflush($archive) || !function_exists('fsync') || !fsync($archive)) {
+                    return $failure;
+                }
+                fclose($archive);
+                $archive = null;
+            }
+
+            // The download does not hold the lifecycle lock. Bind the final
+            // verification to the same installed version and manifest under it.
+            $lifecycleLock = self::acquireLifecycleLock();
+            if (!is_resource($lifecycleLock)
+                || self::readProtected(self::PACKAGE . '/VERSION', 128) !== $version . "\n"
+                || self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0) !== $manifest
+                || !self::trustedPreviewToolchain($manifest)) {
+                return $failure;
+            }
+            $currentKeys = self::trustedKeys();
+            if ($currentKeys === null) {
+                return $failure;
+            }
+            $binding = SignedReleaseIndex::verifyCandidateMetadata(
+                $index, $indexSignature, $metadata, $signature, $currentKeys, $version, 3,
+                $state['generation'], $state['sha256']
+            );
+            if (self::candidateId($binding) !== $id) {
+                return $failure;
+            }
+            $source = $temporary ?? $destination;
+            if (!self::candidateMatches($source, $index, $indexSignature, $metadata, $signature, $binding)
+                || !self::verifyCandidateArchive($source, $version)) {
+                return $failure;
+            }
+            // Key provisioning can change while the archive preview runs.
+            // Re-read the protected trust set before publishing the candidate.
+            $freshKeys = self::trustedKeys();
+            if ($freshKeys === null || $freshKeys != $currentKeys) {
+                return $failure;
+            }
+            $freshBinding = SignedReleaseIndex::verifyCandidateMetadata(
+                $index, $indexSignature, $metadata, $signature, $freshKeys, $version, 3,
+                $state['generation'], $state['sha256']
+            );
+            if (self::candidateId($freshBinding) !== $id) {
+                return $failure;
+            }
+            if ($temporary !== null) {
+                if (!self::publishCandidateDirectory($temporary, $destination, self::syncDirectory(...),
+                    static fn (string $from, string $to): bool => rename($from, $to),
+                    static fn (string $path): bool => @lstat($path) !== false)) {
+                    return $failure;
+                }
+                $temporary = null;
+            } elseif (!self::syncDirectory(self::CANDIDATES)) {
+                return $failure;
+            }
+            return ['ok' => true, 'message' => 'Archive verified and staged privately. No conflict-free update was approved or applied.',
+                'candidateId' => $id];
+        } catch (\Throwable $error) {
+            return $failure;
+        } finally {
+            if (is_resource($archive)) {
+                fclose($archive);
+            }
+            if ($temporary !== null && self::privateDirectory($temporary)) {
+                foreach (['release-index', 'release-index.sig', 'release.metadata', 'release.sig', 'release.tar.gz'] as $name) {
+                    $path = $temporary . '/' . $name;
+                    if (is_file($path) && !is_link($path)) {
+                        @unlink($path);
+                    }
+                }
+                @rmdir($temporary);
+            }
+            if (is_resource($lifecycleLock)) {
+                fclose($lifecycleLock);
+            }
+            if (is_resource($discoveryLock)) {
+                fclose($discoveryLock);
+            }
+            umask($oldUmask);
+        }
+    }
+
+    /** @param array<string,mixed> $binding */
+    private static function candidateId(array $binding): ?string
+    {
+        if (($binding['ok'] ?? false) !== true || ($binding['metadataSignatureVerified'] ?? false) !== true
+            || !is_int($binding['artifactSize'] ?? null) || $binding['artifactSize'] < 1
+            || $binding['artifactSize'] > 134217728) {
+            return null;
+        }
+        foreach (['indexSha256', 'metadataSha256', 'signatureSha256', 'artifactSha256'] as $field) {
+            if (!is_string($binding[$field] ?? null) || !preg_match('/\A[a-f0-9]{64}\z/D', $binding[$field])) {
+                return null;
+            }
+        }
+        return hash('sha256', $binding['indexSha256'] . ':' . $binding['metadataSha256'] . ':' . $binding['signatureSha256']);
+    }
+
+    private static function privateDirectory(string $path): bool
+    {
+        if (!self::protectedDirectory($path)) {
+            return false;
+        }
+        $stat = @lstat($path);
+        return is_array($stat) && $stat['uid'] === 0 && $stat['gid'] === 0 && ($stat['mode'] & 07777) === 0700;
+    }
+
+    private static function candidateInventoryAllows(string $id, string $root = self::CANDIDATES): bool
+    {
+        if (!self::privateDirectory($root)) {
+            return false;
+        }
+        $count = 0;
+        $found = false;
+        foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $entry) {
+            $name = $entry->getFilename();
+            if (++$count > 8 || !preg_match('/\A[a-f0-9]{64}\z/D', $name)
+                || !self::privateDirectory($root . '/' . $name)) {
+                return false;
+            }
+            $found = $found || $name === $id;
+        }
+        return $found || $count < 8;
+    }
+
+    /**
+     * Allocate real filesystem blocks without changing the file's logical
+     * length. Unsupported filesystems and allocation failures stop staging.
+     * @param resource $file
+     */
+    private static function reserveArchiveSpace($file, string $path, int $size): bool
+    {
+        if (!is_resource($file) || $size < 1 || $size > 134217728 || !function_exists('proc_open')
+            || !is_executable('/usr/bin/fallocate') || !is_executable('/usr/bin/timeout')
+            || !self::hasFreeSpace(dirname($path), self::MIN_FREE_BYTES + $size)) {
+            return false;
+        }
+        $opened = fstat($file);
+        $named = @lstat($path);
+        if (!is_array($opened) || !is_array($named) || ($opened['mode'] & 0177777) !== 0100600
+            || $opened['uid'] !== 0 || $opened['nlink'] !== 1 || $opened['size'] !== 0
+            || $opened['dev'] !== $named['dev'] || $opened['ino'] !== $named['ino']) {
+            return false;
+        }
+        $process = proc_open([
+            '/usr/bin/timeout', '--signal=KILL', '30s', '/usr/bin/fallocate',
+            '--keep-size', '--length', (string) $size, '--', $path,
+        ], [
+            0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w'],
+        ], $pipes, '/', ['PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C']);
+        if (!is_resource($process) || proc_close($process) !== 0) {
+            return false;
+        }
+        clearstatcache(true, $path);
+        $after = @lstat($path);
+        return is_array($after) && $after['dev'] === $opened['dev'] && $after['ino'] === $opened['ino']
+            && (fstat($file)['size'] ?? -1) === 0 && self::hasFreeSpace(dirname($path), self::MIN_FREE_BYTES);
+    }
+
+    private static function hasFreeSpace(string $directory, int $required): bool
+    {
+        $available = @disk_free_space($directory);
+        return is_float($available) && $available >= $required;
+    }
+
+    private static function writePrivateFile(string $path, string $bytes): bool
+    {
+        $file = @fopen($path, 'xb');
+        if (!is_resource($file)) {
+            return false;
+        }
+        try {
+            return fwrite($file, $bytes) === strlen($bytes) && fflush($file)
+                && function_exists('fsync') && fsync($file);
+        } finally {
+            fclose($file);
+        }
+    }
+
+    private static function syncDirectory(string $path): bool
+    {
+        $directory = @fopen($path, 'rb');
+        if (!is_resource($directory)) {
+            return false;
+        }
+        try {
+            return function_exists('fsync') && fsync($directory);
+        } finally {
+            fclose($directory);
+        }
+    }
+
+    /**
+     * The caller holds the discovery and lifecycle locks. A failure after the
+     * rename leaves a complete candidate; a retry must verify it in place.
+     */
+    private static function publishCandidateDirectory(
+        string $temporary, string $destination, callable $sync, callable $rename, callable $exists
+    ): bool {
+        return !$exists($destination) && $sync($temporary) && $rename($temporary, $destination)
+            && $sync(dirname($destination));
+    }
+
+    /** @param array<string,mixed> $binding */
+    private static function candidateMatches(
+        string $directory, string $index, string $indexSignature, string $metadata, string $signature, array $binding
+    ): bool
+    {
+        if (!self::privateDirectory($directory)) {
+            return false;
+        }
+        $entries = [];
+        foreach (new \FilesystemIterator($directory, \FilesystemIterator::SKIP_DOTS) as $entry) {
+            $entries[] = $entry->getFilename();
+            if (count($entries) > 5) {
+                return false;
+            }
+        }
+        sort($entries);
+        if ($entries !== ['release-index', 'release-index.sig', 'release.metadata', 'release.sig', 'release.tar.gz']
+            || self::readProtected($directory . '/release-index', SignedReleaseIndex::MAX_BYTES, 0) !== $index
+            || self::readProtected($directory . '/release-index.sig', 16384, 0) !== $indexSignature
+            || self::readProtected($directory . '/release.metadata', 8192, 0) !== $metadata
+            || self::readProtected($directory . '/release.sig', 16384, 0) !== $signature) {
+            return false;
+        }
+        $file = self::openProtected($directory . '/release.tar.gz', 0);
+        if (!is_resource($file)) {
+            return false;
+        }
+        try {
+            $stat = fstat($file);
+            if (!is_array($stat) || $stat['gid'] !== 0 || $stat['size'] !== $binding['artifactSize']) {
+                return false;
+            }
+            $hash = hash_init('sha256');
+            $count = hash_update_stream($hash, $file, $binding['artifactSize'] + 1);
+            return $count === $binding['artifactSize'] && hash_equals($binding['artifactSha256'], hash_final($hash));
+        } finally {
+            fclose($file);
+        }
+    }
+
+    /** @return resource|null */
+    private static function acquireLifecycleLock()
+    {
+        // /run/lock may be a root-owned sticky directory. The lock itself must
+        // be an existing root:root single-link mode-0600 file.
+        $directory = dirname(self::LIFECYCLE_LOCK);
+        while (true) {
+            clearstatcache(true, $directory);
+            $stat = @lstat($directory);
+            if (!is_array($stat) || ($stat['mode'] & 0170000) !== 0040000 || $stat['uid'] !== 0
+                || (($stat['mode'] & 0022) !== 0 && ($stat['mode'] & 01000) === 0)) {
+                return null;
+            }
+            if ($directory === '/') {
+                break;
+            }
+            $directory = dirname($directory);
+        }
+        clearstatcache(true, self::LIFECYCLE_LOCK);
+        $before = @lstat(self::LIFECYCLE_LOCK);
+        if (!is_array($before) || ($before['mode'] & 0177777) !== 0100600
+            || $before['uid'] !== 0 || $before['gid'] !== 0 || $before['nlink'] !== 1) {
+            return null;
+        }
+        $file = @fopen(self::LIFECYCLE_LOCK, 'rb');
+        if (!is_resource($file)) {
+            return null;
+        }
+        $opened = fstat($file);
+        if (!is_array($opened) || $opened['dev'] !== $before['dev'] || $opened['ino'] !== $before['ino']
+            || !flock($file, LOCK_EX | LOCK_NB)) {
+            fclose($file);
+            return null;
+        }
+        clearstatcache(true, self::LIFECYCLE_LOCK);
+        $after = @lstat(self::LIFECYCLE_LOCK);
+        if (!is_array($after) || $after['dev'] !== $opened['dev'] || $after['ino'] !== $opened['ino']) {
+            fclose($file);
+            return null;
+        }
+        return $file;
+    }
+
+    private static function trustedPreviewToolchain(string $manifest): bool
+    {
+        $required = [
+            'packaging/preview-release.sh', 'packaging/lib.sh', 'packaging/release-lib.sh',
+            'packaging/inspect-release-archive.pl', 'packaging/release-required-files.txt',
+            'packaging/compare-release-preview.pl',
+        ];
+        $records = [];
+        foreach (explode("\n", $manifest) as $line) {
+            $fields = explode('|', $line);
+            if (count($fields) === 4) {
+                $records[$fields[3]] = [$fields[1], $fields[2]];
+            }
+        }
+        foreach ($required as $relative) {
+            $path = self::PACKAGE . '/' . $relative;
+            if (!isset($records[$path])) {
+                return false;
+            }
+            $file = self::openProtected($path);
+            if (!is_resource($file)) {
+                return false;
+            }
+            try {
+                $stat = fstat($file);
+                [$mode, $digest] = $records[$path];
+                if (!is_array($stat) || $stat['size'] > 8388608 || ($stat['mode'] & 07777) !== octdec($mode)) {
+                    return false;
+                }
+                $hash = hash_init('sha256');
+                if (hash_update_stream($hash, $file, 8388609) !== $stat['size']
+                    || !hash_equals($digest, hash_final($hash))) {
+                    return false;
+                }
+            } finally {
+                fclose($file);
+            }
+        }
+        return true;
+    }
+
+    private static function verifyCandidateArchive(string $directory, string $version): bool
+    {
+        if (!function_exists('proc_open') || !is_executable('/usr/bin/timeout') || !is_executable('/usr/bin/bash')) {
+            return false;
+        }
+        // The installed preview verifies the signature, size, digest and tar
+        // structure. Discard its potentially large comparison output.
+        $process = proc_open([
+            '/usr/bin/timeout', '--signal=KILL', '180s', '/usr/bin/bash',
+            self::PACKAGE . '/packaging/preview-release.sh',
+            $directory . '/release.metadata', $directory . '/release.sig', $directory . '/release.tar.gz',
+            self::KEYS, $version, self::PACKAGE . '/install-manifest',
+        ], [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['file', '/dev/null', 'w'],
+            2 => ['file', '/dev/null', 'w'],
+        ], $pipes, '/', [
+            'HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C',
+            'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        ]);
+        return is_resource($process) && proc_close($process) === 0;
+    }
 
     /** @param array<string,mixed> $server @return array<string,mixed> */
     public static function run(string $user, array $server, bool $verifyMetadata = false): array
@@ -319,25 +754,9 @@ final class LocalReleaseDiscovery
             if (!self::validManifest($manifest, $version)) {
                 return $unavailable;
             }
-            if (!self::protectedDirectory(self::KEYS)) {
+            $keys = self::trustedKeys();
+            if ($keys === null) {
                 return $unavailable;
-            }
-            $keys = [];
-            $entries = new \FilesystemIterator(self::KEYS, \FilesystemIterator::SKIP_DOTS);
-            $count = 0;
-            foreach ($entries as $entry) {
-                if (++$count > 64) {
-                    return $unavailable;
-                }
-                $name = $entry->getFilename();
-                if (!preg_match('/\A([a-z0-9][a-z0-9._-]{0,63})\.pem\z/D', $name, $match)) {
-                    continue;
-                }
-                $pem = self::readProtected(self::KEYS . '/' . $name, 16384);
-                if ($pem === null) {
-                    return $unavailable;
-                }
-                $keys[$match[1]] = $pem;
             }
             $result = SignedReleaseIndex::verify(
                 $index, $signature, $keys, $version, 3, $state['generation'], $state['sha256']
@@ -379,6 +798,167 @@ final class LocalReleaseDiscovery
                 fclose($lock);
             }
         }
+    }
+
+    /**
+     * Root CLI only. Fetch an index from an explicitly provisioned, pinned
+     * HTTPS origin. Nothing is installed, and no web request supplies a URL.
+     * @return array{ok:bool,message:string}
+     */
+    public static function fetchConfiguredIndex(bool $fetchMetadata = false): array
+    {
+        $failure = ['ok' => false, 'message' => 'Signed index retrieval failed or is not configured.'];
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return $failure;
+        }
+        $lock = null;
+        try {
+            $config = self::readProtected('/etc/orm/release-feed.json', 1024, 0);
+            $feed = is_string($config) ? RemoteReleaseFeed::parseConfig($config) : null;
+            if ($feed === null) {
+                return $failure;
+            }
+            $lock = self::openProtected(self::ROOT . '/lock', 0);
+            if ($lock === null || !RemoteReleaseFeed::tryLock($lock)) {
+                return $failure;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $version = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $keys = self::trustedKeys();
+            if ($state === null || $version === null || $manifest === null || $keys === null
+                || !self::validManifest($manifest, rtrim($version, "\n"))) {
+                return $failure;
+            }
+            $index = RemoteReleaseFeed::fetch($feed, false);
+            $signature = RemoteReleaseFeed::fetch($feed, true);
+            if ($index === null || $signature === null) {
+                return $failure;
+            }
+            $verified = SignedReleaseIndex::verify(
+                $index, $signature, $keys, rtrim($version, "\n"), 3, $state['generation'], $state['sha256']
+            );
+            if (($verified['ok'] ?? false) !== true) {
+                return $failure;
+            }
+            if (!self::publishVerifiedIndex($verified, $state, $index, $signature, self::replaceProtected(...))) {
+                return $failure;
+            }
+            if ($fetchMetadata) {
+                $metadataFailure = ['ok' => false, 'message' => 'The index was accepted, but candidate metadata could not be verified or published. No bundle was staged.'];
+                if (!self::retrieveCandidateMetadata($feed, $index, $signature, $keys, rtrim($version, "\n"),
+                    $verified, RemoteReleaseFeed::fetchCandidateMetadata(...), self::replaceProtected(...))) {
+                    return $metadataFailure;
+                }
+                return ['ok' => true, 'message' => 'Signed candidate metadata retrieved and verified. No bundle was staged or applied.'];
+            }
+            return ['ok' => true, 'message' => 'Signed index retrieved and verified. No release was applied.'];
+        } catch (\Throwable $error) {
+            return $failure;
+        } finally {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * The caller holds the discovery lock and has accepted the index and its
+     * generation. The fetcher accepts only the two fixed metadata resources.
+     * @param array<string,mixed> $verified
+     * @param array<string,string> $keys
+     */
+    private static function retrieveCandidateMetadata(
+        array $feed, string $index, string $signature, array $keys, string $version,
+        array $verified, callable $fetch, callable $replace
+    ): bool {
+        if (($verified['ok'] ?? false) !== true || ($verified['latestAdvertisedCompatible'] ?? null) === null
+            || !is_int($verified['generation'] ?? null) || !is_string($verified['indexSha256'] ?? null)) {
+            return false;
+        }
+        $metadata = $fetch($feed, false);
+        if (!is_string($metadata)) {
+            return false;
+        }
+        $metadataSignature = $fetch($feed, true);
+        if (!is_string($metadataSignature)) {
+            return false;
+        }
+        $binding = SignedReleaseIndex::verifyCandidateMetadata(
+            $index, $signature, $metadata, $metadataSignature, $keys, $version, 3,
+            $verified['generation'], $verified['indexSha256']
+        );
+        return self::publishVerifiedMetadata($binding, $metadata, $metadataSignature, $replace);
+    }
+
+    /**
+     * The caller must hold the discovery lock and supply a verified index.
+     * Advance rollback protection before either member of the pair. An
+     * interrupted pair is rejected by the normal signature check.
+     * @param array<string,mixed> $verified
+     * @param array<string,mixed> $state
+     */
+    private static function publishVerifiedIndex(
+        array $verified, array $state, string $index, string $signature, callable $replace
+    ): bool {
+        if (($verified['ok'] ?? false) !== true) {
+            return false;
+        }
+        if ($verified['generation'] !== $state['generation']) {
+            $next = json_encode([
+                'schema' => 'orm-index-state-v1',
+                'generation' => $verified['generation'],
+                'sha256' => $verified['indexSha256'],
+            ], JSON_UNESCAPED_SLASHES) . "\n";
+            if (!$replace('state', $next)) {
+                return false;
+            }
+        }
+        return $replace('release-index.sig', $signature) && $replace('release-index', $index);
+    }
+
+    /**
+     * The caller holds the discovery lock and has verified both files against
+     * the accepted index. A torn pair cannot pass the signed digest checks.
+     * @param array<string,mixed> $binding
+     */
+    private static function publishVerifiedMetadata(
+        array $binding, string $metadata, string $signature, callable $replace
+    ): bool {
+        if (($binding['ok'] ?? false) !== true || ($binding['metadataSignatureVerified'] ?? false) !== true
+            || !is_string($binding['metadataSha256'] ?? null) || !is_string($binding['signatureSha256'] ?? null)
+            || !hash_equals($binding['metadataSha256'], hash('sha256', $metadata))
+            || !hash_equals($binding['signatureSha256'], hash('sha256', $signature))) {
+            return false;
+        }
+        return $replace('release.sig', $signature) && $replace('release.metadata', $metadata);
+    }
+
+    /** @return array<string,string>|null */
+    private static function trustedKeys(): ?array
+    {
+        if (!self::protectedDirectory(self::KEYS)) {
+            return null;
+        }
+        $keys = [];
+        $entries = new \FilesystemIterator(self::KEYS, \FilesystemIterator::SKIP_DOTS);
+        $count = 0;
+        foreach ($entries as $entry) {
+            if (++$count > 64) {
+                return null;
+            }
+            $name = $entry->getFilename();
+            if (!preg_match('/\A([a-z0-9][a-z0-9._-]{0,63})\.pem\z/D', $name, $match)) {
+                continue;
+            }
+            $pem = self::readProtected(self::KEYS . '/' . $name, 16384);
+            if ($pem === null) {
+                return null;
+            }
+            $keys[$match[1]] = $pem;
+        }
+        return $keys;
     }
 
     /** @return null|array{generation:int,sha256:?string} */
@@ -484,6 +1064,14 @@ final class LocalReleaseDiscovery
 
     private static function replaceState(string $bytes): bool
     {
+        return self::replaceProtected('state', $bytes);
+    }
+
+    private static function replaceProtected(string $name, string $bytes): bool
+    {
+        if (!in_array($name, ['state', 'release-index', 'release-index.sig', 'release.metadata', 'release.sig'], true)) {
+            return false;
+        }
         $temporary = @tempnam(self::ROOT, '.state-');
         if (!is_string($temporary)) {
             return false;
@@ -503,7 +1091,7 @@ final class LocalReleaseDiscovery
             } finally {
                 fclose($file);
             }
-            if (!$synced || !chmod($temporary, 0600) || !rename($temporary, self::ROOT . '/state')) {
+            if (!$synced || !chmod($temporary, 0600) || !rename($temporary, self::ROOT . '/' . $name)) {
                 return false;
             }
             $directory = @fopen(self::ROOT, 'rb');

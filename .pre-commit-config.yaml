@@ -12,6 +12,12 @@ repos:
 
   - repo: local
     hooks:
+      - id: local-secret-scan-wrapper
+        name: Local secret scanner wrapper checks
+        entry: python tests/check-secrets-test.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-lint
         name: PHP syntax check
         entry: python bin/lint-php.py
@@ -218,6 +224,30 @@ repos:
       - id: php-local-release-discovery
         name: Root-only local release discovery checks
         entry: php tests/local-release-discovery.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-remote-release-feed
+        name: Remote release feed policy checks
+        entry: php tests/remote-release-feed.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-remote-release-transport
+        name: Remote release transport failure checks
+        entry: php tests/remote-release-transport.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-remote-release-metadata
+        name: Remote release candidate metadata checks
+        entry: php tests/remote-release-metadata.php
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: php-remote-release-staging
+        name: Remote release candidate staging checks
+        entry: php tests/remote-release-staging.php
         language: system
         pass_filenames: false
         always_run: true

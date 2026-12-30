@@ -49,7 +49,7 @@ $assert(ConnectionDetails::checkPhpRuntime('demo', $running, false,
 
 // Execute the generated CLI diagnostic with a local fake client. No socket,
 // credential store or application data is accessed by this fixture.
-$runCheck = static function (string $example, ?string $password): array {
+$runCheck = static function (string $example, ?string $password, bool $serverRequiresAuth = false): array {
     token_get_all($example, TOKEN_PARSE);
     $example = str_replace(
         ["!extension_loaded('redis') || !class_exists('Redis', false)", 'new Redis()'],
@@ -58,15 +58,20 @@ $runCheck = static function (string $example, ?string $password): array {
     );
     $fixture = <<<'PHP'
 class OrmTestRedis {
+    private bool $authenticated = false;
     public function connect(...$args): bool { return $args[1] === 0 && $args[2] === 1.0; }
-    public function auth(string $password): bool { return $password === 'fixture-password'; }
-    public function ping(): string { return 'PONG'; }
+    public function auth(string $password): bool { return $this->authenticated = $password === 'fixture-password'; }
+    public function ping(): string {
+        if (getenv('ORM_TEST_AUTH_REQUIRED') === '1' && !$this->authenticated) { throw new RuntimeException(); }
+        return 'PONG';
+    }
     public function close(): void {}
 }
 PHP;
     $example = substr_replace($example, "\n" . $fixture . "\n", strlen('<?php'), 0);
     $environment = getenv();
     unset($environment['ORM_REDIS_PASSWORD']);
+    $environment['ORM_TEST_AUTH_REQUIRED'] = $serverRequiresAuth ? '1' : '0';
     if ($password !== null) {
         $environment['ORM_REDIS_PASSWORD'] = $password;
     }
@@ -93,6 +98,16 @@ $assert($code !== 0 && str_contains($err, 'protected environment'), 'require a p
 $assert($code === 0 && !str_contains($out . $err, 'fixture-password'), 'never print the password on success');
 [$code, $out, $err] = $runCheck($checkUnknown, 'wrong-secret');
 $assert($code !== 0 && !str_contains($out . $err, 'wrong-secret'), 'never print the password on failure');
+[$code, $out, $err] = $runCheck($checkUnknown, null, false);
+$assert($code === 0 && str_contains($out, 'connection confirmed'), 'unknown AUTH can connect to an open fixture');
+[$code, $out, $err] = $runCheck($checkUnknown, null, true);
+$assert($code !== 0 && str_contains($err, 'could not be verified'), 'unknown AUTH cannot silently pass a protected fixture');
+[$code, $out, $err] = $runCheck($checkUnknown, 'fixture-password', true);
+$assert($code === 0 && !str_contains($out . $err, 'fixture-password'), 'unknown AUTH accepts a supplied valid password');
+[$code, $out, $err] = $runCheck($checkAuth, 'fixture-password', true);
+$assert($code === 0 && !str_contains($out . $err, 'fixture-password'), 'required AUTH authenticates before PING');
+[$code, $out, $err] = $runCheck($checkOff, 'fixture-password', true);
+$assert($code !== 0, 'disabled AUTH does not silently authenticate to a protected fixture');
 
 $details = ConnectionDetails::forAccount('demo', ['success' => true, 'state' => 'stopped']);
 $assert(is_array($details), 'provisioned stopped instance has connection details');
@@ -200,6 +215,20 @@ $podmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea
 $assert(is_array($podmanDetails) && $podmanDetails['auth_configured'] === null
     && $podmanDetails['authentication'] === 'unix_socket_permissions_auth_unknown',
     'Redis Podman AUTH is unknown to ORM rather than reported disabled');
+$assert(str_contains($podmanDetails['php_example'], "getenv('ORM_REDIS_PASSWORD')")
+    && str_contains($podmanDetails['php_example'], 'Verify container AUTH')
+    && str_contains($podmanDetails['node_example'], 'process.env.ORM_REDIS_PASSWORD || undefined')
+    && str_contains($podmanDetails['python_example'], 'os.environ.get("ORM_REDIS_PASSWORD")')
+    && str_contains($podmanDetails['wordpress_example'], "getenv('ORM_REDIS_PASSWORD')"),
+    'unknown container AUTH permits an explicitly supplied password without assuming it is disabled');
+$assert(str_contains($podmanDetails['laravel_example'], 'Set REDIS_PASSWORD')
+    && str_contains($podmanDetails['drupal_example'], "getenv('ORM_REDIS_PASSWORD')")
+    && str_contains($podmanDetails['symfony_example'], 'If container AUTH is required')
+    && str_contains($podmanDetails['magento_values'], 'Verify container AUTH'),
+    'all framework guidance identifies unassessed container AUTH');
+$assert(!str_contains($details['python_example'], 'ORM_REDIS_PASSWORD')
+    && !str_contains($details['node_example'], 'ORM_REDIS_PASSWORD'),
+    'verified disabled AUTH does not require a password');
 $assert(str_contains($podmanDetails['litespeed_example'], 'Password: verify container AUTH')
     && !str_contains($podmanDetails['litespeed_example'], 'Password: leave blank')
     && !str_contains($podmanDetails['litespeed_example'], 'ORM_REDIS_PASSWORD'),
@@ -338,5 +367,51 @@ $assert(str_contains($page, 'Cache-Control: no-store, private')
     && str_contains($page, 'window.addEventListener(\'pagehide\'')
     && str_contains($page, 'Copy the new Redis AUTH password'),
     'no-store the one-time response, clear it on page exit, and expose an explicit accessible copy action');
+
+// Execute generated client and Drupal snippets with a fake client and a
+// fixture-only environment. No Redis server or application data is accessed.
+final class OrmConnectionExampleFixture
+{
+    public array $calls = [];
+    public function connect(string $socket): void { $this->calls[] = ['connect', $socket]; }
+    public function auth(string $password): void { $this->calls[] = ['auth', $password]; }
+    public function select(int $database): void { $this->calls[] = ['select', $database]; }
+}
+$savedExamplePassword = getenv('ORM_REDIS_PASSWORD');
+$socket = '/home/demo/ea-podman.d/ea-redis62.demo.01/redis.sock';
+try {
+    foreach ([
+        [false, null, false], [false, '', false], [false, 'fixture-password', false],
+        [null, null, false], [null, '', false], [null, 'fixture-password', true],
+        [true, 'fixture-password', true],
+    ] as [$mode, $password, $expectAuth]) {
+        $password === null ? putenv('ORM_REDIS_PASSWORD') : putenv('ORM_REDIS_PASSWORD=' . $password);
+        $generated = ConnectionDetails::forSocket('demo', $socket, $mode);
+        $clientExample = str_replace('new Redis()', 'new OrmConnectionExampleFixture()', $generated['php_example']);
+        eval($clientExample);
+        $expected = [['connect', $socket]];
+        if ($expectAuth) { $expected[] = ['auth', 'fixture-password']; }
+        $expected[] = ['select', 0];
+        $assert($redis->calls === $expected, 'generated PHP client respects the AUTH state and environment');
+
+        $settings = [];
+        eval($generated['drupal_example']);
+        $expectedSettings = ['interface' => 'PhpRedis', 'host' => $socket, 'port' => 0, 'base' => 0];
+        if ($expectAuth) { $expectedSettings['password'] = 'fixture-password'; }
+        $assert($settings['redis.connection'] === $expectedSettings, 'generated Drupal settings respect the AUTH state and environment');
+    }
+    foreach ([null, ''] as $password) {
+        $password === null ? putenv('ORM_REDIS_PASSWORD') : putenv('ORM_REDIS_PASSWORD=');
+        $required = ConnectionDetails::forSocket('demo', $socket, true);
+        $settings = [];
+        $rejected = false;
+        try { eval($required['drupal_example']); } catch (RuntimeException) { $rejected = true; }
+        $assert($rejected && !isset($settings['redis.connection']['password']),
+            'generated Drupal settings reject a missing required password');
+    }
+} finally {
+    if ($savedExamplePassword === false) { putenv('ORM_REDIS_PASSWORD'); }
+    else { putenv('ORM_REDIS_PASSWORD=' . $savedExamplePassword); }
+}
 
 fwrite(STDOUT, "cPanel connection details checks passed: {$checks}\n");

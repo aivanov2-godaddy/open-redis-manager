@@ -142,6 +142,8 @@ sub allowed_target {
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php
         /usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php
+        /usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php
+        /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php
         /var/cpanel/apps/open_redis_manager.conf
     );
     return exists $allowed{$path};

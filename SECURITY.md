@@ -2,7 +2,25 @@
 
 ORM is an early prototype. It is not ready for installation as a privileged cPanel/WHM plugin.
 
-Pull requests and pushes run Gitleaks against their changed commits. The repository configuration extends the default rules with a check for committed SSH destinations, since test hostnames are environment-specific. The workflow redacts findings and disables PR comments, summaries, and uploaded reports so secrets are not copied into public review output. Run the same scanner locally before publishing changes when available.
+Run the local credential scan before publishing changes. The repository's
+Gitleaks configuration extends the default rules with a check for committed SSH
+destinations, since test hostnames are environment-specific. No GitHub Actions
+secret-scanning workflow is included in this repository.
+
+Install Gitleaks (tested with 8.30.1), then run
+
+```sh
+python scripts/check-secrets.py
+python scripts/check-secrets.py --history
+```
+
+The first command scans staged and unstaged tracked changes. Add new files to
+the Git index before scanning them. The second scans commits reachable from
+HEAD, including their history. The wrapper suppresses scanner output and writes
+no report. Exit 0 means no findings, 1 means potential credentials, and 2 means
+the scan could not complete. Review findings privately before publishing. Do not
+paste raw scanner output into issues or pull requests. The scan does not replace
+review of screenshots, binary files, or other material outside its scope.
 
 ## Reporting a vulnerability
 

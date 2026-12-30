@@ -81,7 +81,11 @@ final class ConnectionDetails
         }
         $phpExample = "\$redis = new Redis();\n"
             . '$redis->connect(' . var_export($socketPath, true) . ");\n"
-            . ($authConfigured ? "\$redis->auth(getenv('ORM_REDIS_PASSWORD'));\n" : '')
+            . ($authConfigured === true ? "\$redis->auth(getenv('ORM_REDIS_PASSWORD'));\n"
+                : ($authConfigured === null
+                    ? "// Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n"
+                        . "if ((\$password = getenv('ORM_REDIS_PASSWORD')) !== false && \$password !== '') {\n"
+                        . "    \$redis->auth(\$password);\n}\n" : ''))
             . "\$redis->select(0);\n";
         $phpCheck = <<<'PHP'
 <?php
@@ -126,20 +130,28 @@ PHP;
             '__SOCKET_PATH__' => var_export($socketPath, true),
             '__AUTH_MODE__' => var_export($authConfigured === null ? 'unknown' : ($authConfigured ? 'required' : 'off'), true),
         ]);
-        $nodeExample = "import { createClient } from 'redis';\n"
+        $nodeExample = ($authConfigured === null ? "// Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n" : '')
+            . "import { createClient } from 'redis';\n"
             . 'const client = createClient({ socket: { path: '
             . json_encode($socketPath, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)
-            . ' }' . ($authConfigured ? ', password: process.env.ORM_REDIS_PASSWORD' : '')
+            . ' }' . ($authConfigured === true ? ', password: process.env.ORM_REDIS_PASSWORD'
+                : ($authConfigured === null ? ', password: process.env.ORM_REDIS_PASSWORD || undefined' : ''))
             . " });\n"
             . "await client.connect();\n";
-        $pythonExample = ($authConfigured ? "import os\n" : '') . "import redis\n\n"
+        $pythonExample = ($authConfigured === null ? "# Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n" : '')
+            . ($authConfigured !== false ? "import os\n" : '') . "import redis\n\n"
             . 'client = redis.Redis(unix_socket_path=' . var_export($socketPath, true)
-            . ($authConfigured ? ', password=os.environ["ORM_REDIS_PASSWORD"]' : '') . ", db=0)\n"
+            . ($authConfigured === true ? ', password=os.environ["ORM_REDIS_PASSWORD"]'
+                : ($authConfigured === null ? ', password=os.environ.get("ORM_REDIS_PASSWORD") or None' : '')) . ", db=0)\n"
             . "client.ping()\n";
         $wordpressExample = "define( 'WP_REDIS_SCHEME', 'unix' );\n"
             . "define( 'WP_REDIS_PATH', " . var_export($socketPath, true) . " );\n"
             . "define( 'WP_REDIS_DATABASE', 0 );\n"
-            . ($authConfigured ? "define( 'WP_REDIS_PASSWORD', getenv('ORM_REDIS_PASSWORD') ?: 'replace_with_ORM_password' );\n" : '')
+            . ($authConfigured === true ? "define( 'WP_REDIS_PASSWORD', getenv('ORM_REDIS_PASSWORD') ?: 'replace_with_ORM_password' );\n"
+                : ($authConfigured === null
+                    ? "\$ormPassword = getenv('ORM_REDIS_PASSWORD');\n"
+                        . "if (\$ormPassword !== false && \$ormPassword !== '') {\n"
+                        . "    define( 'WP_REDIS_PASSWORD', \$ormPassword );\n}\n" : ''))
             . "define( 'WP_REDIS_PREFIX', 'replace_with_site_prefix:' );\n";
         $litespeedExample = "Method: Redis\n"
             . 'Host: ' . $socketPath . "\n"
@@ -161,7 +173,8 @@ PHP;
             . 'REDIS_HOST="' . $dotenvSocket . "\"\n"
             . "REDIS_PORT=0\n"
             . "REDIS_DB=0\n"
-            . ($authConfigured ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n" : '');
+            . ($authConfigured === true ? "REDIS_PASSWORD=\${ORM_REDIS_PASSWORD}\n"
+                : ($authConfigured === null ? "# Verify container AUTH. Set REDIS_PASSWORD through protected configuration if required.\n" : ''));
         $drupalExample = "\$settings['redis.connection']['interface'] = 'PhpRedis';\n"
             . "\$settings['redis.connection']['host'] = " . var_export($socketPath, true) . ";\n"
             . "\$settings['redis.connection']['port'] = 0;\n"
@@ -169,7 +182,12 @@ PHP;
             . ($authConfigured ? "\$ormRedisPassword = getenv('ORM_REDIS_PASSWORD');\n"
                 . "if (\$ormRedisPassword === false || \$ormRedisPassword === '') {\n"
                 . "    throw new \\RuntimeException('Redis password is not configured.');\n}\n"
-                . "\$settings['redis.connection']['password'] = \$ormRedisPassword;\n" : '');
+                . "\$settings['redis.connection']['password'] = \$ormRedisPassword;\n"
+                : ($authConfigured === null
+                    ? "// Verify container AUTH. Set ORM_REDIS_PASSWORD only if required.\n"
+                        . "\$ormRedisPassword = getenv('ORM_REDIS_PASSWORD');\n"
+                        . "if (\$ormRedisPassword !== false && \$ormRedisPassword !== '') {\n"
+                        . "    \$settings['redis.connection']['password'] = \$ormRedisPassword;\n}\n" : ''));
         // A base64 environment value keeps socket paths out of URL parsing and
         // preserves characters that Symfony's DSN host-array syntax cannot.
         $symfonyExample = "# Application environment\nORM_REDIS_SOCKET_BASE64=" . base64_encode($socketPath) . "\n\n"
@@ -179,7 +197,9 @@ PHP;
             . "services:\n    app.orm_redis_provider:\n        class: Redis\n"
             . "        factory: ['App\\Cache\\OrmRedisFactory', 'create']\n"
             . "        arguments:\n            - '%env(base64:ORM_REDIS_SOCKET_BASE64)%'\n"
-            . ($authConfigured ? "            - '%env(ORM_REDIS_PASSWORD)%'\n" : '');
+            . ($authConfigured === true ? "            - '%env(ORM_REDIS_PASSWORD)%'\n"
+                : ($authConfigured === null
+                    ? "            # If container AUTH is required, add '%env(ORM_REDIS_PASSWORD)%' as the second argument.\n" : ''));
         $symfonyFactory = <<<'PHP'
 <?php
 namespace App\Cache;
@@ -215,7 +235,8 @@ PHP;
             . "default_cache_database=0\n"
             . "page_cache_database=1 (if enabled)\n"
             . "session_database=2 (if enabled)\n"
-            . ($authConfigured ? "password=<paste the rotated ORM password>\n" : '');
+            . ($authConfigured === true ? "password=<paste the rotated ORM password>\n"
+                : ($authConfigured === null ? "# Verify container AUTH and set password in protected configuration if required.\n" : ''));
 
         return [
             'socket_path' => $socketPath,

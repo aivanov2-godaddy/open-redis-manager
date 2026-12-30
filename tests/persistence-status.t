@@ -25,7 +25,8 @@ use Orm::Broker::Server;
         my ($class, $account) = @_;
         return bless {
             account => $account, data_root => '/var/lib/orm-instances',
-            runtime => { databases => "databases\n8\n", save => "save\n\n", appendonly => "appendonly\nno\n" },
+            runtime => { databases => "databases\n8\n", save => "save\n\n", appendonly => "appendonly\nno\n",
+                keyspace => "# Keyspace\r\ndb0:keys=3,expires=1,avg_ttl=0\r\ndb6:keys=1,expires=0,avg_ttl=0\r\n" },
             service_state => 'running', socket_posture => 'verified',
         }, $class;
     }
@@ -107,12 +108,25 @@ my $matched = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
 ok($matched->{success} && $matched->{saved_databases} == 8
     && $matched->{live_databases} eq 'matched' && $matched->{live_scheduled_rdb} eq 'matched'
     && $matched->{live_aof} eq 'matched', 'verified live settings match the canonical saved configuration');
-is_deeply([map { $_->[2] . ' ' . $_->[3] . ' ' . $_->[4] } @{$manager->{commands}}],
-    ['CONFIG GET databases', 'CONFIG GET save', 'CONFIG GET appendonly'],
-    'send only three fixed read-only CONFIG GET requests');
+is_deeply([map { join(' ', @{$_}[2 .. $#{$_}]) } @{$manager->{commands}}],
+    ['CONFIG GET databases', 'CONFIG GET save', 'CONFIG GET appendonly', 'INFO keyspace'],
+    'send only fixed read-only configuration and keyspace summary requests');
+is($matched->{highest_populated_database}, 6, 'return only the highest populated index');
 my @keys = sort keys %{$matched};
-is_deeply(\@keys, [sort qw(backend live_aof live_databases live_scheduled_rdb sampled_at saved_databases service_state success username version)],
-    'return no path, keyspace, credential, config hash, process token, or raw command output');
+is_deeply(\@keys, [sort qw(backend highest_populated_database live_aof live_databases live_scheduled_rdb sampled_at saved_databases service_state success username version)],
+    'return no path, keys, credential, config hash, process token, or raw command output');
+for my $case (
+    ["# Keyspace\r\n", -1, 'empty section'],
+    ["# Keyspace\ndb0:keys=0,expires=0,avg_ttl=0\n", undef, 'zero key record'],
+    ["# Keyspace\ndb3:keys=2,expires=3,avg_ttl=0\n", undef, 'invalid expiry count'],
+    ["# Keyspace\ndb8:keys=1,expires=0,avg_ttl=0\n", undef, 'out of range index'],
+    ["# Keyspace\ndb1:keys=1,expires=0,avg_ttl=0\ndb1:keys=2,expires=0,avg_ttl=0\n", undef, 'duplicate index'],
+    ["# Keyspace\ndb1:keys=1,expires=0,avg_ttl=0", undef, 'truncated record'],
+    ["unexpected\n", undef, 'unrecognized section'],
+) {
+    my $actual = Orm::Broker::InstanceManager::_persistence_highest_database($case->[0], 8);
+    is($actual, $case->[1], $case->[2]);
+}
 
 $manager = Local::PersistenceManager->new($account);
 $manager->{runtime}->{databases} = "databases\n12\n";
@@ -137,6 +151,15 @@ my $restarted = $inventory->persistence_status('ormfixture');
 ok($restarted->{success} && $restarted->{live_databases} eq 'unknown'
     && $restarted->{live_scheduled_rdb} eq 'unknown' && $restarted->{live_aof} eq 'unknown',
     'a changed service generation invalidates live observations');
+ok(!exists($restarted->{highest_populated_database}), 'discard the sampled index after a service generation change');
+
+$manager = Local::PersistenceManager->new($account);
+$manager->{runtime}->{keyspace} = "# Keyspace\ndb2:keys=broken\n";
+$inventory = Orm::Broker::FleetInventory->new(resolver => $resolver, instance_manager => $manager);
+my $unknown_occupancy = $inventory->persistence_status('ormfixture');
+ok($unknown_occupancy->{success} && $unknown_occupancy->{live_databases} eq 'matched'
+    && !exists($unknown_occupancy->{highest_populated_database}),
+    'malformed keyspace information leaves occupancy unknown without discarding valid settings');
 
 $manager = Local::PersistenceManager->new($account);
 $manager->{socket_posture} = 'unexpected';
@@ -200,6 +223,17 @@ my $public = {
 my $public_frame = encode_response($public);
 is(Orm::Broker::Server::_validate_persistence_reply($public_frame, 'ormfixture'),
     $public_frame, 'broker forwards only a verified public persistence shape');
+ok(defined(Orm::Broker::Server::_validate_persistence_reply(
+    encode_response({ %{$public}, highest_populated_database => -1 }), 'ormfixture')),
+    'accept an empty observed keyspace summary');
+for my $invalid (-2, 8, '7', 'unknown', []) {
+    ok(!defined(Orm::Broker::Server::_validate_persistence_reply(
+        encode_response({ %{$public}, highest_populated_database => $invalid }), 'ormfixture')),
+        'reject an invalid keyspace summary');
+}
+ok(!defined(Orm::Broker::Server::_validate_persistence_reply(
+    encode_response({ %{$public}, live_databases => 'changed', highest_populated_database => 0 }), 'ormfixture')),
+    'reject a keyspace summary when the database count differs');
 ok(!Orm::Broker::Server::_validate_persistence_reply($public_frame, 'other'),
     'broker rejects a reply for a different account');
 ok(!Orm::Broker::Server::_validate_persistence_reply(

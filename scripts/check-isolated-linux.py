@@ -27,6 +27,8 @@ from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[1]
 ATTESTATION = Path("/run/orm-qa-disposable.json")
+# Bound a single disposable boot's authorization window even on slow emulators.
+ATTESTATION_MAX_AGE_SECONDS = 24 * 3600
 PURPOSE = "open-redis-manager-disposable-linux-quality"
 ACK = "I-VERIFIED-THIS-EMPTY-DISPOSABLE-ORM-QA-GUEST"
 GROUPS = {
@@ -155,6 +157,7 @@ EXCLUDED_SHELL_FIXTURES = (
 )
 LIVE_PERL_FIXTURE = "tests/podman-metrics-live.t"
 SUPPLEMENTAL_CASES = (
+    ("php", "tests/remote-release-tls.php"),
     ("python", "tests/packaging-fixture-identity.py", "--self-test"),
     ("python", "tests/cpanel-live-smoke.py", "--help"),
     ("python", "tests/cpanel-live-session-token-smoke.py", "--help"),
@@ -179,6 +182,10 @@ SUPPLEMENTAL_CASES = (
     ("python", "tests/whm-live-diagnostics-form-checks.py"),
     ("python", "tests/packaging-live-populated-data-uninstall.py", "--help"),
     ("python", "tests/packaging-live-populated-data-uninstall.py", "--self-test"),
+)
+# Root-only filesystem fixtures run only after the disposable-guest preflight.
+SUPPLEMENTAL_ROOT_CASES = (
+    ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
 )
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",
@@ -431,7 +438,7 @@ def attest(guest: str, head: str, tree: str) -> None:
         "head": head,
         "tree": tree,
         "issued_at": issued,
-        "expires_at": issued + 4 * 3600,
+        "expires_at": issued + ATTESTATION_MAX_AGE_SECONDS,
     }
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(ATTESTATION, flags, 0o600)
@@ -444,6 +451,13 @@ def attest(guest: str, head: str, tree: str) -> None:
         ATTESTATION.unlink(missing_ok=True)
         raise
     print(f"ATTESTED disposable {guest} guest for HEAD {head}; no fixture ran")
+
+
+def attestation_time_valid(data: dict, now: int) -> bool:
+    issued, expires = data.get("issued_at"), data.get("expires_at")
+    return (type(issued) is int and type(expires) is int
+            and now - ATTESTATION_MAX_AGE_SECONDS <= issued <= now < expires
+            and expires <= issued + ATTESTATION_MAX_AGE_SECONDS)
 
 
 def verify_attestation(guest: str, head: str, tree: str) -> None:
@@ -463,14 +477,12 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
     now = int(time.time())
     if (data["purpose"] != PURPOSE or data["guest"] != guest or data["head"] != head
             or data["tree"] != tree or data["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            or type(data["issued_at"]) is not int or type(data["expires_at"]) is not int
-            or not now - 4 * 3600 <= data["issued_at"] <= now
-            or not now < data["expires_at"] <= data["issued_at"] + 4 * 3600):
+            or not attestation_time_valid(data, now)):
         raise GateError("guest attestation is stale or does not bind this boot and source")
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -495,6 +507,11 @@ def require_commands() -> dict[str, str]:
     ).strip()
     if default != "8.1":
         raise GateError("default php must be PHP 8.1 for former Quality-job parity")
+    command(
+        "PHP TLS fixture capabilities",
+        ["php", "-r", "exit(extension_loaded('curl') && extension_loaded('openssl') && function_exists('proc_open') && defined('CURLOPT_CONNECT_TO') ? 0 : 1);"],
+        announce=False,
+    )
     return php_bins
 
 
@@ -794,6 +811,11 @@ def supplemental_cases() -> None:
             raise GateError(f"reviewed supplemental fixture missing: {path}")
         binary = sys.executable if language == "python" else "php"
         command(f"supplemental {path} {' '.join(arguments)}", [binary, path, *arguments], timeout=180)
+    for language, path, argument, marker in SUPPLEMENTAL_ROOT_CASES:
+        if language != "php" or not (ROOT / path).is_file():
+            raise GateError(f"reviewed root supplemental fixture missing: {path}")
+        command(f"isolated root supplemental {path}", ["php", path, argument], timeout=180,
+                env=safe_environment({marker: "1"}))
 
 
 def systemd_verification() -> None:

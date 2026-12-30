@@ -38,6 +38,10 @@ A number appears only when the sample is recent, the service is running, and bot
 
 EA Podman containers are outside this ORM-managed direct-instance table and receive no WHM advisory. The cPanel Podman view has separate ephemeral live metrics. The WHM page scans at most four verified account directories per request, so row advisories say nothing about unscanned accounts or whole-fleet health. Older brokers without generation evidence can still provide validated historical values but no number. Source-matched installed WHM validation, mixed backend coverage, and runtime-drift review remain open under issue #454.
 
+Expand a row's evidence details to see the individual checks, findings and
+recommended reviews. Recommendations are advisory and do not change services
+or settings.
+
 ## Implementation and verification
 
 The shared rules and score are implemented in [`HealthGuidance.php`](../../src/Orm/Cpanel/HealthGuidance.php) and rendered by the cPanel and WHM entry points. The cPanel tests are in [`cpanel-health-guidance.php`](../../tests/cpanel-health-guidance.php); the WHM adapter tests are in [`whm-health-guidance.php`](../../tests/whm-health-guidance.php), with page-render coverage in [`fleet-page-render.php`](../../tests/fleet-page-render.php). They exercise boundaries, coverage, reset or insufficient hit counters, stale/missing metrics, non-running state, Redis/Valkey, and older row shapes. An installed authenticated WHM capture on a source-matched disposable cPanel host remains open under [issue #454](https://github.com/aivanov2-godaddy/open-redis-manager/issues/454); local synthetic previews do not establish deployment support.

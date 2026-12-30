@@ -1898,6 +1898,15 @@ WHM::header('Open Redis Manager', 0, 0);
                 <?= htmlspecialchars($persistencePlan['consequence'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
                 This preview makes no changes. Database-count and persistence editing remain disabled.
               </p>
+              <?php if ($persistencePlan['occupancy'] !== null): ?>
+                <p role="status"><?php
+                  echo htmlspecialchars(match ($persistencePlan['occupancy']) {
+                      'populated' => 'At least one index that would be removed contained keys when sampled.',
+                      'none_observed' => 'No keys were observed in the indexes that would be removed.',
+                      default => 'The contents of the indexes that would be removed could not be established.',
+                  }, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                ?> Writers can change this immediately. A safe decrease still requires paused writers and a verified snapshot.</p>
+              <?php endif; ?>
               <?php if ($persistencePlan['policy'] !== null): ?>
                 <p role="status">Current package ceiling for new provisioning: <?= (int) $persistencePlan['policy']['ceiling'] ?> databases
                   (<?= htmlspecialchars($persistencePlan['policy']['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> mode).
@@ -2256,6 +2265,17 @@ WHM::header('Open Redis Manager', 0, 0);
                           <li><?= htmlspecialchars($checkLabel, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>: <?= htmlspecialchars($healthGuidance['checks'][$checkKey], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li>
                         <?php endforeach; ?>
                       </ul>
+                      <?php if ($healthGuidance['findings'] !== []): ?>
+                        <ul aria-label="Health recommendations">
+                          <?php foreach ($healthGuidance['findings'] as $finding): ?>
+                            <li>
+                              <strong><?= htmlspecialchars($finding['title'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>
+                              <p><?= htmlspecialchars($finding['detail'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                              <p><?= htmlspecialchars($finding['recommendation'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                            </li>
+                          <?php endforeach; ?>
+                        </ul>
+                      <?php endif; ?>
                       <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
                     </details>
                   </div>

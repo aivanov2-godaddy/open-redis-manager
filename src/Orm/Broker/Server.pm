@@ -999,6 +999,16 @@ sub _validate_persistence_reply {
             || $value->{policy_mode} !~ /\A(?:report-only|warn|enforce)\z/;
         $keys = join(',', sort grep { $_ ne 'policy_max_databases' && $_ ne 'policy_mode' } keys %{$value});
     }
+    if (exists($value->{highest_populated_database})) {
+        my $highest = $value->{highest_populated_database};
+        return undef if !defined($highest) || ref($highest)
+            || JSON::PP->new->encode([$highest]) !~ /\A\[(?:-1|[0-9]|1[0-5])\]\z/
+            || !defined($value->{saved_databases}) || ref($value->{saved_databases})
+            || $highest >= $value->{saved_databases}
+            || ($value->{live_databases} // '') ne 'matched' || ($value->{service_state} // '') ne 'running';
+        $keys = join(',', sort grep { $_ ne 'policy_max_databases' && $_ ne 'policy_mode'
+            && $_ ne 'highest_populated_database' } keys %{$value});
+    }
     return undef if $keys ne 'backend,live_aof,live_databases,live_scheduled_rdb,sampled_at,saved_databases,service_state,success,username,version'
         || !defined($value->{username}) || ref($value->{username})
         || $value->{username} ne $username

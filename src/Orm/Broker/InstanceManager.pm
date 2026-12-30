@@ -754,8 +754,8 @@ sub transport_status {
     };
 }
 
-# Root WHM inspection of configuration only. This never inspects keyspace data
-# or persistence files, and does not infer that any write is durable on disk.
+# Root WHM inspection of configuration and bounded keyspace counts. This never
+# reads key names, values, or persistence files, or infers write durability.
 sub persistence_status {
     my ($self, $account) = @_;
     return _failure('invalid_request') if !_valid_account($account);
@@ -783,6 +783,7 @@ sub _persistence_status_locked {
     return _failure('instance_unavailable') if !defined($config_generation);
 
     my %live = (databases => 'unknown', scheduled_rdb => 'unknown', aof => 'unknown');
+    my $highest_populated;
     my $process_generation = $before->{state} eq 'running' ? $self->_process_generation($current) : undef;
     if (defined($process_generation)
         && $self->_transport_socket_posture($current, $manifest->{socket}) eq 'verified') {
@@ -791,6 +792,10 @@ sub _persistence_status_locked {
             $live{databases} = $runtime->{databases} == $saved_databases ? 'matched' : 'changed';
             $live{scheduled_rdb} = $runtime->{scheduled_rdb} ? 'changed' : 'matched';
             $live{aof} = $runtime->{aof} ? 'changed' : 'matched';
+            if ($live{databases} eq 'matched') {
+                my $info = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'INFO', 'keyspace');
+                $highest_populated = _persistence_highest_database($info, $saved_databases);
+            }
         }
     }
     my $after_account = $self->_current_configure_account($current);
@@ -809,6 +814,7 @@ sub _persistence_status_locked {
         || !defined($process_generation)
         || ($self->_process_generation($after_account) // '') ne $process_generation) {
         %live = (databases => 'unknown', scheduled_rdb => 'unknown', aof => 'unknown');
+        $highest_populated = undef;
     }
     my $policy = eval { $self->{provider_policy}->effective_for($after_account) };
     my %policy_evidence;
@@ -820,6 +826,7 @@ sub _persistence_status_locked {
     }
     return {
         %policy_evidence,
+        (defined($highest_populated) ? (highest_populated_database => $highest_populated) : ()),
         backend => $manifest->{backend},
         live_aof => $live{aof}, live_databases => $live{databases},
         live_scheduled_rdb => $live{scheduled_rdb},
@@ -828,8 +835,30 @@ sub _persistence_status_locked {
     };
 }
 
-# Each fixed CONFIG GET pattern works with Redis 6.2 and Valkey. No key/value,
-# INFO keyspace, persistence file, or raw CLI output leaves this routine.
+# INFO keyspace contains counts only. Reject an unrecognized or incomplete section
+# instead of interpreting it as an empty database. This is a point-in-time hint.
+sub _persistence_highest_database {
+    my ($info, $count) = @_;
+    return undef if !defined($info) || ref($info) || length($info) > 4096
+        || !_is_integer($count) || $count < 1 || $count > 16
+        || $info !~ /\A# Keyspace\r?\n/ || $info !~ /\n\z/;
+    my @lines = split(/\r?\n/, $info, -1);
+    shift @lines;
+    pop @lines;
+    my %seen;
+    my $highest = -1;
+    for my $line (@lines) {
+        next if $line eq '';
+        return undef if $line !~ /\Adb(0|[1-9][0-9]?):keys=([0-9]{1,16}),expires=([0-9]{1,16}),avg_ttl=[0-9]{1,16}\z/;
+        my ($database, $keys, $expires) = (0 + $1, 0 + $2, 0 + $3);
+        return undef if $database >= $count || $seen{$database}++ || !$keys || $expires > $keys;
+        $highest = $database if $keys > 0 && $database > $highest;
+    }
+    return $highest;
+}
+
+# Each fixed CONFIG GET pattern works with Redis 6.2 and Valkey. The caller
+# separately summarizes INFO keyspace; raw output and key/value data stay private.
 sub _persistence_runtime_config {
     my ($self, $backend, $socket) = @_;
     return undef if !defined($backend) || $backend !~ /\A(?:redis|valkey)\z/
