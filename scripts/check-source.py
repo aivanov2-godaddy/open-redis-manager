@@ -52,6 +52,7 @@ PHP_CASES = (
     ("tests/release-apply-job.php",),
     ("tests/release-preview.php",),
     ("tests/whm-release-candidate-preview.php",),
+    ("tests/release-candidate-promotion.php",),
     ("tests/local-release-discovery.php",),
     ("tests/remote-release-feed.php",),
     ("tests/remote-release-transport.php",),

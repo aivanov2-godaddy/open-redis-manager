@@ -309,6 +309,129 @@ final class LocalReleaseDiscovery
     private const LIFECYCLE_LOCK = '/run/lock/orm-lifecycle.lock';
     private const MIN_FREE_BYTES = 1073741824;
 
+    /**
+     * Publish one verified candidate to the previously absent manual staging
+     * directory. This root CLI operation never submits or applies an update.
+     * @return array<string,mixed>
+     */
+    public static function promoteCandidate(string $id): array
+    {
+        $failure = ['ok' => false, 'message' => 'Candidate promotion refused or unavailable. No update was queued. Inspect protected staging before retrying.'];
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0
+            || !preg_match('/\A[a-f0-9]{64}\z/D', $id)) {
+            return $failure;
+        }
+        $discovery = $lifecycle = $queue = $archive = null;
+        $temporary = null;
+        $oldUmask = umask(0077);
+        try {
+            // All ORM publishers use discovery -> lifecycle -> queue order.
+            $discovery = self::openProtected(self::ROOT . '/lock', 0);
+            if (!is_resource($discovery) || !RemoteReleaseFeed::tryLock($discovery)
+                || !self::candidateInventoryAllows($id)) {
+                return $failure;
+            }
+            $lifecycle = self::acquireLifecycleLock();
+            if (!is_resource($lifecycle)) {
+                return $failure;
+            }
+            $root = dirname(self::CANDIDATES);
+            $destination = $root . '/staged';
+            if (!self::promotionRootReady($root) || @lstat($destination) !== false) {
+                return $failure;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $versionBytes = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $index = self::readProtected(self::ROOT . '/release-index', SignedReleaseIndex::MAX_BYTES, 0);
+            $indexSignature = self::readProtected(self::ROOT . '/release-index.sig', 16384, 0);
+            $metadata = self::readProtected(self::ROOT . '/release.metadata', 8192, 0);
+            $signature = self::readProtected(self::ROOT . '/release.sig', 16384, 0);
+            $keys = self::trustedKeys();
+            if ($state === null || $versionBytes === null || $manifest === null || $index === null
+                || $indexSignature === null || $metadata === null || $signature === null || $keys === null) {
+                return $failure;
+            }
+            $version = rtrim($versionBytes, "\n");
+            if (!self::validManifest($manifest, $version) || !self::trustedPreviewToolchain($manifest)) {
+                return $failure;
+            }
+            $binding = self::boundCandidate($id, $index, $indexSignature, $metadata, $signature, $keys, $version, $state);
+            $source = self::CANDIDATES . '/' . $id;
+            if ($binding === null || !self::candidateMatches($source, $index, $indexSignature, $metadata, $signature, $binding, false)) {
+                return $failure;
+            }
+            $incoming = $root . '/.promotion-' . bin2hex(random_bytes(16));
+            if (!@mkdir($incoming, 0700)) {
+                return $failure;
+            }
+            $temporary = $incoming;
+            if (!self::privateDirectory($temporary)
+                || !self::writePrivateFile($temporary . '/release.metadata', $metadata)
+                || !self::writePrivateFile($temporary . '/release.sig', $signature)) {
+                return $failure;
+            }
+            $archive = self::openProtected($source . '/release.tar.gz', 0);
+            if (!is_resource($archive) || !self::copyPromotionArchive($archive, $temporary . '/release.tar.gz', $binding)) {
+                return $failure;
+            }
+            fclose($archive);
+            $archive = null;
+            $output = self::candidatePreviewOutput($temporary, $version, true);
+            $preview = is_string($output) ? ReleasePreview::validateInstalledOutput($output, $version) : [];
+            if (!self::previewMatchesBinding($preview, $binding) || !ReleaseApplyJob::previewIsConflictFree($preview)) {
+                return $failure;
+            }
+            // Hold the queue only for the final publication, not archive verification.
+            $queue = ReleaseApplyJob::acquireIdlePromotionQueueLock();
+            if (!is_resource($queue)) {
+                return $failure;
+            }
+            $freshKeys = self::trustedKeys();
+            $fresh = $freshKeys === null ? null : self::boundCandidate(
+                $id, $index, $indexSignature, $metadata, $signature, $freshKeys, $version, $state
+            );
+            if ($fresh === null || $freshKeys != $keys
+                || self::readProtected(self::PACKAGE . '/VERSION', 128) !== $versionBytes
+                || self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0) !== $manifest
+                || !self::promotionRootReady($root, basename($temporary)) || @lstat($destination) !== false
+                || !self::syncDirectory($temporary) || !self::renameDirectoryNoReplace($temporary, $destination)) {
+                return $failure;
+            }
+            // After rename the complete bundle is present, even if parent sync fails.
+            $temporary = null;
+            if (!self::syncDirectory($root)) {
+                return $failure;
+            }
+            return ['ok' => true, 'candidateId' => $id, 'candidateVersion' => $preview['candidateVersion'],
+                'artifactSha256' => $preview['release']['artifactSha256'],
+                'previewPlanSha256' => $preview['previewPlanSha256'],
+                'message' => 'Candidate promoted to the fixed staging directory. Review a fresh WHM preview before separately applying.'];
+        } catch (\Throwable) {
+            return $failure;
+        } finally {
+            if (is_resource($archive)) {
+                fclose($archive);
+            }
+            if ($temporary !== null && self::privateDirectory($temporary)) {
+                foreach (['release.metadata', 'release.sig', 'release.tar.gz'] as $name) {
+                    $path = $temporary . '/' . $name;
+                    if (is_file($path) && !is_link($path)) {
+                        @unlink($path);
+                    }
+                }
+                @rmdir($temporary);
+            }
+            foreach ([$queue, $lifecycle, $discovery] as $lock) {
+                if (is_resource($lock)) {
+                    fclose($lock);
+                }
+            }
+            umask($oldUmask);
+        }
+    }
+
     /** @param array<string,mixed> $server @param array<string,mixed> $request @return array<string,mixed> */
     public static function listCandidates(string $user, array $server, array $request): array
     {
@@ -464,13 +587,13 @@ final class LocalReleaseDiscovery
             && ($preview['release']['artifactSha256'] ?? null) === ($binding['artifactSha256'] ?? null);
     }
 
-    private static function candidatePreviewOutput(string $directory, string $version): ?string
+    private static function candidatePreviewOutput(string $directory, string $version, bool $cliPromotion = false): ?string
     {
         if (!function_exists('proc_open') || !is_executable('/usr/bin/timeout') || !is_executable('/usr/bin/bash')) {
             return null;
         }
         $process = proc_open([
-            '/usr/bin/timeout', '--signal=KILL', '10s', '/usr/bin/bash',
+            '/usr/bin/timeout', '--signal=KILL', $cliPromotion ? '180s' : '10s', '/usr/bin/bash',
             self::PACKAGE . '/packaging/preview-release.sh',
             $directory . '/release.metadata', $directory . '/release.sig', $directory . '/release.tar.gz',
             self::KEYS, $version, self::PACKAGE . '/install-manifest',
@@ -487,6 +610,101 @@ final class LocalReleaseDiscovery
         fclose($pipes[1]);
         $status = proc_close($process);
         return $status === 0 && is_string($output) && strlen($output) <= 1048576 ? $output : null;
+    }
+
+    private static function promotionRootReady(string $root, ?string $ownTemporary = null): bool
+    {
+        if ($root !== dirname(self::CANDIDATES) || !self::privateDirectory($root)) {
+            return false;
+        }
+        $count = 0;
+        foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $entry) {
+            $name = $entry->getFilename();
+            if (++$count > 512 || str_starts_with($name, 'transaction.') || $name === 'maintenance.json') {
+                return false;
+            }
+            if (str_starts_with($name, '.promotion-')
+                && ($name !== $ownTemporary || !preg_match('/\A\.promotion-[a-f0-9]{32}\z/D', $name)
+                    || !self::privateDirectory($root . '/' . $name))) {
+                return false;
+            }
+            if ($name === 'maintenance.journal.json') {
+                $bytes = self::readProtected($root . '/' . $name, 65536, 0);
+                $journal = is_string($bytes) ? json_decode($bytes, true, 16) : null;
+                if (!is_array($journal) || ($journal['schema'] ?? null) !== 'orm-maintenance-journal-v1'
+                    || ($journal['phase'] ?? null) !== 'complete') {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** @param resource $source @param array<string,mixed> $binding */
+    private static function copyPromotionArchive($source, string $path, array $binding): bool
+    {
+        $size = $binding['artifactSize'] ?? null;
+        $digest = $binding['artifactSha256'] ?? null;
+        $stat = fstat($source);
+        if (!is_int($size) || $size < 1 || $size > 134217728 || !is_string($digest)
+            || !is_array($stat) || $stat['size'] !== $size || $stat['uid'] !== 0 || $stat['gid'] !== 0
+            || ($stat['mode'] & 0177777) !== 0100600 || $stat['nlink'] !== 1) {
+            return false;
+        }
+        $target = @fopen($path, 'xb');
+        if (!is_resource($target)) {
+            return false;
+        }
+        try {
+            return self::reserveArchiveSpace($target, $path, $size)
+                && self::copyPromotionBytes($source, $target, $size, $digest)
+                && fflush($target) && function_exists('fsync') && fsync($target);
+        } finally {
+            fclose($target);
+        }
+    }
+
+    /** @param resource $source @param resource $target */
+    private static function copyPromotionBytes($source, $target, int $size, string $digest): bool
+    {
+        if ($size < 1 || $size > 134217728 || !preg_match('/\A[a-f0-9]{64}\z/D', $digest)) {
+            return false;
+        }
+        $hash = hash_init('sha256');
+        $remaining = $size;
+        while ($remaining > 0) {
+            $chunk = fread($source, min(1048576, $remaining));
+            if (!is_string($chunk) || $chunk === '') {
+                return false;
+            }
+            hash_update($hash, $chunk);
+            $remaining -= strlen($chunk);
+            $offset = 0;
+            while ($offset < strlen($chunk)) {
+                $written = fwrite($target, substr($chunk, $offset));
+                if (!is_int($written) || $written < 1) {
+                    return false;
+                }
+                $offset += $written;
+            }
+        }
+        return fread($source, 1) === '' && hash_equals($digest, hash_final($hash));
+    }
+
+    private static function renameDirectoryNoReplace(string $from, string $to): bool
+    {
+        if (!function_exists('proc_open') || !is_executable('/usr/bin/perl') || !is_executable('/usr/bin/timeout')) {
+            return false;
+        }
+        // Linux renameat2(RENAME_NOREPLACE) is required. Never fall back to
+        // rename(), which could replace an existing empty directory.
+        $program = 'require "syscall.ph"; exit 1 unless defined &SYS_renameat2; '
+            . 'my ($from, $to) = @ARGV; exit 1 unless defined($from) && defined($to); '
+            . 'exit(syscall(&SYS_renameat2, -100, $from, -100, $to, 1) == 0 ? 0 : 1);';
+        $process = proc_open(['/usr/bin/timeout', '--signal=KILL', '5s', '/usr/bin/perl', '-e', $program, '--', $from, $to],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            $pipes, '/', ['PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C']);
+        return is_resource($process) && proc_close($process) === 0;
     }
 
     /**
