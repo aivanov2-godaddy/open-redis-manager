@@ -77,4 +77,6 @@ limit connection and idle waits to 1.5 seconds and disable reconnection and
 offline queuing. The [command queue](https://github.com/redis/node-redis/blob/redis%405.10.0/packages/client/lib/client/commands-queue.ts)
 limits the wait before a command is sent. The three-second deadline covers
 connection, authentication and the PING reply together. The check destroys
-the client on completion. Verify access from your own cPanel Node.js runtime.
+the client on completion. [Isolated client checks](../../validation/records/2026-12-30-node-cache-socket.md)
+covered Redis and Valkey, authentication failures and a silent socket.
+Verify access from your own cPanel Node.js runtime.
