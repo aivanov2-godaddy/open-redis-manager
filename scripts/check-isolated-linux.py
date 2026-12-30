@@ -27,6 +27,8 @@ from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[1]
 ATTESTATION = Path("/run/orm-qa-disposable.json")
+# Bound a single disposable boot's authorization window even on slow emulators.
+ATTESTATION_MAX_AGE_SECONDS = 24 * 3600
 PURPOSE = "open-redis-manager-disposable-linux-quality"
 ACK = "I-VERIFIED-THIS-EMPTY-DISPOSABLE-ORM-QA-GUEST"
 GROUPS = {
@@ -431,7 +433,7 @@ def attest(guest: str, head: str, tree: str) -> None:
         "head": head,
         "tree": tree,
         "issued_at": issued,
-        "expires_at": issued + 4 * 3600,
+        "expires_at": issued + ATTESTATION_MAX_AGE_SECONDS,
     }
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(ATTESTATION, flags, 0o600)
@@ -444,6 +446,13 @@ def attest(guest: str, head: str, tree: str) -> None:
         ATTESTATION.unlink(missing_ok=True)
         raise
     print(f"ATTESTED disposable {guest} guest for HEAD {head}; no fixture ran")
+
+
+def attestation_time_valid(data: dict, now: int) -> bool:
+    issued, expires = data.get("issued_at"), data.get("expires_at")
+    return (type(issued) is int and type(expires) is int
+            and now - ATTESTATION_MAX_AGE_SECONDS <= issued <= now < expires
+            and expires <= issued + ATTESTATION_MAX_AGE_SECONDS)
 
 
 def verify_attestation(guest: str, head: str, tree: str) -> None:
@@ -463,9 +472,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
     now = int(time.time())
     if (data["purpose"] != PURPOSE or data["guest"] != guest or data["head"] != head
             or data["tree"] != tree or data["boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            or type(data["issued_at"]) is not int or type(data["expires_at"]) is not int
-            or not now - 4 * 3600 <= data["issued_at"] <= now
-            or not now < data["expires_at"] <= data["issued_at"] + 4 * 3600):
+            or not attestation_time_valid(data, now)):
         raise GateError("guest attestation is stale or does not bind this boot and source")
 
 

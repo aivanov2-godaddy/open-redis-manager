@@ -84,6 +84,22 @@ def php_contract_inventory() -> None:
 def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
+    valid_time = state["attestation_time_valid"]
+    max_age = state["ATTESTATION_MAX_AGE_SECONDS"]
+    now = 1_800_000_000
+    for issued, expires, expected in (
+        (now, now + max_age, True),
+        (now - max_age + 1, now + 1, True),
+        (now - max_age, now, False),
+        (now + 1, now + 2, False),
+        (now, now + max_age + 1, False),
+        (now, now, False),
+        (True, now + 1, False),
+        (now, False, False),
+        (None, None, False),
+    ):
+        if valid_time({"issued_at": issued, "expires_at": expires}, now) is not expected:
+            raise SystemExit("disposable attestation time bounds failed")
     fixture_path = ROOT / "tests" / "isolated-linux-quality-contract.py"
     with mock.patch.object(state["os"], "chown", create=True) as chown:
         state["set_fixture_ownership"](fixture_path, 1234, 5678)

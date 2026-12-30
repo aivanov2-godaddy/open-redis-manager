@@ -144,14 +144,17 @@ python3.12 scripts/check-isolated-linux.py --run
 ```
 
 Attestation creates a root-only file bound to this boot, exact commit and
-tree, and a four-hour window. The runner refuses a dirty checkout or a stale
+tree, and a maximum 24-hour window. This allows bounded fault suites to finish
+on slow emulated guests. The runner refuses a dirty checkout or a stale
 attestation. It prints a final `QA_RESULT` line for each group with passed and
 failed command-step counts and detected TAP skips. The Perl and live groups
 reject TAP skips. The counters do not replace review of individual fixture
 assertions. Any failure means the gate has **not** passed. Keep raw logs private,
 discard the guest after failure, and rerun from a fresh disposable guest.
 
-The shell fixtures use synthetic roots in verified executable guest `/tmp` and,
+The shell fixtures generally use synthetic roots in verified executable guest
+`/tmp`. Retained recovery requires a private `/run` root and binds only its
+executable mock from `/tmp`. For
 for systemd verification, stage six reviewed executables under a
 fake `/usr/local/cpanel` inside the guest. The runner refuses any pre-existing
 cPanel directory and removes only those six files it staged. This is why a
