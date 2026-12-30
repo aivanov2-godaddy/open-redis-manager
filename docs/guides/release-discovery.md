@@ -156,6 +156,43 @@ Supply absolute canonical paths. The signing key must be an unencrypted RSA priv
 
 Use a new, strictly increasing generation for each publication. The validity window is 1–168 hours and is shortened to the earliest release metadata expiry. Keep the signing key offline, maintain a protected record of issued generations, and review the signed output before any publication. A successful build verifies the supplied archive's size and digest against signed metadata; use the release archive inspector and normal release review to establish its contents. Key custody, revocation and public origin approval remain separate operator decisions.
 
+## Explicit candidate promotion
+
+After reviewing a private candidate, a root operator may promote it into the
+existing updater's fixed staging location. Supply only the 64-character ID
+returned by staging or listed in WHM.
+
+```sh
+sudo /usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php --promote-candidate CANDIDATE_ID
+```
+
+Promotion requires the current signed index and metadata, current trusted keys,
+the matching installed version and verifier, a conflict-free file preview, and
+an idle update queue. It copies and hashes the signed archive into a private
+temporary directory, reserves disk space with `fallocate`, verifies the copy,
+and publishes the complete directory with Linux `renameat2` using
+`RENAME_NOREPLACE`. The system Perl must provide `syscall.ph` with
+`SYS_renameat2`. Unsupported systems fail closed. The command refuses any
+existing `staged` path, including an empty directory or symlink. It never
+overwrites a manually staged release. It does not retrieve network data,
+submit a job, apply files, or change services or account data.
+
+The discovery and lifecycle locks are held during verification, which has a
+180-second verifier limit. The queue lock is acquired without waiting for final
+publication. After success, request a fresh **Verify** preview in WHM and use
+the separate confirmation workflow if appropriate. WHM's own preview has a
+shorter timeout, so promotion does not guarantee WHM can preview a large bundle.
+
+An interruption before publication can leave a private `.promotion-*`
+directory under the updates root. Further promotion refuses to proceed while
+one exists. Stop promotion attempts, verify the protected discovery and lifecycle
+locks and inspect the directory's identity, ownership and bounded contents
+before moving an abandoned directory to protected quarantine. Do not remove
+anything by name alone. An interruption after rename or a parent-directory sync
+failure can leave a complete `staged` bundle. Inspect it using the normal signed
+preview before any further action. Promotion never automatically removes or
+replaces an existing staged bundle. The immutable source candidate is retained.
+
 ## Read-only WHM candidate preview
 
 The root-only WHM page can list private candidate IDs and preview one explicitly selected candidate. Requests use the existing authenticated WHM session and POST guard, with no-store responses. Listing alone does not verify a candidate. Preview rechecks the signed index and metadata against current trusted keys, the recorded index generation, installed version and immutable candidate contents. It runs the installed archive verifier and shows the verified file comparison, including conflicts. Candidates bound to an older index must be staged again from the current index before they can be previewed.

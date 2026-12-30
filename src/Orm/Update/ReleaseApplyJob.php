@@ -26,6 +26,30 @@ final class ReleaseApplyJob
     private const MAX_SYSTEMD_OUTPUT_BYTES = 65536;
     private const MAX_JOB_RECORDS = 100;
 
+    /**
+     * Hold the existing queue lock while publishing a candidate. The caller
+     * must release the returned handle. Never creates or changes a job record.
+     * @return resource|false
+     */
+    public static function acquireIdlePromotionQueueLock()
+    {
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0
+            || !self::prepareDirectories()) {
+            return false;
+        }
+        $lock = self::openQueueLock(true);
+        if (!is_resource($lock)) {
+            return false;
+        }
+        foreach (self::listJobs() as $job) {
+            if (in_array($job['state'] ?? 'invalid', ['invalid', 'queued', 'running', 'recovery_required'], true)) {
+                fclose($lock);
+                return false;
+            }
+        }
+        return $lock;
+    }
+
     /** @param array<string,mixed> $preview */
     public static function previewRequiresMaintenance(array $preview): bool
     {
@@ -689,7 +713,7 @@ final class ReleaseApplyJob
     }
 
     /** @return resource|false */
-    private static function openQueueLock()
+    private static function openQueueLock(bool $nonblocking = false)
     {
         $existing = @lstat(self::LOCK_PATH);
         if ($existing !== false && (!is_array($existing) || (($existing['mode'] & 0170000) !== 0100000)
@@ -706,7 +730,7 @@ final class ReleaseApplyJob
         $path = @lstat(self::LOCK_PATH);
         if (!is_array($opened) || !is_array($path) || $opened['dev'] !== $path['dev'] || $opened['ino'] !== $path['ino']
             || $path['uid'] !== 0 || $path['nlink'] !== 1 || ($path['mode'] & 0777) !== 0600
-            || !flock($handle, LOCK_EX)) {
+            || !flock($handle, LOCK_EX | ($nonblocking ? LOCK_NB : 0))) {
             fclose($handle);
             return false;
         }

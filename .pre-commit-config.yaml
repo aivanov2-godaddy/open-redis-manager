@@ -233,6 +233,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-release-candidate-promotion
+        name: Release candidate promotion checks
+        entry: php tests/release-candidate-promotion.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-local-release-discovery
         name: Root-only local release discovery checks
         entry: php tests/local-release-discovery.php

@@ -56,6 +56,7 @@ namespace {
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/SignedReleaseIndex.php';
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/RemoteReleaseFeed.php';
     require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleasePreview.php';
+    require '/usr/local/cpanel/3rdparty/orm/src/Orm/Update/ReleaseApplyJob.php';
 
     $assert = static function (bool $ok, string $step): void {
         if (!$ok) { throw new RuntimeException('Fixture failed at ' . $step . '.'); }
@@ -145,6 +146,43 @@ namespace {
     } finally {
         $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'candidate tamper cleanup');
     }
+    // Preserve the length so the real verifier must reject the digest rather
+    // than relying on the candidate inventory's size check.
+    $corrupted = $archive;
+    $corrupted[0] = $corrupted[0] ^ "\x01";
+    $assert(file_put_contents($archivePath, $corrupted) === strlen($archive), 'same-length corruption setup');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'same-length preview rejection');
+        $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'same-length restaging rejection');
+    } finally {
+        $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'same-length corruption cleanup');
+    }
+    // Separate open file descriptions contend for the same nonblocking locks.
+    foreach ([$discovery . '/lock', '/run/lock/orm-lifecycle.lock'] as $lockPath) {
+        $held = fopen($lockPath, 'rb');
+        $assert(is_resource($held) && flock($held, LOCK_EX | LOCK_NB), 'fixture lock acquisition');
+        try {
+            if ($lockPath === $discovery . '/lock') {
+                $assert(!LocalReleaseDiscovery::listCandidates('root', $post, $list)['ok'], 'discovery lock listing rejection');
+            }
+            $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'contended preview rejection');
+            $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'contended staging rejection');
+        } finally {
+            fclose($held);
+        }
+    }
+    // Revoking the only trusted fixture key must invalidate an already staged candidate.
+    $keyPath = '/etc/orm/release-keys/fixture.pem';
+    $revokedPath = '/fixture/revoked.pem';
+    $assert(rename($keyPath, $revokedPath), 'fixture key revocation');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'revoked key preview rejection');
+        $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'revoked key staging rejection');
+    } finally {
+        $assert(rename($revokedPath, $keyPath), 'fixture key restoration');
+    }
+    $assert(LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'preview after fixture recovery');
+    $assert(LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'staging after fixture recovery');
     $assert(scandir($updates) === $updateEntries
         && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
         && $GLOBALS['fixtureRequests'] === $requests, 'WHM preview remains read-only');
@@ -157,5 +195,91 @@ namespace {
         file_put_contents($tool, $original);
     }
     $assert(!file_exists('/var/cpanel/orm/updates/staged'), 'manual staging untouched');
+    // Promotion is confined to this private chroot. Its fixed parent must be
+    // private just as it is after installation on a supported host.
+    $assert(chmod($updates, 0700), 'private promotion parent');
+    $id = $result['candidateId'];
+    $staged = $updates . '/staged';
+    $assert(mkdir($staged, 0700), 'existing staging fixture');
+    $assert(file_put_contents($staged . '/sentinel', 'fixture') === 7, 'existing staging sentinel');
+    try {
+        $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok']
+            && file_get_contents($staged . '/sentinel') === 'fixture', 'existing staging not overwritten');
+    } finally {
+        unlink($staged . '/sentinel');
+        rmdir($staged);
+    }
+    // A changed installed file produces a real comparison conflict.
+    $installedFile = '/usr/local/cpanel/3rdparty/orm/src/Orm/Security/SessionRequestGuard.php';
+    $installedBytes = file_get_contents($installedFile);
+    $assert(is_string($installedBytes) && file_put_contents($installedFile, $installedBytes . "\nfixture conflict\n") !== false,
+        'conflicting installed file setup');
+    try {
+        $conflict = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
+        $assert($conflict['ok'] && $conflict['summary']['conflict'] > 0, 'real preview conflict');
+        $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok'], 'conflicting promotion rejected');
+    } finally {
+        $assert(file_put_contents($installedFile, $installedBytes) === strlen($installedBytes), 'installed file restoration');
+    }
+    foreach ([$discovery . '/lock', '/run/lock/orm-lifecycle.lock'] as $lockPath) {
+        $held = fopen($lockPath, 'rb');
+        $assert(is_resource($held) && flock($held, LOCK_EX | LOCK_NB), 'promotion lock setup');
+        try {
+            $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok'], 'contended promotion rejected');
+        } finally {
+            fclose($held);
+        }
+    }
+    $queue = \Orm\Update\ReleaseApplyJob::acquireIdlePromotionQueueLock();
+    $assert(is_resource($queue), 'promotion queue lock setup');
+    try {
+        $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok'], 'contended queue promotion rejected');
+    } finally {
+        fclose($queue);
+    }
+    $assert(rename($keyPath, $revokedPath), 'promotion key revocation');
+    try {
+        $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok'], 'revoked key promotion rejected');
+    } finally {
+        $assert(rename($revokedPath, $keyPath), 'promotion key restoration');
+    }
+    $assert(!file_exists($staged) && glob($updates . '/.promotion-*') === [], 'failed promotions cleaned up');
+    // Run the installed root CLI as well as the direct method rejection paths.
+    // All arguments and extension paths come from this private fixture.
+    $promoteCli = static function (string $candidateId) use ($assert): array {
+        $assert(PHP_BINARY === '/usr/bin/php' && preg_match('/\A[a-f0-9]{64}\z/D', $candidateId) === 1,
+            'promotion CLI arguments');
+        $extensions = json_decode(file_get_contents('/fixture/php-extensions.json'), true, 8, JSON_THROW_ON_ERROR);
+        $argv = ['/usr/bin/timeout', '--signal=KILL', '60s', '/usr/bin/php', '-n'];
+        foreach ($extensions as $extension) {
+            $argv[] = '-d';
+            $argv[] = 'extension=' . $extension;
+        }
+        array_push($argv, '/usr/local/cpanel/3rdparty/orm/bin/orm-release-discover.php', '--promote-candidate', $candidateId);
+        $process = proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'],
+            2 => ['file', '/dev/null', 'w']], $pipes, '/', ['PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C']);
+        $assert(is_resource($process), 'promotion CLI launch');
+        $output = stream_get_contents($pipes[1], 1048577);
+        fclose($pipes[1]);
+        $status = proc_close($process);
+        $assert(is_string($output) && strlen($output) <= 1048576, 'bounded promotion CLI output');
+        return [$status, json_decode($output, true, 8, JSON_THROW_ON_ERROR)];
+    };
+    [$status, $promoted] = $promoteCli($id);
+    $assert($status === 0, 'promotion CLI success exit');
+    $assert($promoted['ok'] && $promoted['candidateId'] === $id && $promoted['artifactSha256'] === $artifactHash
+        && $promoted['previewPlanSha256'] === $previewed['previewPlanSha256'], 'verified candidate promotion');
+    $assert(scandir($staged) === ['.', '..', 'release.metadata', 'release.sig', 'release.tar.gz']
+        && file_get_contents($staged . '/release.metadata') === $metadata
+        && file_get_contents($staged . '/release.sig') === $signature
+        && hash_file('sha256', $staged . '/release.tar.gz') === $artifactHash, 'promoted bundle content');
+    $assert(!LocalReleaseDiscovery::promoteCandidate($id)['ok']
+        && hash_file('sha256', $staged . '/release.tar.gz') === $artifactHash, 'repeat promotion refused');
+    [$status, $refused] = $promoteCli($id);
+    $assert($status !== 0 && !$refused['ok'] && hash_file('sha256', $staged . '/release.tar.gz') === $artifactHash,
+        'promotion CLI refuses existing staging');
+    $assert(glob($updates . '/jobs/*.json') === []
+        && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
+        && $GLOBALS['fixtureRequests'] === $requests, 'promotion does not apply or queue');
     echo "Isolated staging driver passed.\n";
 }
