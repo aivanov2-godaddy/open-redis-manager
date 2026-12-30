@@ -31,6 +31,7 @@ namespace Orm\Cpanel {
         public static array $supportCalls = [];
         public static array $transportCalls = [];
         public static int $transportSampleAge = 0;
+        public static array $transportOverrides = [];
         public static array $persistenceCalls = [];
         public static int $persistenceSampleAge = 0;
         public static bool $persistenceDrift = true;
@@ -170,11 +171,12 @@ namespace Orm\Cpanel {
         public function providerEventQueueStatus(): ?array { return null; }
         public function requestFleetTransportStatus(string $username): ?array {
             self::$transportCalls[] = $username;
-            return [
+            return self::$transportOverrides + [
                 'backend' => 'valkey', 'config_auth' => 'enabled',
                 'config_socket' => 'private_unix', 'config_plaintext_port' => 'disabled',
                 'live_auth' => 'enabled', 'live_socket' => 'responding',
-                'live_plaintext_port' => 'disabled', 'sampled_at' => time() - self::$transportSampleAge,
+                'live_plaintext_port' => 'disabled', 'live_tls_port' => 'disabled',
+                'sampled_at' => time() - self::$transportSampleAge,
                 'service_state' => 'running', 'success' => true,
                 'username' => $username, 'version' => 1,
             ];
@@ -374,8 +376,10 @@ namespace {
         }
         echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ORM WHM transport status synthetic preview</title>';
         echo $styles[0];
-        echo '<style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
-        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p>', $card[0], '</body></html>', "\n";
+        echo '<style>body{margin:0;padding:clamp(12px,3vw,40px);background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body>';
+        $snapshot = preg_replace('/<time datetime="[^"]+">[^<]+<\/time>/',
+            '<time datetime="2026-01-15T12:00:00Z">2026-01-15 12:00:00 UTC</time>', $card[0], 1);
+        echo '<p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p>', $snapshot, '</body></html>', "\n";
         exit(0);
     }
 
@@ -597,14 +601,40 @@ namespace {
     $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture']
         && str_contains($transport, 'Direct-instance transport and AUTH status')
         && str_contains($transport, 'Valkey')
-        && str_contains($transport, 'The verified account socket responds and reports plaintext port 0')
-        && str_contains($transport, 'TLS TCP port</th><td>Not assessed</td><td>Unknown</td>')
+        && str_contains($transport, 'reported zero for both plaintext and TLS ports')
+        && str_contains($transport, 'TLS TCP port</th><td>No TLS port directive</td><td>Socket endpoint reports tls-port 0</td>')
         && !str_contains($transport, 'No CSF or host firewall change')
         && str_contains($transport, 'EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong>'),
         'render one root-only direct-instance status with separate EA Podman coverage');
     $assert(!str_contains($transport, 'redis.sock') && !str_contains($transport, 'requirepass')
         && !str_contains($transport, 'must-not-appear'),
         'do not render a socket path or secret in transport status');
+    foreach ([
+        ['live_tls_port', 'unexpected', 'Unexpected nonzero TLS port'],
+        ['live_plaintext_port', 'unexpected', 'Unexpected nonzero plaintext port'],
+        ['live_socket', 'unexpected', 'Unexpected path'],
+        ['live_auth', 'disabled', 'Unauthenticated PING accepted'],
+        ['live_tls_port', 'unknown', 'TLS port directive</td><td>Unknown'],
+        ['live_plaintext_port', 'unknown', 'Disabled (port 0)</td><td>Unknown'],
+        ['live_auth', 'unknown', 'AUTH</th><td>enabled</td><td>Unknown'],
+    ] as [$field, $value, $detail]) {
+        \Orm\Cpanel\BrokerClient::$transportOverrides = [$field => $value];
+        if ($field === 'live_auth' && $value === 'unknown') {
+            \Orm\Cpanel\BrokerClient::$transportOverrides['live_socket'] = 'configured';
+        }
+        $variant = $render([], 'root', ['orm_action' => 'fleet.transport.status', 'username' => 'ormfixture']);
+        $warning = $value === 'unknown' ? 'evidence is incomplete' : 'Unexpected transport or AUTH setting';
+        $assert(str_contains($variant, $detail) && str_contains($variant, $warning)
+            && !str_contains($variant, 'reported zero for both'), "show the correct warning for $field $value");
+    }
+    \Orm\Cpanel\BrokerClient::$transportOverrides = [
+        'service_state' => 'stopped', 'live_plaintext_port' => 'unknown', 'live_tls_port' => 'unknown',
+        'live_auth' => 'unknown', 'live_socket' => 'unknown',
+    ];
+    $stopped = $render([], 'root', ['orm_action' => 'fleet.transport.status', 'username' => 'ormfixture']);
+    $assert(str_contains($stopped, 'Service: <strong>stopped') && str_contains($stopped, 'evidence is incomplete')
+        && !str_contains($stopped, 'Socket endpoint reports'), 'a stopped service has no runtime listener evidence');
+    \Orm\Cpanel\BrokerClient::$transportOverrides = [];
     \Orm\Cpanel\BrokerClient::$transportSampleAge = 61;
     $staleTransport = $render([], 'root', [
         'orm_action' => 'fleet.transport.status', 'username' => 'ormfixture',
@@ -613,9 +643,10 @@ namespace {
         && !str_contains($staleTransport, 'Socket endpoint reports port 0'),
         'a status that ages out while the WHM page renders is not presented as current');
     \Orm\Cpanel\BrokerClient::$transportSampleAge = 0;
+    $beforeDenied = \Orm\Cpanel\BrokerClient::$transportCalls;
     $render([], 'root', ['orm_action' => 'fleet.transport.status', 'username' => '../root']);
     $render([], 'reseller', ['orm_action' => 'fleet.transport.status', 'username' => 'ormfixture']);
-    $assert(\Orm\Cpanel\BrokerClient::$transportCalls === ['ormfixture', 'ormfixture'],
+    $assert(\Orm\Cpanel\BrokerClient::$transportCalls === $beforeDenied,
         'invalid names and non-root WHM users cannot invoke transport inspection');
     $persistence = $render([], 'root', [
         'orm_action' => 'fleet.persistence.status', 'username' => 'ormfixture',

@@ -2,19 +2,66 @@
 .orm-entry h1{display:flex;align-items:center;gap:10px}
 .orm-fleet-batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0}
 .orm-fleet-batch-controls p{flex-basis:100%;margin:0}
+.orm-fleet-backup-jobs{max-width:1200px;margin:24px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-backup-jobs *{box-sizing:border-box}
+.orm-fleet-backup-jobs .orm-job-logo{display:block;width:40px;height:40px;object-fit:contain;flex:none}
+.orm-fleet-backup-jobs h3{margin:0;color:#182230;font-size:21px}
+.orm-fleet-backup-jobs p{max-width:100ch;color:#526071}
+.orm-job-head{display:flex;align-items:center;gap:13px}
+.orm-job-head svg{flex:none;color:#b42318}
+.orm-job-kicker{margin:0;color:#a62620;font-size:11px;font-weight:750;letter-spacing:.07em;text-transform:uppercase}
+.orm-job-state{display:inline-block;padding:3px 9px;border-radius:999px;background:#fff4e5;color:#8a4b08;font-size:11px;font-weight:700;text-transform:uppercase}
+.orm-job-state.is-complete{background:#eaf8f1;color:#176b43}
+.orm-job-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
+.orm-job-actions button{min-height:40px;padding:8px 14px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:650 14px system-ui;cursor:pointer}
+.orm-job-actions button:disabled{border-color:#cbd5e1;background:#e2e8f0;color:#475467;cursor:not-allowed}
+.orm-job-actions :focus-visible,.orm-fleet-backup-jobs summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-job-warning{padding:10px 12px;border-left:4px solid #c48112;background:#fff8eb;color:#71420d}
+.orm-job-message{padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f5f8fc}
+.orm-job-message.is-error{border-color:#f0cbc6;background:#fff8f7}
+.orm-job-confirm{display:block;margin:10px 0;font-weight:650}
+.orm-job-confirm input{margin-right:7px}
+.orm-job-counts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:14px 0}
+.orm-job-counts div{padding:10px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
+.orm-job-counts dt{color:#526071;font-size:12px}
+.orm-job-counts dd{margin:3px 0 0;color:#182230;font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+.orm-job-table-wrap{overflow:auto;max-height:420px;margin-top:12px}
+.orm-fleet-backup-jobs table{width:100%;border-collapse:collapse}
+.orm-fleet-backup-jobs th,.orm-fleet-backup-jobs td{text-align:left;padding:9px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+.orm-fleet-backup-jobs code{overflow-wrap:anywhere}
+@media(max-width:760px){.orm-fleet-backup-jobs{padding:16px}.orm-job-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.orm-fleet-health{margin:12px 0;padding:10px 12px;border:1px solid #dbe5f1;border-radius:8px;background:#f8fafc}
+.orm-fleet-health p{margin:4px 0}
+.orm-fleet-health summary{cursor:pointer;font-weight:650}
+.orm-fleet-health summary:focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-health ul{margin:8px 0 0;padding-left:20px}
 .orm-fleet-search{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0}
 .orm-transport-status{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-transport-status h3{margin:0;color:#182230;font-size:21px}
 .orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
 .orm-transport-status label{display:grid;gap:5px;font-weight:650}
-.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status input{box-sizing:border-box;min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
 .orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
 .orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-table{overflow-x:auto}
 .orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
 .orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
 .orm-transport-status th{background:#f8fafc}
+.orm-transport-table + [role=status]{padding:10px 12px;border-left:4px solid #3867e8;background:#f5f8fc}
 .orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
-@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status input{width:100%;min-width:0}.orm-transport-status label{min-width:0;max-width:100%}}
+.orm-fleet-settings{width:min(340px,100%);margin-top:10px;padding:12px;border:1px solid #d6dee8;border-radius:9px;background:#f8fafc;color:#1f2937;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.orm-fleet-settings summary{font-weight:700;cursor:pointer}
+.orm-fleet-settings p{margin:10px 0;color:#526071}
+.orm-fleet-settings form{display:grid;gap:10px;margin-top:12px}
+.orm-fleet-settings form>label:not(.orm-fleet-settings-confirm){display:grid;gap:4px;font-weight:650}
+.orm-fleet-settings input[type=number],.orm-fleet-settings select{width:100%;min-height:36px;padding:6px 9px;border:1px solid #b9c5d3;border-radius:6px;background:#fff;color:#172536;font:inherit}
+.orm-fleet-settings-confirm{display:flex;align-items:flex-start;gap:8px;font-weight:600}
+.orm-fleet-settings-confirm input{margin-top:3px}
+.orm-fleet-settings button{min-height:36px;padding:7px 11px;border:1px solid #b42318;border-radius:6px;background:#b42318;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.orm-fleet-settings button:disabled{opacity:.5;cursor:not-allowed}
+.orm-fleet-settings :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-fleet-settings-warning{padding:9px 10px;border-left:3px solid #b42318;background:#fff4f2}
 .orm-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .orm-fleet-history{max-width:1200px;margin:22px 0;padding:22px;border:1px solid #d6dee8;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 3px 12px rgba(31,41,55,.07);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-history *{box-sizing:border-box}
@@ -80,9 +127,9 @@
 .orm-security-report details{margin-top:14px;padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc}
 .orm-security-report summary{color:#344054;font-weight:650;cursor:pointer}
 @media(max-width:760px){.orm-security-report{padding:16px}.orm-report-threshold-grid,.orm-report-findings{grid-template-columns:1fr}.orm-report-threshold-form{grid-template-columns:1fr}.orm-report-threshold-form>p,.orm-report-button-secondary{grid-column:1}.orm-report-header h3{font-size:19px}}
-</style><style>body{margin:0;padding:40px;background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body><p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p><section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
+</style><style>body{margin:0;padding:clamp(12px,3vw,40px);background:#eef2f6;color:#182230;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.orm-transport-status{margin:0 auto}.orm-preview-label{max-width:1200px;margin:0 auto 12px;color:#526071;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}</style></head><body><p class="orm-preview-label">Open Redis Manager · synthetic WHM transport preview</p><section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
           <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
-          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
+          <p>Compare saved Redis or Valkey settings with a snapshot from the account socket. Repeat the check before acting on an older result.</p>
           <form method="post">
             <input type="hidden" name="orm_action" value="fleet.transport.status">
             <label for="orm-transport-account">cPanel account
@@ -90,13 +137,15 @@
             </label>
             <button type="submit">Inspect transport</button>
           </form>
-                                          <p role="status">Checked <strong>ormfixture</strong> (Valkey) at <time datetime="2026-12-03T19:29:10Z">2026-12-03 19:29:10 UTC</time>; 0 seconds ago. Service: <strong>running</strong>.</p>
-            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
+                                          <p role="status">Checked <strong>ormfixture</strong> (Valkey) at <time datetime="2026-01-15T12:00:00Z">2026-01-15 12:00:00 UTC</time>. Service: <strong>running</strong>.</p>
+            <div class="orm-transport-table" role="region" aria-label="Saved and observed transport settings" tabindex="0">
+            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Observed at check time</th></tr></thead><tbody>
               <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td>Responding; socket type, owner, and mode verified</td></tr>
               <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td>Socket endpoint reports port 0</td></tr>
-              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>No TLS port directive</td><td>Socket endpoint reports tls-port 0</td></tr>
               <tr><th scope="row">AUTH</th><td>enabled</td><td>Unauthenticated PING requires AUTH</td></tr>
             </tbody></table>
-                          <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
+            </div>
+                          <p role="status">The socket endpoint reported zero for both plaintext and TLS ports. Check other listeners and host firewall policy separately.</p>
                                 <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
         </section></body></html>

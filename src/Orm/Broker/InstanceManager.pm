@@ -113,7 +113,6 @@ sub new {
         config_set => $args{config_set},
         auth_probe => $args{auth_probe},
         transport_auth_probe => $args{transport_auth_probe},
-        transport_socket_probe => $args{transport_socket_probe},
         auth_audit => $args{auth_audit},
         account_operation_audit => $args{account_operation_audit},
         backup_create => $args{backup_create},
@@ -695,6 +694,8 @@ sub auth_status {
 sub transport_status {
     my ($self, $account) = @_;
     return _failure('invalid_request') if !_valid_account($account);
+    $account = $self->_current_configure_account($account);
+    return _failure('account_unavailable') if !defined($account);
     my $status = $self->status($account);
     return _failure('instance_unavailable') if ref($status) ne 'HASH' || !$status->{success};
     return _failure('not_configured') if defined($status->{state}) && !ref($status->{state})
@@ -706,25 +707,24 @@ sub transport_status {
     my ($auth_valid, $secret) = $self->_read_auth_secret($account, $manifest);
     return _failure('configuration_unavailable') if !$auth_valid;
     my $saved_auth = defined($secret) ? 'enabled' : 'disabled';
+    my $config_generation = $self->_config_generation($account, $manifest);
+    return _failure('configuration_unavailable') if !defined($config_generation);
     my $sampled_at = time;
-    my %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown');
-    if ($status->{state} eq 'running') {
-        my $socket_posture = $self->_transport_socket_posture($account, $manifest->{socket});
-        if ($socket_posture eq 'verified') {
-            my $port = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'port');
-            $live{plaintext_port} = $1 eq '0' ? 'disabled' : 'unexpected'
-                if defined($port) && $port =~ /\Aport\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/
-                    && $1 <= 65535;
-            my $socket = $self->_run_redis_cli($manifest->{backend}, $manifest->{socket}, 'CONFIG', 'GET', 'unixsocket');
-            if (defined($socket) && $socket =~ /\Aunixsocket\r?\n([^\r\n]{1,255})\r?\n\z/) {
-                $live{socket} = $1 eq $manifest->{socket} ? 'configured' : 'unexpected';
-            }
-            $live{auth} = $self->_transport_unauthenticated_ping($manifest->{socket});
-            $live{socket} = 'responding' if $live{socket} eq 'configured' && $live{auth} ne 'unknown';
-        } elsif ($socket_posture eq 'unexpected') {
+    my %unknown = (socket => 'unknown', plaintext_port => 'unknown', tls_port => 'unknown', auth => 'unknown');
+    my %live = %unknown;
+    my $process_generation = $status->{state} eq 'running' ? $self->_process_generation($account) : undef;
+    my $socket_id;
+    if (defined($process_generation)) {
+        my ($posture, $identity) = $self->_transport_socket_observation($account, $manifest->{socket});
+        if ($posture eq 'verified') {
+            $socket_id = $identity;
+            %live = (%unknown, $self->_transport_runtime($account, $manifest, $socket_id));
+        } elsif ($posture eq 'unexpected') {
             $live{socket} = 'unexpected';
         }
     }
+    $account = $self->_current_configure_account($account);
+    return _failure('account_unavailable') if !defined($account);
     my $after = $self->status($account);
     return _failure('instance_unavailable') if ref($after) ne 'HASH' || !$after->{success}
         || !defined($after->{state}) || ref($after->{state})
@@ -737,8 +737,11 @@ sub transport_status {
         ne JSON::PP->new->canonical(1)->encode($current_manifest)
         || defined($secret) != defined($current_secret)
         || (defined($secret) && $secret ne $current_secret);
-    %live = (socket => 'unknown', plaintext_port => 'unknown', auth => 'unknown')
-        if $status->{state} ne 'running' || $after->{state} ne 'running';
+    return _failure('instance_unavailable')
+        if ($self->_config_generation($account, $current_manifest) // '') ne $config_generation;
+    %live = %unknown if $after->{state} ne 'running' || !defined($process_generation)
+        || ($self->_process_generation($account) // '') ne $process_generation
+        || (defined($socket_id) && !$self->_same_transport_socket($account, $manifest->{socket}, $socket_id));
     $status = $after;
     return {
         backend => $manifest->{backend},
@@ -748,6 +751,7 @@ sub transport_status {
         live_auth => $live{auth},
         live_socket => $live{socket},
         live_plaintext_port => $live{plaintext_port},
+        live_tls_port => $live{tls_port},
         sampled_at => $sampled_at,
         service_state => $status->{state},
         success => JSON::PP::true, version => 1,
@@ -884,19 +888,51 @@ sub _persistence_runtime_config {
     };
 }
 
-sub _transport_socket_posture {
-    my ($self, $account, $socket) = @_;
-    if (ref($self->{transport_socket_probe}) eq 'CODE') {
-        my $posture = eval { $self->{transport_socket_probe}->($account, $socket) };
-        return defined($posture) && !ref($posture) && $posture =~ /\A(?:verified|unexpected)\z/
-            ? $posture : 'unknown';
+# Probe each option separately for Redis 6 compatibility. Check the socket
+# again before each new connection, including the unauthenticated PING.
+sub _transport_runtime {
+    my ($self, $account, $manifest, $identity) = @_;
+    my ($backend, $path) = @{$manifest}{qw(backend socket)};
+    my %live = (socket => 'unknown');
+    for my $parameter (qw(port tls-port)) {
+        return () if !$self->_same_transport_socket($account, $path, $identity);
+        my $reply = $self->_run_redis_cli($backend, $path, 'CONFIG', 'GET', $parameter);
+        my $field = $parameter eq 'port' ? 'plaintext_port' : 'tls_port';
+        $live{$field} = 'unknown';
+        next if !defined($reply) || $reply !~ /\A\Q$parameter\E\r?\n(0|[1-9][0-9]{0,4})\r?\n\z/ || $1 > 65535;
+        $live{$field} = $1 eq '0' ? 'disabled' : 'unexpected';
     }
-    return 'unknown' if !_valid_account($account) || !defined($socket) || ref($socket)
+    return () if !$self->_same_transport_socket($account, $path, $identity);
+    my $socket = $self->_run_redis_cli($backend, $path, 'CONFIG', 'GET', 'unixsocket');
+    if (defined($socket) && $socket =~ /\Aunixsocket\r?\n([^\r\n]{1,255})\r?\n\z/) {
+        $live{socket} = $1 eq $path ? 'configured' : 'unexpected';
+    }
+    return () if !$self->_same_transport_socket($account, $path, $identity);
+    $live{auth} = $self->_transport_unauthenticated_ping($path);
+    $live{socket} = 'responding' if $live{socket} eq 'configured' && $live{auth} ne 'unknown';
+    return %live;
+}
+
+sub _same_transport_socket {
+    my ($self, $account, $socket, $expected) = @_;
+    my (undef, $identity) = $self->_transport_socket_observation($account, $socket);
+    return defined($identity) && $identity eq $expected;
+}
+
+sub _transport_socket_posture {
+    my ($posture) = _transport_socket_observation(@_);
+    return $posture;
+}
+
+sub _transport_socket_observation {
+    my ($self, $account, $socket) = @_;
+    return ('unknown', undef) if !_valid_account($account) || !defined($socket) || ref($socket)
         || $socket ne File::Spec->catfile($self->_account_data_dir($account->{name}), 'redis.sock');
     my @stat = lstat($socket);
-    return 'unknown' if !@stat;
-    return S_ISSOCK($stat[2]) && $stat[4] == $account->{uid} && $stat[5] == $account->{gid}
-        && ($stat[2] & 0777) == 0700 ? 'verified' : 'unexpected';
+    return ('unknown', undef) if !@stat;
+    return ('unexpected', undef) if !S_ISSOCK($stat[2]) || $stat[4] != $account->{uid}
+        || $stat[5] != $account->{gid} || ($stat[2] & 0777) != 0700;
+    return ('verified', join(':', @stat[0, 1]));
 }
 
 sub _transport_unauthenticated_ping {

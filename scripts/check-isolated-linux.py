@@ -1042,14 +1042,21 @@ def systemd_verification() -> None:
 
 def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
     backend, image, server, client, instance = row
-    home = root / "home/ormtest"
+    uid, gid = require_unprivileged_source()
+    home = root / backend / "ormtest"
     socket_dir = home / "ea-podman.d" / instance
-    for directory in (root / "home", home, home / "ea-podman.d", socket_dir):
-        if not directory.exists() and not directory.is_symlink():
-            directory.mkdir(mode=0o700)
+    # Keep the new outer directory under root control. Prepare each engine's
+    # tree privately before granting traversal to the disposable test identity.
+    parent = root / backend
+    parent.mkdir(mode=0o700)
+    for directory in (home, home / "ea-podman.d", socket_dir):
+        directory.mkdir(mode=0o700)
+        set_fixture_ownership(directory, uid, gid)
         info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o700):
             raise GateError("live fixture directory changed type, ownership, or mode")
+    parent.chmod(0o711)
     socket_name = f"{backend}.sock"
     guest_socket = f"/var/lib/orm/{socket_name}"
     name = f"orm-quality-{secrets.token_hex(5)}-{backend}"
@@ -1061,7 +1068,7 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
     try:
         command(f"start pinned {backend} container", [
             "docker", "run", "--detach", "--rm", "--pull=never", "--name", name,
-            "--user", "0:0", "--network", "none", "--read-only", "--pids-limit", "64",
+            "--user", f"{uid}:{gid}", "--network", "none", "--read-only", "--pids-limit", "64",
             "--memory", "128m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--mount", f"type=bind,src={socket_dir},dst=/var/lib/orm", image, server,
             "--port", "0", "--unixsocket", guest_socket, "--unixsocketperm", "700",
@@ -1080,6 +1087,16 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
             time.sleep(1)
         if not ready:
             raise GateError(f"pinned {backend} container did not become ready")
+        # Check the raw CLI shape consumed by direct-instance inspection only
+        # on these pinned, socket-only fixtures. Never print configuration data.
+        for parameter in ("port", "tls-port"):
+            reply = command(
+                f"pinned {backend} {parameter} observation",
+                ["docker", "exec", name, client, "-s", guest_socket, "--raw", "CONFIG", "GET", parameter],
+                timeout=10, announce=False,
+            )
+            if reply != f"{parameter}\n0\n":
+                raise GateError(f"pinned {backend} returned unexpected {parameter} evidence")
         env = safe_environment({
             "ORM_LIVE_METRICS_BACKEND": backend,
             "ORM_LIVE_METRICS_HOME": str(home),
@@ -1089,7 +1106,7 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
         output = command(
             f"live {backend} metrics and report probe",
             ["perl", "-I", "src", LIVE_PERL_FIXTURE],
-            timeout=180, env=env, forbid_tap_skip=True,
+            timeout=180, env=env, uid=uid, gid=gid, forbid_tap_skip=True,
         )
         if not re.search(r"(?m)^1\.\.\d+\s*$", output):
             raise GateError(f"live {backend} probe did not declare a TAP plan")
@@ -1141,7 +1158,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     CURRENT_GROUP = "live"
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality.", dir="/run"))
     try:
-        fixture.chmod(0o700)
+        fixture.chmod(0o711)
         for row in IMAGE_ROWS:
             live_probe(fixture, row)
     finally:

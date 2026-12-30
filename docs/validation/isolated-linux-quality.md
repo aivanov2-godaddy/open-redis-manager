@@ -125,8 +125,10 @@ redis:6.2.24@sha256:3ca11d45e3d9521690938b1d708ff1ab2caaeffe0bef5f7848a9f20ad0f1
 valkey/valkey:7.2.16@sha256:ccf99b64e9913e1624f89e7103b46fb2a0e68adcfd309d4b0f15517b64e14360
 ```
 
+The runner runs both the pinned server and its metrics probe under the disposable guest’s unprivileged test UID and GID. The metrics collector requires a nonzero account UID matching both the socket owner and the Unix peer. Each engine has a separate private fixture home under a root-owned, traversal-only parent. The runner checks that the CLI reports zero for both `port` and `tls-port` before exercising the metrics collector. This verifies the raw reply format for these images. Installed WHM transport evidence requires a separate authenticated inspection.
+
 The runner uses `docker run --pull=never`, `--network none`, a read-only
-container filesystem, a dedicated root-owned Unix-socket directory, no added
+container filesystem, a dedicated test-user-owned Unix-socket directory, no added
 capabilities, and an exact temporary container name. It refuses pre-existing
 containers and checks for leftovers after each probe. Only the runner-owned
 guest fixture socket directory is mounted; no Windows, customer, or production

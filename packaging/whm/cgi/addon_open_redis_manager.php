@@ -1441,14 +1441,16 @@ WHM::header('Open Redis Manager', 0, 0);
 .orm-transport-status h3{margin:0;color:#182230;font-size:21px}
 .orm-transport-status form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0}
 .orm-transport-status label{display:grid;gap:5px;font-weight:650}
-.orm-transport-status input{min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
+.orm-transport-status input{box-sizing:border-box;min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;font:inherit}
 .orm-transport-status button{min-height:38px;padding:7px 13px;border:1px solid #b42318;border-radius:7px;background:#b42318;color:#fff;font:inherit;font-weight:650;cursor:pointer}
 .orm-transport-status :focus-visible{outline:3px solid #fdb9b0;outline-offset:2px}
+.orm-transport-table{overflow-x:auto}
 .orm-transport-status table{width:100%;border-collapse:collapse;margin:15px 0}
 .orm-transport-status th,.orm-transport-status td{text-align:left;padding:9px 11px;border-bottom:1px solid #e7ebf0}
 .orm-transport-status th{background:#f8fafc}
+.orm-transport-table + [role=status]{padding:10px 12px;border-left:4px solid #3867e8;background:#f5f8fc}
 .orm-transport-status [role=alert]{padding:10px 12px;border-left:4px solid #b42318;background:#fff4f2}
-@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status table{display:block;overflow-x:auto}}
+@media(max-width:700px){.orm-transport-status{padding:16px}.orm-transport-status input{width:100%;min-width:0}.orm-transport-status label{min-width:0;max-width:100%}}
 .orm-fleet-settings{width:min(340px,100%);margin-top:10px;padding:12px;border:1px solid #d6dee8;border-radius:9px;background:#f8fafc;color:#1f2937;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .orm-fleet-settings summary{font-weight:700;cursor:pointer}
 .orm-fleet-settings p{margin:10px 0;color:#526071}
@@ -1889,7 +1891,7 @@ WHM::header('Open Redis Manager', 0, 0);
         <?php endif; ?>
         <section class="orm-transport-status" aria-labelledby="orm-transport-status-title">
           <h3 id="orm-transport-status-title">Direct-instance transport and AUTH status</h3>
-          <p>Inspect one ORM-managed Redis or Valkey account. Saved configuration and live observations are separate; an unknown result is not proof of isolation. This check covers the plaintext Redis/Valkey port only. TLS, host firewall rules, customer applications, and other processes are not assessed.</p>
+          <p>Compare saved Redis or Valkey settings with a snapshot from the account socket. Repeat the check before acting on an older result.</p>
           <form method="post">
             <input type="hidden" name="orm_action" value="fleet.transport.status">
             <label for="orm-transport-account">cPanel account
@@ -1903,8 +1905,9 @@ WHM::header('Open Redis Manager', 0, 0);
           } ?>
           <?php if ($transportMessage !== null): ?><p role="alert"><?= htmlspecialchars($transportMessage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p><?php endif; ?>
           <?php if ($transportStatus !== null): ?>
-            <p role="status">Checked <strong><?= htmlspecialchars($transportStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> (<?= htmlspecialchars(ucfirst($transportStatus['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>) at <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $transportStatus['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $transportStatus['sampled_at']) ?> UTC</time>; <?= max(0, time() - $transportStatus['sampled_at']) ?> seconds ago. Service: <strong><?= htmlspecialchars($transportStatus['service_state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.</p>
-            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Live observation</th></tr></thead><tbody>
+            <p role="status">Checked <strong><?= htmlspecialchars($transportStatus['username'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong> (<?= htmlspecialchars(ucfirst($transportStatus['backend']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>) at <time datetime="<?= gmdate('Y-m-d\TH:i:s\Z', $transportStatus['sampled_at']) ?>"><?= gmdate('Y-m-d H:i:s', $transportStatus['sampled_at']) ?> UTC</time>. Service: <strong><?= htmlspecialchars($transportStatus['service_state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>.</p>
+            <div class="orm-transport-table" role="region" aria-label="Saved and observed transport settings" tabindex="0">
+            <table><thead><tr><th scope="col">Control</th><th scope="col">Verified saved config</th><th scope="col">Observed at check time</th></tr></thead><tbody>
               <tr><th scope="row">Unix socket</th><td>Private socket requested, mode 0700</td><td><?= match ($transportStatus['live_socket']) {
                   'responding' => 'Responding; socket type, owner, and mode verified',
                   'configured' => 'Configured; response unverified',
@@ -1913,24 +1916,31 @@ WHM::header('Open Redis Manager', 0, 0);
               } ?></td></tr>
               <tr><th scope="row">Plaintext Redis/Valkey TCP port</th><td>Disabled (port 0)</td><td><?= match ($transportStatus['live_plaintext_port']) {
                   'disabled' => 'Socket endpoint reports port 0',
-                  'unexpected' => 'Socket endpoint reports a nonzero port',
+                  'unexpected' => 'Unexpected nonzero plaintext port',
                   default => 'Unknown',
               } ?></td></tr>
-              <tr><th scope="row">TLS TCP port</th><td>Not assessed</td><td>Unknown</td></tr>
+              <tr><th scope="row">TLS TCP port</th><td>No TLS port directive</td><td><?= match ($transportStatus['live_tls_port']) {
+                  'disabled' => 'Socket endpoint reports tls-port 0',
+                  'unexpected' => 'Unexpected nonzero TLS port',
+                  default => 'Unknown',
+              } ?></td></tr>
               <tr><th scope="row">AUTH</th><td><?= htmlspecialchars($transportStatus['config_auth'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= match ($transportStatus['live_auth']) {
                   'enabled' => 'Unauthenticated PING requires AUTH',
                   'disabled' => 'Unauthenticated PING accepted',
                   default => 'Unknown',
               } ?></td></tr>
             </tbody></table>
-            <?php if ($transportStatus['live_plaintext_port'] === 'unexpected' || $transportStatus['live_socket'] === 'unexpected'
+            </div>
+            <?php if ($transportStatus['live_plaintext_port'] === 'unexpected' || $transportStatus['live_tls_port'] === 'unexpected'
+                || $transportStatus['live_socket'] === 'unexpected'
                 || ($transportStatus['live_auth'] !== 'unknown' && $transportStatus['live_auth'] !== $transportStatus['config_auth'])): ?>
-              <p role="alert">Runtime settings differ from ORM's saved configuration. Inspect this account and its service before changing any firewall policy or restarting it. ORM made no repair.</p>
+              <p role="alert">Unexpected transport or AUTH setting. Check the service’s listeners and access policy before changing firewall rules or restarting the service.</p>
             <?php elseif ($transportStatus['service_state'] !== 'running' || $transportStatus['live_plaintext_port'] === 'unknown'
+                || $transportStatus['live_tls_port'] === 'unknown'
                 || $transportStatus['live_socket'] !== 'responding' || $transportStatus['live_auth'] === 'unknown'): ?>
-              <p role="status">Live plaintext transport or AUTH coverage is incomplete. Check the service and retry; do not infer TCP exposure or protection from saved configuration alone.</p>
+              <p role="status">Transport or AUTH evidence is incomplete. Check the service and retry. An unknown result cannot confirm isolation.</p>
             <?php else: ?>
-              <p role="status">The verified account socket responds and reports plaintext port 0. TLS and other listeners remain unknown. Review host firewall and CSF policy independently before changing rules.</p>
+              <p role="status">The socket endpoint reported zero for both plaintext and TLS ports. Check other listeners and host firewall policy separately.</p>
             <?php endif; ?>
           <?php endif; ?>
           <p>EA Podman Redis/Valkey transport and AUTH are <strong>not assessed</strong> here. Its cPanel-owned containers have separate coverage in the fleet summary when a fresh snapshot is available.</p>
