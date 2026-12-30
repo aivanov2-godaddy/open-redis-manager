@@ -2256,6 +2256,17 @@ WHM::header('Open Redis Manager', 0, 0);
                           <li><?= htmlspecialchars($checkLabel, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>: <?= htmlspecialchars($healthGuidance['checks'][$checkKey], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></li>
                         <?php endforeach; ?>
                       </ul>
+                      <?php if ($healthGuidance['findings'] !== []): ?>
+                        <ul aria-label="Health recommendations">
+                          <?php foreach ($healthGuidance['findings'] as $finding): ?>
+                            <li>
+                              <strong><?= htmlspecialchars($finding['title'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>
+                              <p><?= htmlspecialchars($finding['detail'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                              <p><?= htmlspecialchars($finding['recommendation'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+                            </li>
+                          <?php endforeach; ?>
+                        </ul>
+                      <?php endif; ?>
                       <p>Unknown checks are excluded, never passes. This advisory does not test the application's cache connection.</p>
                     </details>
                   </div>

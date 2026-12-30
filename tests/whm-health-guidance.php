@@ -66,6 +66,10 @@ $pressed = HealthGuidance::buildForFleetEntry($valkey, $now);
 $assert($pressed['score']['value'] === 33 && $pressed['score']['label'] === 'Needs attention'
     && $pressed['checks']['memory'] === 'fail' && $pressed['checks']['clients'] === 'fail',
     'apply the same 85% memory/client boundary to Valkey');
+$assert(count($pressed['findings']) === 2
+    && str_contains($pressed['findings'][0]['recommendation'], 'provider')
+    && str_contains($pressed['findings'][1]['recommendation'], 'pooling'),
+    'provide actionable, read-only recommendations for each exceeded threshold');
 
 $stale = $row;
 $stale['usage']['state'] = 'stale';
@@ -114,5 +118,10 @@ $assert(is_string($page) && str_contains($page, 'HealthGuidance::buildForFleetEn
     'the WHM row renders the shared score with explicit backend and application scope');
 $assert(is_string($page) && str_contains($page, "=== 'verified' ? 'recent verified sample (up to 15 min)' : 'stale or unverified'"),
     'the WHM row never labels an unverified generation as a recent verified sample');
+
+$assert(is_string($page) && str_contains($page, 'Health recommendations')
+    && str_contains($page, "foreach (\$healthGuidance['findings'] as \$finding)")
+    && str_contains($page, "htmlspecialchars(\$finding['recommendation'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')"),
+    'render escaped recommendations alongside the evidence checks');
 
 fwrite(STDOUT, "WHM health guidance checks passed: {$checks}\n");
