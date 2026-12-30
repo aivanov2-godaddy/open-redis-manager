@@ -155,7 +155,10 @@ for index, expected_user in enumerate(("other", "third")):
     for call, parameter in zip(read_page.call_args_list[2 + index * 3 : 5 + index * 3], ("user", "username", "account")):
         check(parse_qs(urlsplit(call.args[1]).query) == {parameter: [expected_user]}, "use each requested spoof identity")
 
-native_setup_page = "<h4>Native service readiness</h4><a>Back to setup choices</a>"
+native_setup_page = (SCRIPT.parents[1] / "screenshots" / "previews" / "cpanel-native-backend-policy.html").read_text(
+    encoding="utf-8"
+)
+check(SMOKE.page_has_setup_route(native_setup_page, "native"), "recognize the rendered native setup wizard")
 podman_setup_page = "<h4>cPanel EA Podman readiness</h4><a>Back to setup choices</a>"
 with (
     patch.object(SMOKE.os, "geteuid", return_value=0, create=True),

@@ -145,6 +145,13 @@ def plugin_url(landing_url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
+def native_backend(body: str) -> str:
+    fields = re.findall(r'name="orm_expected_backend" value="(redis|valkey)"', body)
+    if len(fields) != 1:
+        raise LiveCheckError("native-backend-preview-unavailable")
+    return fields[0]
+
+
 def page_has_account(body: str, username: str) -> bool:
     match = re.search(
         r"<p\b[^>]*>\s*Verified cPanel account:\s*<code\b[^>]*>([^<]*)</code>\s*</p>",
@@ -422,6 +429,7 @@ def run(args: argparse.Namespace) -> int:
         if (status != 200 or not page_has_account(body, args.user)
                 or "Initialize native cache" not in body or urllib.parse.urlsplit(final_url).netloc != urllib.parse.urlsplit(target_url).netloc):
             raise LiveCheckError("native-setup-unavailable")
+        expected_backend = native_backend(body)
         if args.preflight_only:
             print("AUTH live-test preflight passed: source matched; account has no ORM/EA Podman state; native setup is available. No instance was provisioned.")
             return 0
@@ -430,7 +438,7 @@ def run(args: argparse.Namespace) -> int:
         status, provision_body, _, no_cache = request_page(
             post_opener,
             native_url,
-            {"orm_action": "provision", "orm_preset": "generic"},
+            {"orm_action": "provision", "orm_preset": "generic", "orm_expected_backend": expected_backend},
             native_url,
         )
         if status != 200:

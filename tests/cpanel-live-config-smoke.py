@@ -362,7 +362,7 @@ def run(args: argparse.Namespace) -> int:
     native_url = target_url + "?orm_setup=native"
     status, body, _, _ = HELPERS.request_page(get_opener, native_url)
     if (status != 200 or not HELPERS.page_has_account(body, args.user)
-            or "Initialize native cache" not in body):
+            or "Initialize native cache" not in body or HELPERS.native_backend(body) != selected_backend):
         raise LiveCheckError("native-setup-unavailable")
     if args.preflight_only:
         print(f"Configuration live-test preflight passed: source matched; selected native backend matches expected {selected_backend}; account has no ORM/EA Podman state; Developer or Advanced exposure and native setup are available. No instance was provisioned.")
@@ -379,7 +379,7 @@ def run(args: argparse.Namespace) -> int:
         provisioned = True
         status, provision_body, _, no_cache = HELPERS.request_page(
             post_opener, native_url,
-            {"orm_action": "provision", "orm_preset": "generic"}, native_url,
+            {"orm_action": "provision", "orm_preset": "generic", "orm_expected_backend": selected_backend}, native_url,
         )
         if status != 200 or "no-store" not in no_cache.lower():
             raise LiveCheckError("native-provision-failed")

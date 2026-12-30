@@ -256,6 +256,21 @@ $assert($presetRequests[0] === "{\"operation\":\"instance.provision\",\"preset\"
 $assert($presetClient->request('instance.provision', '../root') === null,
     'Reject unsupported preset values before sending a broker request.');
 $assert(count($presetRequests) === 1, 'Do not send an invalid preset to the broker.');
+foreach (['redis', 'valkey'] as $engine) {
+    $assert($presetClient->request('instance.provision', 'wordpress', expectedBackend: $engine) === $presetStatus,
+        'Accept a provision precondition for either explicit backend.');
+    $assert(end($presetRequests) === "{\"expected_backend\":\"$engine\",\"operation\":\"instance.provision\",\"preset\":\"wordpress\",\"version\":1}\n",
+        'Bind the preview to the selected preset with a canonical request.');
+}
+$assert($presetClient->request('instance.provision', 'generic', expectedBackend: 'auto') === null
+    && $presetClient->request('instance.provision', expectedBackend: 'redis') === null
+    && $presetClient->request('instance.start', expectedBackend: 'redis') === null
+    && count($presetRequests) === 3, 'Reject invalid preview fields locally.');
+$changed = new BrokerClient(static fn (string $request): string =>
+    "{\"error\":\"backend_selection_changed\",\"success\":false,\"version\":1}\n"
+);
+$assert(($changed->request('instance.provision', 'generic', expectedBackend: 'redis')['error'] ?? null)
+    === 'backend_selection_changed', 'Preserve the stale backend explanation without a retry.');
 $reportOnlyProvision = new BrokerClient(static fn (string $request): string =>
     "{\"config\":{\"maxclients\":100,\"maxmemory_policy\":\"allkeys-lru\",\"memory_mib\":64,\"timeout\":0},\"policy_warnings\":[\"memory_limit_exceeded\"],\"preset\":\"generic\",\"state\":\"running\",\"success\":true,\"version\":1}\n"
 );

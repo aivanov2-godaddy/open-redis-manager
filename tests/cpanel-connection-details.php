@@ -350,7 +350,7 @@ $assert(str_contains($page, 'name="orm_preset"'), 'offer a preset when initializ
 foreach (['generic', 'wordpress', 'laravel', 'magento', 'session'] as $preset) {
     $assert(str_contains($page, 'value="' . $preset . '"'), 'expose the ' . $preset . ' setup preset');
 }
-$assert(str_contains($page, "request('instance.provision', \$preset)"), 'send the selected preset through the broker client');
+$assert(str_contains($page, "request('instance.provision', \$preset, expectedBackend: \$expectedBackend)"), 'send the selected preset through the broker client');
 $assert(str_contains($page, 'name="orm_action" value="configure"'), 'provide a session-protected configuration form action');
 $assert(str_contains($page, 'name="orm_memory_mib"') && str_contains($page, 'max="64"'), 'bound the memory field in the account UI');
 $assert(str_contains($page, 'name="orm_maxmemory_policy"'), 'offer an eviction policy selector');

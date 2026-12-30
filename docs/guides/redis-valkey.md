@@ -26,7 +26,9 @@ Root WHM offers an on-demand **Inspect Auto-detect prerequisites** action. It ru
 
 The cPanel native setup wizard requests the authenticated account's provider-selected mode and server/CLI availability from the broker. It offers initialization only when the broker confirms the selected binaries. Account-side discovery can be incomplete inside CageFS, so it is not used to decide host readiness. Missing or older broker responses require the hosting administrator to check the installation. Binary availability does not establish package policy permission or a working service. The broker rechecks policy during provisioning.
 
-The [synthetic native setup preview](../../screenshots/cpanel-native-backend-policy.png) illustrates the selected-backend state. It is not an authenticated cPanel capture.
+If WHM changes the selected engine while the form is open, cPanel asks you to review the current selection. Confirm the engine and preset before submitting again. The form sends the displayed Redis or Valkey value as a condition, and the broker reads WHM policy under the quota lock and again after quota evaluation. A mismatch stops the request before directory creation. Older v1 requests and provider hooks without a preview continue to use host policy. Update the broker and cPanel files together. An older broker rejects the new frame and the client never retries without the condition.
+
+The [synthetic native setup preview](../../screenshots/cpanel-native-backend-policy.png) shows a ready Valkey service and a host awaiting a provider selection. It is not an authenticated cPanel capture.
 
 ## Explicit migration
 
