@@ -51,6 +51,7 @@ PHP_CASES = (
     ("tests/provider-policy-ui.php",),
     ("tests/release-apply-job.php",),
     ("tests/release-preview.php",),
+    ("tests/whm-release-candidate-preview.php",),
     ("tests/local-release-discovery.php",),
     ("tests/remote-release-feed.php",),
     ("tests/remote-release-transport.php",),

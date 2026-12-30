@@ -227,6 +227,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: php-whm-release-candidate-preview
+        name: WHM immutable candidate preview checks
+        entry: php tests/whm-release-candidate-preview.php
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: php-local-release-discovery
         name: Root-only local release discovery checks
         entry: php tests/local-release-discovery.php

@@ -82,6 +82,24 @@ namespace {
     $keys = ['fixture' => $public];
     $verified = SignedReleaseIndex::verify($index, $indexSignature, $keys, '0.1.0', 3);
     $assert($verified['ok'], 'Index verification failed.');
+    $boundMethod = new ReflectionMethod(LocalReleaseDiscovery::class, 'boundCandidate');
+    $idMethod = new ReflectionMethod(LocalReleaseDiscovery::class, 'candidateId');
+    $binding = SignedReleaseIndex::verifyCandidateMetadata(
+        $index, $indexSignature, $metadata, $metadataSignature, $keys, '0.1.0', 3, 7, hash('sha256', $index)
+    );
+    $id = $idMethod->invoke(null, $binding);
+    $state = ['generation' => 7, 'sha256' => hash('sha256', $index)];
+    $bound = static fn (string $candidateId, array $trusted, string $version, array $saved): ?array =>
+        $boundMethod->invoke(null, $candidateId, $index, $indexSignature, $metadata, $metadataSignature,
+            $trusted, $version, $saved);
+    $assert(is_string($id) && $bound($id, $keys, '0.1.0', $state) !== null, 'Current candidate not bound.');
+    $assert($bound(str_repeat('0', 64), $keys, '0.1.0', $state) === null, 'Wrong candidate ID accepted.');
+    $assert($bound($id, [], '0.1.0', $state) === null, 'Revoked signing key accepted.');
+    $assert($bound($id, $keys, '0.2.0', $state) === null, 'Incompatible installed version accepted.');
+    $assert($bound($id, $keys, '0.1.0', ['generation' => 8, 'sha256' => str_repeat('a', 64)]) === null,
+        'Older index generation accepted.');
+    $assert($bound($id, $keys, '0.1.0', ['generation' => 6, 'sha256' => str_repeat('a', 64)]) === null,
+        'Unrecorded index generation accepted.');
     $feed = ['host' => 'releases.example.org', 'ipv4' => '8.8.8.8'];
     $base = 'https://releases.example.org/orm/';
     $GLOBALS['responses'] = [$base . 'release.metadata' => $metadata, $base . 'release.sig' => $metadataSignature];

@@ -173,6 +173,19 @@ final class ReleasePreview
         ];
     }
 
+    /**
+     * Validate a fixed verifier's output against the protected installed map.
+     * @return array<string,mixed>
+     */
+    public static function validateInstalledOutput(string $output, string $installedVersion): array
+    {
+        $map = self::PACKAGE_ROOT . '/packaging/release-install-map.txt';
+        $targets = self::isProtectedRegularFile($map) ? self::readInstalledTargets($map) : null;
+        return $targets === null
+            ? ['ok' => false, 'message' => 'The installed signed-update allowlist could not be verified.']
+            : self::validate($output, $installedVersion, $targets);
+    }
+
     /** @param array<string,mixed> $plan */
     private static function previewPlanDigest(array $plan): ?string
     {
@@ -292,6 +305,186 @@ final class LocalReleaseDiscovery
     private const CANDIDATES = '/var/cpanel/orm/updates/candidates';
     private const LIFECYCLE_LOCK = '/run/lock/orm-lifecycle.lock';
     private const MIN_FREE_BYTES = 1073741824;
+
+    /** @param array<string,mixed> $server @param array<string,mixed> $request @return array<string,mixed> */
+    public static function listCandidates(string $user, array $server, array $request): array
+    {
+        $failure = ['ok' => false, 'message' => 'Private release candidates could not be listed safely.'];
+        if (!self::authorizedCandidateRequest($user, $server, $request, 'update.candidate.list', ['orm_action'])) {
+            return $failure;
+        }
+        $lock = null;
+        try {
+            $lock = self::openProtected(self::ROOT . '/lock', 0);
+            if (!is_resource($lock) || !RemoteReleaseFeed::tryLock($lock)
+                || !self::candidateInventoryAllows(null)) {
+                return $failure;
+            }
+            $ids = [];
+            foreach (new \FilesystemIterator(self::CANDIDATES, \FilesystemIterator::SKIP_DOTS) as $entry) {
+                $ids[] = $entry->getFilename();
+            }
+            sort($ids, SORT_STRING);
+            return ['ok' => true, 'candidateIds' => $ids];
+        } catch (\Throwable) {
+            return $failure;
+        } finally {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * Read-only preview of an immutable candidate. No candidate can be
+     * promoted, queued or applied through this entry point.
+     * @param array<string,mixed> $server @param array<string,mixed> $request
+     * @return array<string,mixed>
+     */
+    public static function previewCandidate(string $user, array $server, array $request): array
+    {
+        $failure = ['ok' => false, 'message' => 'The private candidate could not be verified and previewed. No update was queued.'];
+        if (!self::authorizedCandidateRequest($user, $server, $request, 'update.candidate.preview', ['orm_action', 'candidate_id'])
+            || !is_string($request['candidate_id'] ?? null)
+            || !preg_match('/\A[a-f0-9]{64}\z/D', $request['candidate_id'])) {
+            return $failure;
+        }
+        $id = $request['candidate_id'];
+        $discovery = $lifecycle = null;
+        try {
+            // Same order as staging. Both locks are nonblocking.
+            $discovery = self::openProtected(self::ROOT . '/lock', 0);
+            if (!is_resource($discovery) || !RemoteReleaseFeed::tryLock($discovery)
+                || !self::candidateInventoryAllows($id)) {
+                return $failure;
+            }
+            $lifecycle = self::acquireLifecycleLock();
+            if (!is_resource($lifecycle)) {
+                return $failure;
+            }
+            $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
+            $state = is_string($stateBytes) ? self::parseState($stateBytes) : null;
+            $versionBytes = self::readProtected(self::PACKAGE . '/VERSION', 128);
+            $manifest = self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0);
+            $index = self::readProtected(self::ROOT . '/release-index', SignedReleaseIndex::MAX_BYTES, 0);
+            $indexSignature = self::readProtected(self::ROOT . '/release-index.sig', 16384, 0);
+            $metadata = self::readProtected(self::ROOT . '/release.metadata', 8192, 0);
+            $signature = self::readProtected(self::ROOT . '/release.sig', 16384, 0);
+            $keys = self::trustedKeys();
+            if ($state === null || $versionBytes === null || $manifest === null || $index === null
+                || $indexSignature === null || $metadata === null || $signature === null || $keys === null) {
+                return $failure;
+            }
+            $version = rtrim($versionBytes, "\n");
+            if (!self::validManifest($manifest, $version) || !self::trustedPreviewToolchain($manifest)) {
+                return $failure;
+            }
+            $binding = self::boundCandidate($id, $index, $indexSignature, $metadata, $signature, $keys, $version, $state);
+            $directory = self::CANDIDATES . '/' . $id;
+            if ($binding === null || !self::candidateMatches(
+                $directory, $index, $indexSignature, $metadata, $signature, $binding, false
+            )) {
+                return $failure;
+            }
+            $output = self::candidatePreviewOutput($directory, $version);
+            if ($output === null) {
+                return $failure;
+            }
+            $preview = ReleasePreview::validateInstalledOutput($output, $version);
+            // Recheck trust and expiry after the potentially slow verifier.
+            $currentKeys = self::trustedKeys();
+            $fresh = $currentKeys === null ? null : self::boundCandidate(
+                $id, $index, $indexSignature, $metadata, $signature, $currentKeys, $version, $state
+            );
+            if ($fresh === null || !self::previewMatchesBinding($preview, $fresh)
+                || self::readProtected(self::PACKAGE . '/VERSION', 128) !== $versionBytes
+                || self::readProtected(self::PACKAGE . '/install-manifest', 1048576, 0) !== $manifest) {
+                return $failure;
+            }
+            return [
+                'ok' => true, 'candidateId' => $id, 'installedVersion' => $preview['installedVersion'],
+                'candidateVersion' => $preview['candidateVersion'], 'release' => $preview['release'],
+                'summary' => $preview['summary'], 'fileActions' => $preview['fileActions'],
+                'previewPlanSha256' => $preview['previewPlanSha256'],
+            ];
+        } catch (\Throwable) {
+            return $failure;
+        } finally {
+            if (is_resource($lifecycle)) {
+                fclose($lifecycle);
+            }
+            if (is_resource($discovery)) {
+                fclose($discovery);
+            }
+        }
+    }
+
+    /** @param array<string,mixed> $server @param array<string,mixed> $request @param list<string> $fields */
+    private static function authorizedCandidateRequest(
+        string $user, array $server, array $request, string $action, array $fields
+    ): bool {
+        $keys = array_keys($request);
+        sort($keys);
+        sort($fields);
+        return $user === 'root' && SessionRequestGuard::allowsMutation($server)
+            && function_exists('posix_geteuid') && posix_geteuid() === 0
+            && ($request['orm_action'] ?? null) === $action && $keys === $fields;
+    }
+
+    /**
+     * @param array<string,string> $keys @param array<string,mixed> $state
+     * @return array<string,mixed>|null
+     */
+    private static function boundCandidate(
+        string $id, string $index, string $indexSignature, string $metadata, string $signature,
+        array $keys, string $version, array $state
+    ): ?array {
+        $binding = SignedReleaseIndex::verifyCandidateMetadata(
+            $index, $indexSignature, $metadata, $signature, $keys, $version, 3,
+            $state['generation'], $state['sha256']
+        );
+        $actualId = self::candidateId($binding);
+        return $actualId !== null && hash_equals($actualId, $id)
+            && ($binding['indexGeneration'] ?? null) === $state['generation']
+            && is_string($state['sha256']) && hash_equals($state['sha256'], $binding['indexSha256'])
+            ? $binding : null;
+    }
+
+    /** @param array<string,mixed> $preview @param array<string,mixed> $binding */
+    private static function previewMatchesBinding(array $preview, array $binding): bool
+    {
+        return ($preview['ok'] ?? false) === true
+            && ($preview['candidateVersion'] ?? null) === ($binding['version'] ?? null)
+            && ($preview['release']['keyId'] ?? null) === ($binding['keyId'] ?? null)
+            && ($preview['release']['channel'] ?? null) === ($binding['channel'] ?? null)
+            && ($preview['release']['sourceCommit'] ?? null) === ($binding['sourceCommit'] ?? null)
+            && ($preview['release']['artifactSha256'] ?? null) === ($binding['artifactSha256'] ?? null);
+    }
+
+    private static function candidatePreviewOutput(string $directory, string $version): ?string
+    {
+        if (!function_exists('proc_open') || !is_executable('/usr/bin/timeout') || !is_executable('/usr/bin/bash')) {
+            return null;
+        }
+        $process = proc_open([
+            '/usr/bin/timeout', '--signal=KILL', '10s', '/usr/bin/bash',
+            self::PACKAGE . '/packaging/preview-release.sh',
+            $directory . '/release.metadata', $directory . '/release.sig', $directory . '/release.tar.gz',
+            self::KEYS, $version, self::PACKAGE . '/install-manifest',
+        ], [
+            0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w'],
+        ], $pipes, '/', [
+            'HOME' => '/root', 'LANG' => 'C', 'LC_ALL' => 'C',
+            'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        ]);
+        if (!is_resource($process)) {
+            return null;
+        }
+        $output = stream_get_contents($pipes[1], 1048577);
+        fclose($pipes[1]);
+        $status = proc_close($process);
+        return $status === 0 && is_string($output) && strlen($output) <= 1048576 ? $output : null;
+    }
 
     /**
      * Root CLI only. Publish a verified, immutable candidate directory. This
@@ -482,7 +675,7 @@ final class LocalReleaseDiscovery
         return is_array($stat) && $stat['uid'] === 0 && $stat['gid'] === 0 && ($stat['mode'] & 07777) === 0700;
     }
 
-    private static function candidateInventoryAllows(string $id, string $root = self::CANDIDATES): bool
+    private static function candidateInventoryAllows(?string $id, string $root = self::CANDIDATES): bool
     {
         if (!self::privateDirectory($root)) {
             return false;
@@ -497,7 +690,7 @@ final class LocalReleaseDiscovery
             }
             $found = $found || $name === $id;
         }
-        return $found || $count < 8;
+        return $id === null || $found || $count < 8;
     }
 
     /**
@@ -580,7 +773,8 @@ final class LocalReleaseDiscovery
 
     /** @param array<string,mixed> $binding */
     private static function candidateMatches(
-        string $directory, string $index, string $indexSignature, string $metadata, string $signature, array $binding
+        string $directory, string $index, string $indexSignature, string $metadata, string $signature,
+        array $binding, bool $hashArchive = true
     ): bool
     {
         if (!self::privateDirectory($directory)) {
@@ -609,6 +803,10 @@ final class LocalReleaseDiscovery
             $stat = fstat($file);
             if (!is_array($stat) || $stat['gid'] !== 0 || $stat['size'] !== $binding['artifactSize']) {
                 return false;
+            }
+            if (!$hashArchive) {
+                // The bounded installed preview independently hashes the archive.
+                return true;
             }
             $hash = hash_init('sha256');
             $count = hash_update_stream($hash, $file, $binding['artifactSize'] + 1);
@@ -666,7 +864,7 @@ final class LocalReleaseDiscovery
         $required = [
             'packaging/preview-release.sh', 'packaging/lib.sh', 'packaging/release-lib.sh',
             'packaging/inspect-release-archive.pl', 'packaging/release-required-files.txt',
-            'packaging/compare-release-preview.pl',
+            'packaging/compare-release-preview.pl', 'packaging/release-install-map.txt',
         ];
         $records = [];
         foreach (explode("\n", $manifest) as $line) {

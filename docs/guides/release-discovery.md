@@ -156,6 +156,12 @@ Supply absolute canonical paths. The signing key must be an unencrypted RSA priv
 
 Use a new, strictly increasing generation for each publication. The validity window is 1–168 hours and is shortened to the earliest release metadata expiry. Keep the signing key offline, maintain a protected record of issued generations, and review the signed output before any publication. A successful build verifies the supplied archive's size and digest against signed metadata; use the release archive inspector and normal release review to establish its contents. Key custody, revocation and public origin approval remain separate operator decisions.
 
+## Read-only WHM candidate preview
+
+The root-only WHM page can list private candidate IDs and preview one explicitly selected candidate. Requests use the existing authenticated WHM session and POST guard, with no-store responses. Listing alone does not verify a candidate. Preview rechecks the signed index and metadata against current trusted keys, the recorded index generation, installed version and immutable candidate contents. It runs the installed archive verifier and shows the verified file comparison, including conflicts. Candidates bound to an older index must be staged again from the current index before they can be previewed.
+
+Preview holds the discovery and lifecycle locks in that order, without waiting for either lock. The fixed verifier has a ten-second timeout and a bounded output size. Large or slow archives can therefore be unavailable in WHM. Preview rechecks trust after verification. It performs no network retrieval, queues no job, and offers no activation or apply action. The existing manually staged update workflow remains separate.
+
 ## Publication and staging gates
 
 Choose and review one immutable public origin and the key-custody process before enabling network discovery. [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) can prevent replacing published assets when that repository setting is enabled, but the [GitHub release-asset API](https://docs.github.com/en/rest/releases/assets) documents redirect-following downloads. Its asset URLs cannot be assumed to satisfy this issue's no-redirect fetch rule. Neither repository setting nor an artifact origin is established here.
