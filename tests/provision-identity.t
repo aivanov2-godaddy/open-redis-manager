@@ -58,7 +58,7 @@ my $manager = Orm::Broker::InstanceManager->new(
     systemctl_call => sub { ++$service_calls; return (1, ''); },
 );
 my $acquire = sub {
-    my ($change, $mode) = @_;
+    my ($change, $mode, $expected) = @_;
     $resolver->{current} = { %{$account} };
     $backend_policy->{mode} = $mode // 'redis';
     $provider->{calls} = 0;
@@ -74,7 +74,7 @@ my $acquire = sub {
             $change->();
             return $lock_handle;
         };
-        $result = $manager->provision($account, 'generic');
+        $result = $manager->provision($account, 'generic', $expected);
     }
     return ($result, $lock_handle);
 };
@@ -105,6 +105,14 @@ for my $case (
 # The wizard observation is only guidance. Exercise provisioning
 # under the quota lock without creating an account or service.
 for my $backend (qw(redis valkey)) {
+    my $other = $backend eq 'redis' ? 'valkey' : 'redis';
+    for my $mode ($other, 'auto') {
+        my ($result, $lock) = $acquire->(sub { $backend_policy->{mode} = $mode }, $backend, $backend);
+        is($result->{error}, 'backend_selection_changed', "reject a stale $backend preview after switching to $mode");
+        is($provider->{calls}, 0, 'skip quota evaluation for a different selection');
+        ok(!defined(fileno($lock)) && !-e "$etc_root/fixture" && !-e "$data_root/fixture" && !$service_calls,
+            'release the lock without provisioning the replacement');
+    }
     my $server = "/usr/sbin/$backend-server";
     my $client = "/usr/bin/$backend-cli";
     local $manager->{binary_paths} = { $backend => [$server] };
@@ -116,6 +124,15 @@ for my $backend (qw(redis valkey)) {
         my ($result, $lock) = $acquire->(sub {}, $backend);
         is($result->{error}, 'backend_unavailable', 'a failed CLI probe blocks new provisioning');
         is($provider->{calls}, 0, 'skip the quota scan when a binary cannot be verified');
+    }
+    {
+        my ($result, $lock) = $acquire->(sub {
+            $provider->{on_decision} = sub { $backend_policy->{mode} = $other };
+        }, $backend, $backend);
+        is($provider->{calls}, 1, 'a matching preview reaches provider policy');
+        is($result->{error}, 'backend_selection_changed', "detect a switch from $backend during quota evaluation");
+        ok(!defined(fileno($lock)) && !-e "$etc_root/fixture" && !-e "$data_root/fixture" && !$service_calls,
+            'the final policy read prevents writes after a selection change');
     }
     $backend_policy->{mode} = $backend;
     is($manager->provider_backend_status()->{state}, 'binaries_available',

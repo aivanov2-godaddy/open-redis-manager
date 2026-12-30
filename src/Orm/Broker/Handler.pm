@@ -566,6 +566,7 @@ sub handle_frame {
                     } : undef,
                     $request->{operation} eq 'backup.restore' ? $request->{backup_id} : undef,
                     $request->{operation} eq 'metrics.history' ? $request->{range} : undef,
+                    $request->{expected_backend},
                 )
             };
             $response = { error => 'operation_failed', success => JSON::PP::false, version => 1 }

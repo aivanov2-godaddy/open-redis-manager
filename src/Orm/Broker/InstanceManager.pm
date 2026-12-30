@@ -124,7 +124,7 @@ sub new {
 }
 
 sub dispatch {
-    my ($self, $operation, $account, $preset, $settings, $backup_id, $metrics_range) = @_;
+    my ($self, $operation, $account, $preset, $settings, $backup_id, $metrics_range, $expected_backend) = @_;
     return _failure('not_authorized') if ref($account) ne 'HASH';
     return _failure('invalid_request') if !_valid_account($account);
 
@@ -142,7 +142,7 @@ sub dispatch {
     return $self->create_backup($account) if $operation eq 'backup.create';
     return $self->restore_backup($account, $backup_id) if $operation eq 'backup.restore';
     return $self->configure($account, $settings) if $operation eq 'instance.configure';
-    return $self->provision($account, defined($preset) ? $preset : 'generic') if $operation eq 'instance.provision';
+    return $self->provision($account, $preset, $expected_backend) if $operation eq 'instance.provision';
     return $self->start($account) if $operation eq 'instance.start';
     return $self->stop($account) if $operation eq 'instance.stop';
     return $self->restart($account) if $operation eq 'instance.restart';
@@ -167,10 +167,15 @@ sub provider_exposure {
 
 # Read-only setup guidance. Provisioning independently rechecks policy and
 # binaries under its operation lock. Auto mode has no reviewed host row yet.
+sub _selected_backend_mode {
+    my ($self) = @_;
+    return $self->{policy}->can('selected_mode')
+        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+}
+
 sub provider_backend_status {
     my ($self) = @_;
-    my $mode = $self->{policy}->can('selected_mode')
-        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+    my $mode = $self->_selected_backend_mode();
     return { mode => 'unconfigured', state => 'policy_required', success => JSON::PP::true, version => 1 }
         if !defined($mode) || $mode !~ /\A(?:redis|valkey|auto)\z/;
     return { mode => 'auto', state => 'auto_unavailable', success => JSON::PP::true, version => 1 }
@@ -1356,14 +1361,16 @@ sub recovery_health_check {
 }
 
 sub provision {
-    my ($self, $account, $preset) = @_;
+    my ($self, $account, $preset, $expected_backend) = @_;
+    return _failure('invalid_request') if defined($expected_backend)
+        && (ref($expected_backend) || $expected_backend !~ /\A(?:redis|valkey)\z/);
     $preset = 'generic' if !defined($preset);
     return _failure('invalid_request') if ref($preset) || !exists($PRESET_MEMORY_BYTES{$preset});
     return _failure('storage_unavailable') if !$self->_trusted_directory($self->{etc_root})
         || !$self->_trusted_directory($self->{data_root});
     my $quota_lock = $self->_acquire_reseller_quota_lock();
     return _failure('provider_policy_unavailable') if !defined($quota_lock);
-    my $response = eval { $self->_provision_locked($account, $preset) };
+    my $response = eval { $self->_provision_locked($account, $preset, $expected_backend) };
     my $closed = close($quota_lock);
     return _failure('provider_policy_unavailable') if !$closed;
     return ref($response) eq 'HASH' ? $response : _failure('operation_failed');
@@ -1549,7 +1556,7 @@ sub _remove_removed_account_locked {
 }
 
 sub _provision_locked {
-    my ($self, $account, $preset) = @_;
+    my ($self, $account, $preset, $expected_backend) = @_;
     # The account may have disappeared or been rebound while we waited for the
     # reseller quota lock. Use only a freshly resolved account for policy checks.
     my $locked_account = $self->_current_configure_account($account);
@@ -1563,9 +1570,10 @@ sub _provision_locked {
         || -e $self->_account_data_dir($account->{name})
         || -l $self->_account_data_dir($account->{name});
 
-    my $mode = $self->{policy}->can('selected_mode')
-        ? $self->{policy}->selected_mode() : $self->{policy}->selected_backend();
+    my $mode = $self->_selected_backend_mode();
     return _failure('backend_policy_required') if !defined($mode);
+    # A cPanel preview can veto a different default, never select the engine.
+    return _failure('backend_selection_changed') if defined($expected_backend) && $expected_backend ne $mode;
     my $backend = $mode;
     my $resolution;
     if ($mode eq 'auto') {
@@ -1615,6 +1623,8 @@ sub _provision_locked {
     my $current_account = $self->_current_configure_account($account);
     return _failure('account_unavailable') if !defined($current_account);
     $account = $current_account;
+    return _failure('backend_selection_changed') if defined($expected_backend)
+        && ($self->_selected_backend_mode() // '') ne $expected_backend;
 
     my $config_dir = $self->_account_config_dir($account->{name});
     my $data_dir = $self->_account_data_dir($account->{name});

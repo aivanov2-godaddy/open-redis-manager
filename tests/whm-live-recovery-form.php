@@ -178,6 +178,9 @@ $port = $whmMode ? 2087 : 2083;
 $service = $whmMode ? 'whostmgrd' : 'cpaneld';
 $sessionUser = $whmMode ? 'root' : (string) $username;
 $pagePath = $whmMode ? '/cgi/addon_open_redis_manager.php' : '/frontend/jupiter/orm/index.live.php';
+if ($mode === 'provision') {
+    $pagePath .= '?orm_setup=native';
+}
 $form = match ($mode) {
     'backend-select' => ['orm_action' => 'backend.select', 'backend' => $backend],
     'provision' => ['orm_action' => 'provision', 'orm_preset' => 'generic'],
@@ -223,6 +226,12 @@ try {
         $page['body'], $identity) !== 1
         || (!$whmMode && html_entity_decode($identity[1], ENT_QUOTES | ENT_HTML5) !== $username)) {
         throw new RuntimeException('Authenticated cPanel account identity did not match the requested account');
+    }
+    if ($mode === 'provision') {
+        if (preg_match_all('/name="orm_expected_backend" value="(redis|valkey)"/', $page['body'], $matches) !== 1) {
+            throw new RuntimeException('Expected one verified native backend');
+        }
+        $form['orm_expected_backend'] = $matches[1][0];
     }
     $phase = 'form-submit';
     // The authenticated page performs several bounded broker reads; let their shared rate bucket reset.

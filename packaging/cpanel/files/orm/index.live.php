@@ -98,9 +98,10 @@ if ($brokerVerified && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
     if (is_string($action) && in_array($action, $allowedActions, true)) {
         if ($action === 'provision') {
             $preset = $_POST['orm_preset'] ?? 'generic';
-            $actionResult = is_string($preset)
-                ? $instanceClient->request('instance.provision', $preset)
-                : null;
+            $expectedBackend = $_POST['orm_expected_backend'] ?? null;
+            $actionResult = is_string($preset) && in_array($expectedBackend, ['redis', 'valkey'], true)
+                ? $instanceClient->request('instance.provision', $preset, expectedBackend: $expectedBackend)
+                : ['success' => false, 'error' => 'backend_selection_changed'];
         } elseif ($action === 'configure') {
             $readInteger = static function (string $key, int $minimum, int $maximum): ?int {
                 $raw = $_POST[$key] ?? null;
@@ -394,6 +395,7 @@ $stateClass = match ($instanceStatus['state'] ?? null) {
     default => 'is-idle',
 };
 $errorMessages = [
+    'backend_selection_changed' => 'Review the current backend in native setup and submit again. No cache was created by this request.',
     'backend_policy_required' => 'Your hosting provider must select an installed backend before you can initialize a cache.',
     'backend_unavailable' => 'ORM could not verify the selected server and matching CLI. Ask your hosting provider to check the native package, then try again.',
     'backend_auto_unsupported' => 'Automatic backend selection is not supported on this host yet. Ask your hosting provider to choose an installed backend in WHM.',
@@ -529,6 +531,10 @@ try {
         .orm-setup-status { padding: 12px 14px; border: 1px solid #dce3ec; border-radius: 8px; background: #f7f9fc; }
         .orm-setup-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
         .orm-setup-links a { font-weight: 700; }
+        .orm-native-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 14px 16px; border: 1px solid #b9ddcd; border-radius: 8px; background: #f0faf5; color: #15583f; }
+        .orm-native-ready strong { font-size: 19px; }
+        .orm-native-ready span { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+        .orm-native-ready span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #20855c; }
         .orm-backup-list { display: grid; gap: 9px; max-width: 720px; margin: 16px 0 0; padding: 0; list-style: none; }
         .orm-backup-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 14px; border: 1px solid #dce3ed; border-radius: 8px; background: #fff; }
         .orm-backup-list a { font-weight: 700; }
@@ -580,34 +586,24 @@ try {
             </div>
           <p class="orm-note">If your account already has an EA Podman cache, it appears in the Podman section on this page.</p>
           <?php elseif ($setupMode === 'native'): ?>
-            <h4>Native service readiness</h4>
-            <?php $nativeMode = $nativePolicy['mode'] ?? null; $nativeState = $nativePolicy['state'] ?? null; ?>
-            <?php if ($nativeState === 'binaries_available'): ?>
-              <p class="orm-setup-status" role="status">Provider-selected backend: <strong><?= htmlspecialchars(ucfirst($nativeMode), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></strong>. ORM will recheck both programs and your package limits when you initialize the cache.</p>
-            <?php elseif ($nativeState === 'binaries_missing'): ?>
-              <p class="orm-setup-status" role="status">ORM could not verify the selected server and matching CLI. Ask your hosting administrator to check the installation and permissions.</p>
-            <?php elseif ($nativeState === 'auto_unavailable'): ?>
-              <p class="orm-setup-status" role="status">Automatic backend selection is unavailable on this host. Ask your hosting administrator to select an installed backend in WHM.</p>
-            <?php elseif ($nativeState === 'policy_required'): ?>
-              <p class="orm-setup-status" role="status">Your hosting administrator must select a native backend in WHM before initialization.</p>
-            <?php else: ?>
-              <p class="orm-setup-status" role="status">The provider's backend selection could not be verified. Ask your hosting administrator to check ORM.</p>
+            <?php
+            $nativeMode = $nativePolicy['mode'] ?? null;
+            $nativeState = $nativePolicy['state'] ?? null;
+            $nativeReady = $nativeState === 'binaries_available' && in_array($nativeMode, ['redis', 'valkey'], true);
+            ?>
+            <h3>Native service readiness</h3>
+            <?php if (($actionResult['error'] ?? null) === 'backend_selection_changed'): ?>
+              <p class="orm-setup-status" role="alert"><?= $errorMessages['backend_selection_changed'] ?></p>
             <?php endif; ?>
-            <?php if ($nativeState !== 'binaries_available'): ?>
-              <div class="orm-setup-step">
-                <h4>Native package setup steps for your hosting administrator</h4>
-                <ol>
-                  <li>Install a supported Redis or Valkey server package and its matching CLI from the host operating system's trusted package repository.</li>
-                  <li>In WHM → Open Redis Manager → Redis-compatible backends, confirm both binaries are detected and select the approved default.</li>
-                  <li>Allow this cPanel package in provider policy, then return here and choose <a href="?orm_setup=native">Check again</a>.</li>
-                </ol>
-                <p>ORM launches isolated account-owned processes. The hosting administrator controls host packages.</p>
+            <?php if ($nativeReady): ?>
+              <div class="orm-native-ready" role="status">
+                <strong><?= ucfirst($nativeMode) ?></strong>
+                <span>Server and CLI detected</span>
               </div>
-            <?php endif; ?>
-            <p>New ORM-managed native instances use the default backend selected by your hosting provider in WHM. This page cannot install host packages or change that provider setting.</p>
-            <?php if ($nativeState === 'binaries_available'): ?>
+              <p>Your hosting provider selected this backend in WHM. If the selection changes during setup, review the new backend before continuing.</p>
               <form method="post" class="orm-preset-form">
                 <input type="hidden" name="orm_action" value="provision">
+                <input type="hidden" name="orm_expected_backend" value="<?= $nativeMode ?>">
                 <?php if (!$developerExposure): ?>
                 <input type="hidden" name="orm_preset" value="generic">
                 <p class="orm-preset-help">The standard profile uses a private socket, a 64 MiB memory cap, and no persistence.</p>
@@ -620,14 +616,34 @@ try {
                   <option value="magento">Magento — 64 MiB</option>
                   <option value="session">Session cache — 32 MiB</option>
                 </select>
-                <p class="orm-preset-help">The host applies package memory/client limits and provider defaults. ORM keeps this service account-scoped.</p>
+                <p class="orm-preset-help">Your package sets the final memory and client limits. Only this account can use the cache.</p>
                 <?php endif; ?>
                 <button type="submit">Initialize native cache</button>
               </form>
             <?php else: ?>
-              <p>After your administrator checks the installation and policy, choose <a href="?orm_setup=native">Check again</a>.</p>
+              <?php if ($nativeState === 'binaries_missing'): ?>
+                <p class="orm-setup-status" role="status">ORM could not verify the selected server and matching CLI. Ask your hosting administrator to check the installation and permissions.</p>
+                <div class="orm-setup-step">
+                  <h4>Native package setup steps for your hosting administrator</h4>
+                  <ol>
+                    <li>Install a supported Redis or Valkey server package and its matching CLI from the host operating system's trusted package repository.</li>
+                    <li>In WHM → Open Redis Manager → Redis-compatible backends, confirm both binaries are detected and select the approved default.</li>
+                    <li>Allow this cPanel package in provider policy.</li>
+                  </ol>
+                </div>
+              <?php elseif ($nativeState === 'auto_unavailable'): ?>
+                <p class="orm-setup-status" role="status">Automatic backend selection is unavailable on this host. Ask your hosting administrator to select an installed backend in WHM.</p>
+              <?php elseif ($nativeState === 'policy_required'): ?>
+                <p class="orm-setup-status" role="status">Ask your hosting administrator to select Redis or Valkey in WHM → Open Redis Manager → Redis-compatible backends.</p>
+              <?php else: ?>
+                <p class="orm-setup-status" role="status">ORM could not verify the provider setting. Check again or contact your hosting administrator if the problem continues.</p>
+              <?php endif; ?>
+              <p>This page cannot install host packages or change that provider setting.</p>
             <?php endif; ?>
-            <div class="orm-setup-links"><a href="?orm_setup=choose">Back to setup choices</a></div>
+            <div class="orm-setup-links">
+              <?php if (!$nativeReady): ?><a href="?orm_setup=native">Check again</a><?php endif; ?>
+              <a href="?orm_setup=choose">Back to setup choices</a>
+            </div>
           <?php else: ?>
             <h4>cPanel EA Podman readiness</h4>
             <?php if (is_string($podmanInstallMessage)): ?>
@@ -707,9 +723,11 @@ try {
           <h2 id="orm-ready-title">Your cache instance</h2>
           <?php if ($actionResult === null && $applicationFeedbackAction === null && $phpConnectionCheck === null && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'): ?>
             <p role="alert"><?php if ($restartDispatchAttempted): ?>The restart result could not be verified; it may still be in progress. Refresh and check the cache status before retrying.<?php else: ?>The requested action was not accepted.<?php endif; ?></p>
-          <?php elseif ($actionResult !== null && !$actionResult['success']): ?>
+          <?php elseif ($actionResult !== null && !$actionResult['success']
+              && !($instanceNotConfigured && $showSetupWizard && $setupMode === 'native'
+                && ($actionResult['error'] ?? null) === 'backend_selection_changed')): ?>
             <p role="alert"><?= htmlspecialchars($action === 'restart' && ($actionResult['error'] ?? null) === 'invalid_request' ? 'Restart is not supported by the current broker. Contact your hosting provider; no restart was requested.' : ($action === 'restart' && ($actionResult['error'] ?? null) === 'service_failed' ? 'The restart could not be verified and may still be in progress. Refresh and check the cache status before retrying.' : ($errorMessages[$actionResult['error'] ?? ''] ?? 'The action could not be completed. Contact your hosting provider.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?><?php if (is_string($actionResult['safety_backup_id'] ?? null)): ?> Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was retained and is available in the backup list.<?php endif; ?></p>
-          <?php elseif ($actionResult !== null): ?>
+          <?php elseif ($actionResult !== null && $actionResult['success']): ?>
         <p role="status"><?php if ($action === 'restart'): ?>Restart requested. It may still be in progress; refresh and check the cache status.<?php elseif ($action === 'configure'): ?>Configuration saved.<?php elseif ($action === 'auth.rotate'): ?>A new AUTH password is ready below. Set it in your applications now. If you rotated, the previous password is revoked.<?php elseif ($action === 'auth.disable'): ?>AUTH is disabled. Remove the password from your applications before reconnecting.<?php elseif ($action === 'backup.create' && is_array($actionResult['backup'] ?? null)): ?>Backup created: <?= htmlspecialchars($actionResult['backup']['id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php elseif ($action === 'backup.restore'): ?>Restored snapshot <?= htmlspecialchars($actionResult['backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. Safety snapshot <?= htmlspecialchars($actionResult['safety_backup_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> was created first; cache state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php else: ?>Action accepted.<?php endif; ?><?php if (isset($actionResult['state']) && $action !== 'backup.restore'): ?> Current state: <?= htmlspecialchars($actionResult['state'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?><?php if (in_array($action, ['provision', 'configure'], true) && is_array($actionResult['policy_warnings'] ?? null) && $actionResult['policy_warnings'] !== []): ?> Provider policy warning: <?php $warningText = ['package_disabled' => 'this package is marked unavailable', 'memory_limit_exceeded' => 'the requested memory exceeds a package ceiling', 'client_limit_exceeded' => 'the requested client limit exceeds a package ceiling', 'reseller_instance_quota_exceeded' => 'the reseller instance limit has been reached', 'reseller_memory_quota_exceeded' => 'the reseller memory limit has been reached', 'reseller_usage_unavailable' => 'the current reseller usage could not be verified']; ?><?= htmlspecialchars(implode('; ', array_map(static fn (string $warning): string => $warningText[$warning] ?? 'a provider policy condition', $actionResult['policy_warnings'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>.<?php endif; ?></p>
           <?php endif; ?>
           <?php if ($downloadFailure): ?>

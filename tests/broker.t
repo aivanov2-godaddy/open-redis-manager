@@ -364,10 +364,20 @@ ok($parsed_config && $parsed_config->{operation} eq 'instance.configure'
 for my $preset (qw(wordpress laravel magento session generic)) {
     my $frame = '{"operation":"instance.provision","preset":"' . $preset . '","version":1}' . "\n";
     is(parse_request($frame)->{preset}, $preset, "accept the fixed $preset provisioning preset");
+    for my $mode (qw(redis valkey)) {
+        my $preview = '{"expected_backend":"' . $mode . '",' . substr($frame, 1);
+        is_deeply(parse_request($preview), {
+            expected_backend => $mode, operation => 'instance.provision', preset => $preset, version => 1,
+        }, "carry the $mode precondition and $preset preset together");
+    }
 }
 for my $invalid (
     '', '{}', $request . "\n", '{"version":1,"operation":"identity"}' . "\n",
     '{"operation":"identity","version":2}' . "\n", ('x' x (max_frame_bytes() + 1)),
+    '{"expected_backend":"auto","operation":"instance.provision","preset":"generic","version":1}' . "\n",
+    '{"expected_backend":"redis","operation":"instance.start","preset":"generic","version":1}' . "\n",
+    '{"expected_backend":"redis","operation":"instance.provision","version":1}' . "\n",
+    '{"expected_backend":"valkey","operation":"instance.provision","preset":"generic","username":"fixture","version":1}' . "\n",
     '{"operation":"instance.provision","preset":"../../root","version":1}' . "\n",
     '{"operation":"instance.start","preset":"generic","version":1}' . "\n",
     '{"operation":"instance.auth.rotate","secret":"client-chosen","version":1}' . "\n",
@@ -1066,6 +1076,13 @@ ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest"
     'leave files and services untouched when identity changes before the first mkdir');
 $assert_quota_lock_released->('the pre-write identity recheck');
 $configure_uid = $test_uid;
+my $stale_frame = '{"expected_backend":"valkey","operation":"instance.provision","preset":"generic","version":1}' . "\n";
+my $stale_preview = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
+    $stale_frame, $account->{uid}, $resolver, $manager,
+));
+is($stale_preview->{error}, 'backend_selection_changed', 'a preview can never override the WHM default');
+ok(!-e "$etc_instances/ormtest" && !-e "$data_instances/ormtest" && scalar(@systemctl_calls) == $prewrite_calls,
+    'an outdated form produces no config, account data or unit start');
 my $provision_frame = JSON::PP->new->canonical(1)->encode({ operation => 'instance.provision', version => 1 }) . "\n";
 my $provisioned = JSON::PP->new->decode(Orm::Broker::Handler->handle_frame(
     $provision_frame, $account->{uid}, $resolver, $manager,

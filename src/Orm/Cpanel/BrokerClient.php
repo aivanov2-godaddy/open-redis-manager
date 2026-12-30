@@ -52,7 +52,7 @@ final class BrokerClient
     }
 
     /** @return array{success:bool,version:int,state?:string,preset?:string,exposure?:string,branding?:array{product_name:string,logo_png_base64:string,support_url:string,preset:string,primary_color:string,secondary_color:string,surface_color:string,text_color:string,footer_visible:bool},resellers?:list<array{owner:string,account_count:int,active_instances:int,memory_mib:int,max_instances:int,max_memory_mib:int}>,config?:array{memory_mib:int,maxmemory_policy:string,maxclients:int,timeout:int},backups?:list<array{id:string,created_at:int,size_bytes:int}>,backup?:array{id:string,created_at:int,size_bytes:int},backup_id?:string,safety_backup_id?:string,error?:string,memory_used_bytes?:int,memory_peak_bytes?:int,connected_clients?:int,uptime_seconds?:int,commands_per_second?:int,keyspace_hits?:int,keyspace_misses?:int,ping_latency_us?:int,sampled_at?:int,stale?:bool,retained?:bool}|null */
-    public function request(string $operation, ?string $preset = null, ?array $config = null, ?string $backupId = null, ?string $range = null, ?string $backend = null): ?array
+    public function request(string $operation, ?string $preset = null, ?array $config = null, ?string $backupId = null, ?string $range = null, ?string $backend = null, ?string $expectedBackend = null): ?array
     {
         if (!in_array($operation, self::OPERATIONS, true)) {
             return null;
@@ -82,7 +82,13 @@ final class BrokerClient
             return null;
         }
 
-        if ($operation === 'provider.backend.selected') {
+        if ($expectedBackend !== null) {
+            if ($operation !== 'instance.provision' || $preset === null
+                || !in_array($expectedBackend, ['redis', 'valkey'], true)) {
+                return null;
+            }
+            $payload = ['expected_backend' => $expectedBackend, 'operation' => $operation, 'preset' => $preset, 'version' => 1];
+        } elseif ($operation === 'provider.backend.selected') {
             $payload = ['backend' => $backend, 'operation' => $operation, 'version' => 1];
         } elseif ($config !== null && $operation === 'provider.events.configure') {
             $payload = [
@@ -499,7 +505,7 @@ final class BrokerClient
             || !in_array($decoded['error'], [
                 'invalid_request', 'not_authorized', 'operation_failed', 'invalid_destination', 'operation_in_progress', 'instance_unavailable',
                 'account_unavailable',
-                'instance_exists', 'storage_unavailable', 'backend_policy_required', 'backend_unavailable',
+                'instance_exists', 'storage_unavailable', 'backend_policy_required', 'backend_unavailable', 'backend_selection_changed',
                 'backend_auto_unsupported', 'backend_auto_unknown', 'backend_auto_missing',
                 'backend_auto_incomplete', 'backend_auto_ambiguous',
                 'provider_policy_denied', 'provider_policy_unavailable',

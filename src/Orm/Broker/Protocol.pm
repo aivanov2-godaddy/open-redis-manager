@@ -174,6 +174,9 @@ sub parse_request {
     if ($frame =~ /\A\{"operation":"metrics\.history","range":"(24h|7d)","version":1\}\n\z/) {
         return { operation => 'metrics.history', range => $1, version => 1 };
     }
+    if ($frame =~ /\A\{"expected_backend":"(redis|valkey)","operation":"instance\.provision","preset":"(wordpress|laravel|magento|session|generic)","version":1\}\n\z/) {
+        return { operation => 'instance.provision', expected_backend => $1, preset => $2, version => 1 };
+    }
     if ($frame =~ /\A\{"operation":"instance\.provision","preset":"(wordpress|laravel|magento|session|generic)","version":1\}\n\z/) {
         return { operation => 'instance.provision', preset => $1, version => 1 };
     }

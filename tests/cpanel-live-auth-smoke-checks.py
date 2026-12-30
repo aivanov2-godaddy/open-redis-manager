@@ -27,6 +27,17 @@ def check(condition: bool, message: str) -> None:
         raise SystemExit(f"FAIL: {message}")
 
 
+field = '<input type="hidden" name="orm_expected_backend" value="redis">'
+check(SMOKE.native_backend(field) == "redis", "read the displayed provider mode")
+check(SMOKE.native_backend(field.replace("redis", "valkey")) == "valkey", "allow Valkey previews")
+for malformed in ("", field * 2, field.replace("redis", "auto")):
+    try:
+        SMOKE.native_backend(malformed)
+    except SMOKE.LiveCheckError as error:
+        check(error.code == "native-backend-preview-unavailable", "reject a missing or ambiguous preview")
+    else:
+        check(False, "do not submit an unverified preview")
+
 secret = "A" * 43
 rotate_body = (
     '<section aria-labelledby="orm-auth-title"><p><strong>Status:</strong> Enabled</p></section>'
