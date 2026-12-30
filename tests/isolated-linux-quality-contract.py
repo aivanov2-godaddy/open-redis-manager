@@ -115,6 +115,8 @@ def fleet_timer_contract(state: dict) -> None:
 
         def manager(label, argv, **kwargs):
             if argv[0] == "systemd-run":
+                if "--property=StandardError=journal" not in argv:
+                    raise SystemExit("fleet timer must separate stderr from JSON receipts")
                 launch.append(argv)
             elif argv[:2] == ["systemctl", "list-units"]:
                 return "loaded" if launch and argv[-1].endswith(".timer") else ""

@@ -989,6 +989,8 @@ def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
         try:
             command("launch synthetic fleet timer", [
                 "systemd-run", "--quiet", f"--unit={name}", *schedule,
+                # Keep interpreter diagnostics away from the exact stdout receipt.
+                "--property=StandardError=journal",
                 f"--property=StandardOutput=append:{output}", *service,
                 "/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl",
             ], timeout=30)
