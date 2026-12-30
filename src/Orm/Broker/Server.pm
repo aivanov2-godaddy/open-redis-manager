@@ -293,17 +293,19 @@ sub run {
                 my $peer_uid = $clients{$fd}->{uid};
                 my $maintenance_request = $request->{operation}
                     =~ /\Afleet\.maintenance\.(?:start|next|cancel)\z/;
+                my $persistence_request = $request->{operation} eq 'fleet.persistence.status';
                 my $root_maintenance = $peer_uid == 0 && $maintenance_request;
                 my $maintenance_deadline = $root_maintenance
                     ? clock_gettime(CLOCK_MONOTONIC) + $MAINTENANCE_REQUEST_DEADLINE_SECONDS
                     : undef;
-                # Fleet pages acquire admission in their bounded child;
-                # denied maintenance audits do so in the private audit child.
+                # Fleet pages and persistence reads acquire admission in their
+                # bounded children. Denied maintenance audits use a private child.
                 # Other operations keep the existing parent-side fence.
-                my $admission_lock = $maintenance_request ? undef : _acquire_maintenance_admission(
+                my $child_admission = $maintenance_request || $persistence_request;
+                my $admission_lock = $child_admission ? undef : _acquire_maintenance_admission(
                     $maintenance_lock_path, $maintenance_marker_path, 0, 0
                 );
-                if (!$maintenance_request && !defined($admission_lock)) {
+                if (!$child_admission && !defined($admission_lock)) {
                     _close_client($selector, \%clients, $fd);
                     next;
                 }
@@ -447,11 +449,21 @@ sub run {
                     };
                     next;
                 }
-                if ($request->{operation} eq 'fleet.persistence.status' && $peer_uid == 0) {
-                    # Keep the broker's listener responsive while the entire
-                    # root-only observation runs in a bounded child.
+                if ($persistence_request) {
+                    # Preserve the fixed denial after the normal account rate
+                    # check. Only a verified root peer may start a worker.
+                    if ($peer_uid != 0) {
+                        _write_and_close($selector, \%clients, $fd, {
+                            error => 'not_authorized', success => JSON::PP::false, version => 1,
+                        });
+                        next;
+                    }
                     my $job = scalar(keys %persistence_jobs) < $MAX_PERSISTENCE_WORKERS
-                        ? _start_persistence_job($request->{username}, $fd, $admission_lock, sub {
+                        ? _start_persistence_job($request->{username}, $fd, sub {
+                            return _acquire_maintenance_admission(
+                                $maintenance_lock_path, $maintenance_marker_path, 0, 0
+                            );
+                        }, sub {
                             return Orm::Broker::Handler->handle_frame(
                                 $frame, $peer_uid, $resolver, $instance_manager, $fleet_inventory,
                                 $event_config, $event_queue, $event_emitter
@@ -468,7 +480,6 @@ sub run {
                     _write_and_close($selector, \%clients, $fd, {
                         error => 'operation_failed', success => JSON::PP::false, version => 1,
                     });
-                    close($admission_lock);
                     next;
                 }
                 my $response = Orm::Broker::Handler->handle_frame(
@@ -787,18 +798,19 @@ sub _rate_bucket_for {
     return $fallback_bucket;
 }
 
-# A persistence observation can block in NSS, filesystem, systemd or Redis CLI.
+# Admission and observation can block in filesystem, NSS, systemd or Redis CLI.
 # Its worker owns a new process group; the broker only monitors a small pipe and
 # keeps accepting unrelated clients. No request parameter controls the deadline.
 sub _start_persistence_job {
-    my ($username, $client_fd, $admission_lock, $callback, $deadline_seconds) = @_;
+    my ($username, $client_fd, $admit, $callback, $deadline_seconds) = @_;
     $deadline_seconds = $PERSISTENCE_DEADLINE_SECONDS if !defined($deadline_seconds);
     return undef if $^O ne 'linux' || !defined($username)
         || $username !~ /\A[a-zA-Z0-9_-]{1,16}\z/
         || !defined($client_fd) || ref($callback) ne 'CODE'
-        || !defined($admission_lock) || @persistence_reap_pids >= 8
+        || ref($admit) ne 'CODE' || @persistence_reap_pids >= 8
         || ref($deadline_seconds) || $deadline_seconds <= 0
         || $deadline_seconds > $PERSISTENCE_DEADLINE_SECONDS;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $deadline_seconds;
     pipe(my $reader, my $writer) or return undef;
     my ($gate_reader, $gate_writer);
     if (!pipe($gate_reader, $gate_writer)) {
@@ -840,7 +852,6 @@ sub _start_persistence_job {
             fileno($writer), fileno($gate_reader)
         );
         local $SIG{PIPE} = 'IGNORE';
-        POSIX::_exit(1) if (syswrite($writer, 'R') // 0) != 1;
         # The parent must confirm our process group before any callback can
         # spawn a CLI descendant. A failed confirmation only kills this idle
         # child, so it cannot leave work behind.
@@ -849,7 +860,18 @@ sub _start_persistence_job {
         do { $read = sysread($gate_reader, $release, 1) }
             while !defined($read) && $! == EINTR;
         POSIX::_exit(1) if !defined($read) || $read != 1 || $release ne 'G';
-        close($gate_reader);
+        # Acquire only after inherited descriptors are closed and the parent
+        # has a safe process-group target. Refusal preserves the broker's
+        # maintenance fence: close without sending an application frame.
+        my $lease = eval { $admit->() };
+        if (!defined($lease)) {
+            syswrite($writer, 'D');
+            POSIX::_exit(0);
+        }
+        my $lease_flags = fcntl($lease, F_GETFD, 0);
+        POSIX::_exit(1) if !defined($lease_flags)
+            || !fcntl($lease, F_SETFD, $lease_flags | FD_CLOEXEC);
+        POSIX::_exit(1) if (syswrite($writer, 'R') // 0) != 1;
         my $reply = eval { $callback->() };
         POSIX::_exit(1) if !defined($reply) || ref($reply)
             || length($reply) > $PERSISTENCE_REPLY_LIMIT;
@@ -860,6 +882,12 @@ sub _start_persistence_job {
             substr($reply, 0, $sent, '');
         }
         close($writer);
+        # Keep the shared lease until the parent has validated the entire
+        # reply. The existing gate is private and is also closed on timeout.
+        my $ack = '';
+        do { $read = sysread($gate_reader, $ack, 1) }
+            while !defined($read) && $! == EINTR;
+        POSIX::_exit(1) if !defined($read) || $read != 1 || $ack ne 'A';
         POSIX::_exit(0);
     }
     close($writer);
@@ -883,8 +911,8 @@ sub _start_persistence_job {
         local $SIG{PIPE} = 'IGNORE';
         $released = syswrite($gate_writer, 'G');
     }
-    close($gate_writer);
     if (!defined($released) || $released != 1) {
+        close($gate_writer);
         kill('KILL', -$pid);
         kill('KILL', $pid);
         close($reader);
@@ -895,8 +923,7 @@ sub _start_persistence_job {
     }
     return {
         reader => $reader, pid => $pid, client_fd => $client_fd,
-        admission_lock => $admission_lock, username => $username,
-        deadline => clock_gettime(CLOCK_MONOTONIC) + $deadline_seconds,
+        gate => $gate_writer, username => $username, deadline => $deadline,
         group_confirmed => 1, ready => 0, buffer => '',
     };
 }
@@ -922,11 +949,14 @@ sub _read_persistence_job {
     return 'error' if !defined($got);
     if ($got == 0) {
         $job->{eof} = 1;
-        $job->{eof_at} = clock_gettime(CLOCK_MONOTONIC);
         return $job->{ready} ? 'eof' : 'error';
     }
     $job->{buffer} .= $piece;
     if (!$job->{ready} && length($job->{buffer})) {
+        if ($job->{buffer} eq 'D') {
+            $job->{denied} = 1;
+            return 'error';
+        }
         return 'error' if substr($job->{buffer}, 0, 1, '') ne 'R';
         $job->{ready} = 1;
     }
@@ -939,16 +969,29 @@ sub _progress_persistence_jobs {
     my ($selector, $clients, $jobs, $now) = @_;
     for my $worker_fd (keys %{$jobs}) {
         my $job = $jobs->{$worker_fd};
-        if ($job->{eof} && $now - $job->{eof_at} >= 0.05) {
+        if ($now >= $job->{deadline}) {
+            _finish_persistence_job($selector, $clients, $jobs, $worker_fd, undef);
+            next;
+        }
+        if ($job->{eof} && !defined($job->{reply})) {
+            $job->{reply} = _validate_persistence_reply($job->{buffer}, $job->{username});
+            local $SIG{PIPE} = 'IGNORE';
+            if (!defined($job->{reply}) || (syswrite($job->{gate}, 'A') // 0) != 1) {
+                _finish_persistence_job($selector, $clients, $jobs, $worker_fd, undef);
+                next;
+            }
+            $job->{ack_at} = clock_gettime(CLOCK_MONOTONIC);
+        }
+        if ($job->{eof} && $now - $job->{ack_at} >= 0.05) {
             # Keep the leader unreaped until its group has been cleared: a CLI
             # descendant must not outlive an otherwise complete observation.
-            # A brief grace lets the worker _exit(0) after closing its pipe.
+            # A brief grace lets the worker _exit(0) after receiving its ACK.
             kill('KILL', -$job->{pid}) if $job->{group_confirmed};
             my $waited = waitpid($job->{pid}, WNOHANG);
             if ($waited == $job->{pid}) {
                 $job->{reaped} = 1;
-                my $reply = $? == 0
-                    ? _validate_persistence_reply($job->{buffer}, $job->{username}) : undef;
+                my $reply = $? == 0 && clock_gettime(CLOCK_MONOTONIC) < $job->{deadline}
+                    ? $job->{reply} : undef;
                 _finish_persistence_job($selector, $clients, $jobs, $worker_fd, $reply);
                 next;
             }
@@ -957,8 +1000,6 @@ sub _progress_persistence_jobs {
                 next;
             }
         }
-        _finish_persistence_job($selector, $clients, $jobs, $worker_fd, undef)
-            if $now >= $job->{deadline};
     }
 }
 
@@ -968,6 +1009,7 @@ sub _finish_persistence_job {
     return if !defined($job);
     $selector->remove($job->{reader});
     close($job->{reader});
+    close($job->{gate});
     my $pid = $job->{pid};
     # Keep the leader's PID reserved until its whole group is signalled. A
     # failed worker may already have exited while a forked CLI still holds the
@@ -980,7 +1022,10 @@ sub _finish_persistence_job {
         push @persistence_reap_pids, $pid
             if $waited == 0 || ($waited == -1 && $! == EINTR);
     }
-    close($job->{admission_lock});
+    if ($job->{denied}) {
+        _close_client($selector, $clients, $job->{client_fd});
+        return;
+    }
     $reply //= encode_response({
         error => 'operation_failed', success => JSON::PP::false, version => 1,
     });
