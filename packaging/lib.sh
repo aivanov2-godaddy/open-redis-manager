@@ -1640,15 +1640,20 @@ orm_prepare_maintenance_admission() {
 
 # Lifecycle lock must already be held. Keep this descriptor open until exit so
 # broker submissions cannot race a direct signed apply or recovery Store audit.
-orm_acquire_direct_maintenance_admission() {
-    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened life_fd life_named life_opened
+orm_verify_lifecycle_ownership() {
+    local life_fd life_named life_opened
     [[ "${ORM_LIFECYCLE_LOCK_HELD:-0}" == 1 ]] || return 1
     life_fd="${ORM_LIFECYCLE_LOCK_FD:-}"
     [[ "$life_fd" =~ ^[0-9]+$ && -f "$ORM_LIFECYCLE_LOCK" && ! -L "$ORM_LIFECYCLE_LOCK" ]] || return 1
     life_named="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "$ORM_LIFECYCLE_LOCK" 2>/dev/null)" || return 1
     life_opened="$(stat -Lc '%u:%g:%a:%h:%d:%i:%f' -- "/proc/$$/fd/$life_fd" 2>/dev/null)" || return 1
     orm_lifecycle_lock_identity_is_safe "$life_named" "$life_opened" || return 1
-    flock -x -n "$life_fd" || return 1
+    flock -x -n "$life_fd"
+}
+
+orm_acquire_direct_maintenance_admission() {
+    local state_root="${1:-$ORM_UPDATE_STATE_ROOT}" path fd named opened
+    orm_verify_lifecycle_ownership || return 1
     orm_prepare_maintenance_admission "$state_root" || return 1
     path="$state_root/maintenance.lock"
     exec {fd}<>"$path" || return 1
@@ -1663,6 +1668,23 @@ orm_acquire_direct_maintenance_admission() {
         && ! -L "$path" && "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path" 2>/dev/null)" == "$opened" ]] \
         || { exec {fd}>&-; return 1; }
     ORM_DIRECT_MAINTENANCE_ADMISSION_FD="$fd"
+}
+
+# Only after package writes finish, let the restored broker bind its socket.
+# Lock conversion is not atomic. Keep lifecycle ownership and the durable
+# request/worker fence across the handoff, even if conversion fails.
+orm_uninstall_share_broker_admission() {
+    local fd="${ORM_DIRECT_MAINTENANCE_ADMISSION_FD:-}" path="$ORM_UPDATE_STATE_ROOT/maintenance.lock"
+    local named opened
+    orm_verify_lifecycle_ownership || return 1
+    [[ "$fd" =~ ^[0-9]+$ && -f "$path" && ! -L "$path" ]] || return 1
+    orm_uninstall_transaction_read || return 1
+    named="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path")" || return 1
+    opened="$(stat -Lc '%d:%i:%u:%g:%a:%h:%s' -- "/proc/$$/fd/$fd")" || return 1
+    [[ "$named" == "$opened" && "$named" == *':0:0:600:1:0' ]] || return 1
+    flock -s -n "$fd" || return 1
+    [[ ! -L "$path" && "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$path")" == "$opened" \
+        && ! -e "$ORM_UPDATE_STATE_ROOT/maintenance.json" && ! -L "$ORM_UPDATE_STATE_ROOT/maintenance.json" ]]
 }
 
 # A retained signed transaction may be rolled back while maintenance is

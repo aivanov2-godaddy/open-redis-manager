@@ -75,6 +75,28 @@ my $startup_lock_check = Orm::Broker::Server::_with_maintenance_admission(
 ok($startup_action_called && defined($startup_lock_check) && !$startup_lock_check,
     'hold shared maintenance admission while the startup callback binds and validates the listener');
 
+for my $name (qw(uninstall-transaction uninstall-transaction.partial uninstall-timer-journal.tmp)) {
+    my $path = "$maintenance_dir/$name";
+    symlink('missing', $path) or die 'could not create unresolved uninstall fixture';
+    ok(!defined(Orm::Broker::Server::_acquire_maintenance_admission(
+        $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+    )), "deny ordinary requests during $name");
+    my $listener = Orm::Broker::Server::_acquire_maintenance_admission(
+        $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid, 1
+    );
+    ok(defined($listener), 'allow recovery to bind its listener');
+    close $listener if defined $listener;
+    unlink $path or die 'could not clear unresolved uninstall fixture';
+}
+my $retired = "$maintenance_dir/.uninstall-transaction-retired-12345";
+mkdir $retired, 0700 or die 'could not create retired fixture';
+my $reopened = Orm::Broker::Server::_acquire_maintenance_admission(
+    $maintenance_lock_path, $maintenance_marker_path, $maintenance_uid, $maintenance_gid
+);
+ok(defined($reopened), 'retired transaction permits ordinary work');
+close $reopened if defined $reopened;
+rmdir $retired or die 'could not clear retired fixture';
+
 my $saved_maintenance_lock_path = "$maintenance_lock_path.saved";
 rename $maintenance_lock_path, $saved_maintenance_lock_path
     or die "could not isolate regular maintenance lock fixture: $!";
@@ -2407,7 +2429,7 @@ my $probe_calls_before_fleet_usage = scalar @metrics_calls;
 my $fresh_fleet_usage = $manager->fleet_usage($account);
 is_deeply($fresh_fleet_usage, {
     connected_clients => 3, client_limit => 100, memory_limit_bytes => 64 * 1024 * 1024,
-    memory_used_bytes => 1048576, sampled_at => 0 + $metrics->{sampled_at}, state => 'fresh',
+    memory_used_bytes => 1048576, sampled_at => 0 + $restored_latency->{sampled_at}, state => 'fresh',
     generation => 'verified', keyspace_hits => 90, keyspace_misses => 10,
 }, 'show fresh account usage and validated limits from the root-owned snapshot');
 is(scalar @metrics_calls, $probe_calls_before_fleet_usage,

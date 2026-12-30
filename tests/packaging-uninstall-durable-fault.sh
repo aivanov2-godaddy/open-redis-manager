@@ -204,7 +204,31 @@ case "$1" in
             kill -KILL "$PPID"
         fi
         ;;
-    start) printf 'active\n' >"$TEST_SYSTEMCTL_STATE.$key-active" ;;
+    start)
+        if [[ "$key" == broker && -f "$TEST_ROOT/check-broker" ]]; then
+            # Open independent descriptors as a systemd-spawned process would.
+            install -d -m 0755 "$TEST_ROOT/run/orm"
+            perl -I "$ORM_3RDPARTY/lib" -MOrm::Broker::Server -MIO::Socket::UNIX \
+                -MSocket=SOCK_STREAM -MFcntl=:flock -e '
+                my ($root, $life, $socket) = @ARGV;
+                my @paths = ("$root/maintenance.lock", "$root/maintenance.json", 0, 0);
+                my $lease = Orm::Broker::Server::_acquire_maintenance_admission(@paths, 1, $life);
+                die "listener admission refused" unless defined $lease;
+                die "requests admitted early" if defined Orm::Broker::Server::_acquire_maintenance_admission(@paths);
+                unlink($socket) or die "stale fixture listener" if -S $socket;
+                my $listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket, Listen => 1)
+                    or die "fixture bind: $!";
+                chmod(0666, $socket) or die "fixture mode";
+                close($lease) or die "listener close";
+                for my $path ($life, $paths[0]) {
+                    open(my $probe, "<", $path) or die "missing lock";
+                    die "lost lifecycle or shared admission" if flock($probe, LOCK_EX | LOCK_NB);
+                }
+            ' "$ORM_UPDATE_STATE_ROOT" "$ORM_LIFECYCLE_LOCK" "$ORM_BROKER_SOCKET"
+            printf 'verified broker bind\n' >>"$TEST_CALLS"
+        fi
+        printf 'active\n' >"$TEST_SYSTEMCTL_STATE.$key-active"
+        ;;
     enable)
         if [[ "${2:-}" == --runtime ]]; then printf 'enabled-runtime\n' >"$TEST_SYSTEMCTL_STATE.$key-enabled"
         else printf 'enabled\n' >"$TEST_SYSTEMCTL_STATE.$key-enabled"; fi
@@ -815,6 +839,26 @@ grep -q 'exclusive broker admission' "$TEST_ROOT/recovery-out"
 [[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
 assert_preserved
 checkpoint 'passed occupied-admission'
+
+checkpoint 'start active-broker'
+configure_case active-broker
+job_state complete
+before_digest="$(digest_tree)"
+: >"$TEST_ROOT/check-broker"
+printf 'active\n' >"$TEST_SYSTEMCTL_STATE.broker-active"
+if TEST_FAIL_RELOAD=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall ignored injected reload failure.\n' >&2; exit 1
+fi
+[[ -f "$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal" ]]
+[[ "$(grep -c '^verified broker bind$' "$TEST_CALLS")" == 1 ]] || { cat "$TEST_ROOT/out" >&2; exit 1; }
+assert_preserved
+bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || {
+    cat "$TEST_ROOT/recovery-out" >&2; exit 1;
+}
+[[ "$(grep -c '^verified broker bind$' "$TEST_CALLS")" == 2 ]]
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.broker-active")" == active ]]
+assert_restored
+checkpoint 'passed active-broker'
 fi
 
 printf 'Durable uninstall fixture group %s passed.\n' "$group"

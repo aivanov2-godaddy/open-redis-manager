@@ -507,6 +507,22 @@ sub run {
     }
 }
 
+# Match the package lifecycle's unresolved transaction prefixes, including
+# incomplete snapshots and dangling links. Hidden retired workspaces are final.
+sub _uninstall_pending {
+    my ($directory) = @_;
+    opendir(my $entries, $directory) or return 1;
+    local $! = 0;
+    while (defined(my $name = readdir($entries))) {
+        if ($name =~ /\Auninstall-(?:transaction|timer-journal)/) {
+            closedir($entries);
+            return 1;
+        }
+    }
+    my $failed = 0 + $!;
+    return !closedir($entries) || $failed;
+}
+
 sub _acquire_maintenance_admission {
     my ($lock_path, $marker_path, $expected_uid, $expected_gid, $allow_startup, $lifecycle_lock_path) = @_;
     $expected_uid = 0 if !defined($expected_uid);
@@ -539,6 +555,12 @@ sub _acquire_maintenance_admission {
         return undef;
     }
 
+    # Recovery can bind a listener before final verification. Requests and
+    # one-shot workers must stay fenced even if the uninstaller dies.
+    if (!$allow_startup && _uninstall_pending($directory)) {
+        close($lock);
+        return undef;
+    }
     my @marker = lstat($marker_path);
     if (@marker) {
         if (!$allow_startup || !_maintenance_startup_authorized(
