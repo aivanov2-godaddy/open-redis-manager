@@ -36,6 +36,7 @@ namespace Orm\Cpanel {
         public static bool $persistenceDrift = true;
         public static bool $supportPreviewEntry = false;
         public static bool $healthPreview = false;
+        public static bool $partialHealthEvidence = false;
         public static array $jobCalls = [];
         public static bool $jobCapabilitiesAvailable = true;
         public static bool $jobHistoryAvailable = false;
@@ -99,7 +100,7 @@ namespace Orm\Cpanel {
         public static bool $maintenanceAvailable = true;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
-            if (self::$healthPreview) {
+            if (self::$healthPreview || self::$partialHealthEvidence) {
                 $sampledAt = time() - 75;
                 $usage = static fn(int $memory, int $clients): array => [
                     'state' => 'fresh', 'generation' => 'verified', 'sampled_at' => $sampledAt,
@@ -108,6 +109,23 @@ namespace Orm\Cpanel {
                     'keyspace_hits' => $clients === 12 ? 90 : 40,
                     'keyspace_misses' => $clients === 12 ? 10 : 60,
                 ];
+                if (self::$partialHealthEvidence) {
+                    $current = $usage(8 * 1048576, 12);
+                    $withoutCounters = $current;
+                    unset($withoutCounters['keyspace_hits'], $withoutCounters['keyspace_misses']);
+                    $legacy = $withoutCounters;
+                    unset($legacy['generation']);
+                    $row = static fn(string $name, string $state, array $sample): array => [
+                        'username' => $name, 'backend' => 'redis', 'state' => $state,
+                        'usage' => $sample, 'backups_available' => false, 'backups' => [], 'package_policy' => null,
+                    ];
+                    return ['entries' => [
+                        $row('ormpartial', 'running', $withoutCounters),
+                        $row('ormlegacy', 'running', $legacy),
+                        $row('ormchanged', 'running', ['generation' => 'changed'] + $current),
+                        $row('ormstopped', 'stopped', $current),
+                    ], 'offset' => 0, 'total' => 4, 'success' => true, 'version' => 1];
+                }
                 return ['entries' => [
                     ['username' => 'ormsample1', 'backend' => 'redis', 'state' => 'running',
                         'usage' => $usage(8 * 1048576, 12), 'backups_available' => false,
@@ -807,12 +825,33 @@ namespace {
     $healthPage = $render([], 'root');
     $assert(str_contains($healthPage, '100/100 · 4/4 checks evaluated')
         && str_contains($healthPage, '25/100 · 4/4 checks evaluated')
+        && str_contains($healthPage, 'The hit ratio requires at least 100 lookups.')
+        && str_contains($healthPage, 'the hit ratio stays unknown')
+        && !str_contains($healthPage, 'do not include hit/miss counters')
         && str_contains($healthPage, 'recent verified sample (up to 15 min)')
         && str_contains($healthPage, 'Service and configuration generation:')
         && str_contains($healthPage, 'matched to this sample')
         && !str_contains($healthPage, 'Strong signals')
         && str_contains($healthPage, 'Cumulative hit ratio at least 50% after 100 lookups: fail'),
         'keep coverage and generation limits inline with Redis and Valkey snapshot advisories');
+    \Orm\Cpanel\BrokerClient::$healthPreview = false;
+    \Orm\Cpanel\BrokerClient::$partialHealthEvidence = true;
+    $partialPage = $render([], 'root');
+    $assert(str_contains($partialPage, '100/100 · 3/4 checks evaluated')
+        && str_contains($partialPage, 'Cumulative hit ratio at least 50% after 100 lookups: unknown')
+        && substr_count($partialPage, '/100 · ') === 1,
+        'score the counter-free sample only when the running service and generation are verified');
+    $assert(substr_count($partialPage, 'Evidence: 1/4 checks') === 2
+        && str_contains($partialPage, 'changed since this sample')
+        && str_contains($partialPage, 'This sample has no verified service invocation')
+        && substr_count($partialPage, 'recent verified sample (up to 15 min)') === 1,
+        'withhold the score for missing or changed generations and for a stopped service');
+    $assert(str_contains($partialPage, 'Service: stopped.')
+        && str_contains($partialPage, 'historical sample only')
+        && str_contains($partialPage, 'Evidence: 0/4 checks')
+        && str_contains($partialPage, 'Cache service is stopped'),
+        'identify stopped service and withhold current metric guidance even for a recent sample');
+    \Orm\Cpanel\BrokerClient::$partialHealthEvidence = false;
     \Orm\Backend\BackendPolicyStore::$mode = 'auto';
     $autoPage = $render([], 'root');
     $assert(str_contains($autoPage, 'Auto-detect is selected, but no host/package row has been validated')
