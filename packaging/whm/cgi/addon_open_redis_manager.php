@@ -1877,6 +1877,9 @@ WHM::header('Open Redis Manager', 0, 0);
         <section class="orm-support-report" aria-labelledby="orm-support-report-title">
           <h3 id="orm-support-report-title">Support report preview for <code><?= htmlspecialchars($supportReportAccount, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></h3>
           <p>Generated <?= htmlspecialchars($supportReport['generated_at_utc'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>. <?= $supportReport['partial'] ? 'Some sources are stale or unavailable; their coverage is marked in the JSON.' : 'All report sources were available.' ?> The JSON omits account identifiers, credentials, paths, key names and values, client addresses, logs, and raw command output.</p>
+          <?php if ($supportReport['usage']['coverage'] === 'unknown'): ?>
+            <p>Usage is unknown when a snapshot is missing or cannot be matched to the current service and configuration.</p>
+          <?php endif; ?>
           <pre><code><?= htmlspecialchars($supportReportJson, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></pre>
         </section>
       <?php endif; ?>

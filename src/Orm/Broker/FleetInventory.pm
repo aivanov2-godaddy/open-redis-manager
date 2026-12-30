@@ -22,6 +22,7 @@ my $MAX_BACKUPS_PER_ACCOUNT = 3;
 my $BACKUP_PLAN_PAGE_SIZE = 16;
 my $MAX_BACKUP_BATCH_TARGETS = 2;
 my $MAX_BACKUP_BYTES = 134_217_728;
+my $SUPPORT_USAGE_FRESH_SECONDS = 15 * 60;
 
 sub new {
     my ($class, %args) = @_;
@@ -594,10 +595,6 @@ sub support_export {
     }
 
     my $usage = eval { $manager->fleet_usage($account) };
-    $usage = {
-        connected_clients => undef, client_limit => undef, memory_limit_bytes => undef,
-        memory_used_bytes => undef, sampled_at => undef, state => 'unknown',
-    } if !_valid_fleet_usage($usage);
     my $diagnostics_coverage = $state eq 'running' ? 'unavailable'
         : $state eq 'unavailable' ? 'unavailable' : 'not_running';
     my ($diagnostics, $diagnostics_captured_at) = (undef, undef);
@@ -622,6 +619,19 @@ sub support_export {
                 $diagnostics_coverage = 'fresh';
             }
         }
+    }
+    # Only the limits come directly from the current manifest. Check sample
+    # age again in case the live probes crossed the freshness boundary.
+    my $valid = _valid_fleet_usage($usage);
+    if (!$valid || ($usage->{generation} // '') ne 'verified') {
+        $usage = {
+            client_limit => $valid ? $usage->{client_limit} : undef,
+            memory_limit_bytes => $valid ? $usage->{memory_limit_bytes} : undef,
+            connected_clients => undef, memory_used_bytes => undef, sampled_at => undef, state => 'unknown',
+        };
+    } elsif ($usage->{state} eq 'fresh' && defined($diagnostics_captured_at)
+        && $diagnostics_captured_at - $usage->{sampled_at} > $SUPPORT_USAGE_FRESH_SECONDS) {
+        $usage = { %{$usage}, state => 'stale' };
     }
     my $partial = $status_coverage ne 'verified' || $usage->{state} ne 'fresh'
         || $diagnostics_coverage ne 'fresh';

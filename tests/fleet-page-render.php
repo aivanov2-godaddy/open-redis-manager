@@ -789,6 +789,7 @@ namespace {
         'orm_action' => 'fleet.support_export', 'username' => 'ormfixture', 'support_export_mode' => 'preview',
     ]);
     $assert(\Orm\Cpanel\BrokerClient::$supportCalls === ['ormfixture']
+        && str_contains($preview, 'cannot be matched to the current service and configuration')
         && str_contains($preview, 'Support report preview for <code>ormfixture</code>'),
         'root can preview a selected account with explicit unavailable coverage');
     preg_match('/<section class="orm-support-report".*?<pre><code>(.*?)<\/code><\/pre>/s', $preview, $supportJson);
