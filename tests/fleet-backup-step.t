@@ -127,14 +127,14 @@ my $acquire = sub {
 };
 {
     package Local::AdmissionStage;
-    sub new { bless { lock_path => $_[1], calls => 0 }, $_[0] }
+    sub new { bless { lock_path => $_[1], calls => 0, receipt => $_[2] }, $_[0] }
     sub run {
         my ($self) = @_;
         ++$self->{calls};
         open my $probe, '<', $self->{lock_path} or die 'admission probe unavailable';
         $self->{exclusive_during_run} = flock($probe, Fcntl::LOCK_EX() | Fcntl::LOCK_NB());
         close($probe);
-        return { success => JSON::PP::true, outcome => 'names_sealed' };
+        return $self->{receipt} // { success => JSON::PP::true, outcome => 'names_sealed' };
     }
 }
 my $admission_stage = Local::AdmissionStage->new($lock_path);
@@ -142,12 +142,30 @@ my $admission_step = Orm::Broker::FleetBackupStepWorker->new(
     store => Local::StepStore->new({ id => $id, state => 'queued' }, 'valid'),
     names => $admission_stage, admission_call => $acquire,
 );
+my %receipts = (
+    names => { success => JSON::PP::true, outcome => 'names_sealed', discovered => 4, malformed => 0 },
+    preflight => { success => JSON::PP::true, outcome => 'preflight_progress', cursor => 2, total => 4 },
+    target => { success => JSON::PP::false, outcome => 'busy' },
+);
+my %manual = map { $_ => Local::AdmissionStage->new($lock_path, $receipts{$_}) } keys %receipts;
+my $direct = Orm::Broker::FleetBackupStepWorker->new(
+    store => Local::StepStore->new(undef, 'unsafe'), admission_call => $acquire, %manual,
+);
+my $denied = { success => JSON::PP::false, outcome => 'unavailable' };
+sub assert_direct_denied {
+    my ($reason) = @_;
+    for my $stage (sort keys %manual) {
+        is_deeply($direct->run_stage($stage), $denied, "$reason blocks direct $stage");
+        is($manual{$stage}{calls}, 0, "$reason prevents $stage work");
+    }
+}
 my $setup_dir = File::Spec->catdir($base, 'initial');
 my $setup_store = Orm::Broker::FleetBackupJobStore->new(directory => $setup_dir);
 my $setup = Orm::Broker::FleetBackupStepWorker->new(store => $setup_store,
     admission_call => $acquire, names => $admission_stage);
 open my $exclusive, '<', $lock_path or die 'could not open admission lock';
 flock($exclusive, LOCK_EX | LOCK_NB) or die 'could not hold exclusive admission';
+assert_direct_denied('exclusive admission');
 is($admission_step->run()->{outcome}, 'unavailable',
     'one-shot refuses to start while package mutation owns admission');
 is($admission_stage->{calls}, 0, 'occupied admission prevents all stage work');
@@ -156,6 +174,7 @@ ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
 flock($exclusive, LOCK_UN) or die 'could not release admission';
 open my $marker, '>', $marker_path or die 'could not create maintenance marker';
 close($marker);
+assert_direct_denied('maintenance marker');
 is($admission_step->run()->{outcome}, 'unavailable',
     'one-shot refuses a present maintenance marker');
 is($admission_stage->{calls}, 0, 'maintenance marker prevents all stage work');
@@ -164,12 +183,24 @@ ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
 unlink($marker_path) or die 'could not clear maintenance marker';
 my $transaction = File::Spec->catdir($admission_dir, 'uninstall-transaction');
 mkdir($transaction, 0700) or die 'could not create interrupted uninstall fixture';
+assert_direct_denied('retained uninstall');
 is($admission_step->run()->{outcome}, 'unavailable',
     'retained uninstall blocks a manual one-shot after the exclusive lock is released');
 is($admission_stage->{calls}, 0, 'interrupted uninstall prevents all stage work');
 ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
     'interrupted uninstall blocks first-use writes');
 rmdir($transaction) or die 'could not retire interrupted uninstall fixture';
+for my $args ([], [undef], ['names', 'extra'], ['initialize_queue'], ["names\n"], [{}]) {
+    is_deeply($direct->run_stage(@$args), $denied, 'manual stage rejects invalid arguments');
+}
+for my $stage (sort keys %manual) {
+    is($manual{$stage}{calls}, 0, "invalid input never dispatches $stage");
+    is_deeply($direct->run_stage($stage), $receipts{$stage}, "direct $stage retains its receipt");
+    is($manual{$stage}{calls}, 1, "direct $stage runs once after recovery");
+    ok(!$manual{$stage}{exclusive_during_run}, "direct $stage holds admission during work");
+    ok(flock($exclusive, LOCK_EX | LOCK_NB), "direct $stage releases admission on return");
+    flock($exclusive, LOCK_UN) or die 'could not release admission probe';
+}
 ok(!$setup->initialize_queue('extra')->{success} && !-e $setup_dir,
     'initialization rejects extra arguments');
 my $receipt = $setup->initialize_queue();
@@ -250,5 +281,8 @@ my $failed_admission = Orm::Broker::FleetBackupStepWorker->new(
 );
 is($failed_admission->run()->{outcome}, 'unavailable',
     'admission failure cannot begin a one-shot stage');
+
+is_deeply($failed_admission->run_stage('names'), $denied,
+    'admission exception blocks a direct stage');
 
 done_testing();
