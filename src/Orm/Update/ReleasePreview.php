@@ -442,13 +442,12 @@ final class LocalReleaseDiscovery
         $lock = null;
         try {
             $lock = self::openProtected(self::ROOT . '/lock', 0);
-            if (!is_resource($lock) || !RemoteReleaseFeed::tryLock($lock)
-                || !self::candidateInventoryAllows(null)) {
+            if (!is_resource($lock) || !RemoteReleaseFeed::tryLock($lock)) {
                 return $failure;
             }
-            $ids = [];
-            foreach (new \FilesystemIterator(self::CANDIDATES, \FilesystemIterator::SKIP_DOTS) as $entry) {
-                $ids[] = $entry->getFilename();
+            $ids = self::candidateInventory();
+            if ($ids === null) {
+                return $failure;
             }
             sort($ids, SORT_STRING);
             return ['ok' => true, 'candidateIds' => $ids];
@@ -898,20 +897,30 @@ final class LocalReleaseDiscovery
 
     private static function candidateInventoryAllows(?string $id, string $root = self::CANDIDATES): bool
     {
+        $ids = self::candidateInventory($root);
+        return $ids !== null && ($id === null || count($ids) < 8 || in_array($id, $ids, true));
+    }
+
+    /** @return list<string>|null Null denotes an unsafe or unreadable inventory. */
+    private static function candidateInventory(string $root = self::CANDIDATES): ?array
+    {
         if (!self::privateDirectory($root)) {
-            return false;
+            return null;
         }
-        $count = 0;
-        $found = false;
-        foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $entry) {
-            $name = $entry->getFilename();
-            if (++$count > 8 || !preg_match('/\A[a-f0-9]{64}\z/D', $name)
-                || !self::privateDirectory($root . '/' . $name)) {
-                return false;
+        $ids = [];
+        try {
+            foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $entry) {
+                $name = $entry->getFilename();
+                if (count($ids) >= 8 || !preg_match('/\A[a-f0-9]{64}\z/D', $name)
+                    || !self::privateDirectory($root . '/' . $name)) {
+                    return null;
+                }
+                $ids[] = $name;
             }
-            $found = $found || $name === $id;
+        } catch (\UnexpectedValueException) {
+            return null;
         }
-        return $id === null || $found || $count < 8;
+        return $ids;
     }
 
     /**
@@ -1152,11 +1161,15 @@ final class LocalReleaseDiscovery
             || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
             return $unavailable;
         }
-        $lock = null;
+        $lock = $lifecycle = null;
         try {
             $lockPath = self::ROOT . '/lock';
             $lock = self::openProtected($lockPath, 0);
             if ($lock === null || !flock($lock, LOCK_EX | LOCK_NB)) {
+                return $unavailable;
+            }
+            $lifecycle = self::acquireLifecycleLock();
+            if (!is_resource($lifecycle)) {
                 return $unavailable;
             }
             $stateBytes = self::readProtected(self::ROOT . '/state', 256, 0);
@@ -1193,8 +1206,12 @@ final class LocalReleaseDiscovery
                     return $unavailable;
                 }
             }
-            if ($verifyMetadata) {
-                $metadataUnavailable = ['ok' => false, 'message' => 'The index was accepted, but matching release metadata could not be verified. No bundle was staged.'];
+            $result['installedVersion'] = $version;
+            if ($verifyMetadata && is_array($result['latestAdvertisedCompatible'])) {
+                $metadataUnavailable = [
+                    'ok' => false, 'verifiedIndex' => $result,
+                    'message' => 'Matching release metadata is missing or could not be verified.',
+                ];
                 $metadata = self::readProtected(self::ROOT . '/release.metadata', 8192);
                 $metadataSignature = self::readProtected(self::ROOT . '/release.sig', 16384);
                 if (!is_string($metadata) || !is_string($metadataSignature)) {
@@ -1207,12 +1224,25 @@ final class LocalReleaseDiscovery
                 if (($binding['ok'] ?? false) !== true) {
                     return $metadataUnavailable;
                 }
+                $id = self::candidateId($binding);
+                if ($id === null) {
+                    return $metadataUnavailable;
+                }
                 $result['metadataBinding'] = $binding;
+                $ids = self::candidateInventory();
+                $result['candidatePresence'] = $ids === null ? 'unknown'
+                    : (in_array($id, $ids, true) ? 'present' : 'absent');
+                if ($result['candidatePresence'] === 'present') {
+                    $result['candidateId'] = $id;
+                }
             }
             return $result;
         } catch (\Throwable $error) {
             return $unavailable;
         } finally {
+            if (is_resource($lifecycle)) {
+                fclose($lifecycle);
+            }
             if (is_resource($lock)) {
                 fclose($lock);
             }

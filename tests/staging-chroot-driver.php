@@ -97,6 +97,22 @@ namespace {
         chmod($path, 0600);
     }
     $GLOBALS['fixtureRequests'] = 0;
+    $post = ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
+    $indexOnly = LocalReleaseDiscovery::run('root', $post);
+    $assert($indexOnly['ok'] && $indexOnly['installedVersion'] === '0.1.0'
+        && $indexOnly['latestAdvertisedCompatible']['version'] === '0.2.0'
+        && !isset($indexOnly['candidatePresence']) && !isset($indexOnly['metadataBinding']), 'index-only check');
+    $assert(file_put_contents($discovery . '/release.sig', 'invalid') === 7, 'mixed metadata setup');
+    try {
+        $mixed = LocalReleaseDiscovery::run('root', $post, true);
+        $assert(!$mixed['ok'] && $mixed['verifiedIndex'] === $indexOnly
+            && !isset($mixed['candidateId']) && !isset($mixed['metadataBinding']), 'retain only verified index');
+    } finally {
+        $assert(file_put_contents($discovery . '/release.sig', $signature) === strlen($signature), 'restore signature');
+    }
+    $absent = LocalReleaseDiscovery::run('root', $post, true);
+    $assert($absent['ok'] && $absent['candidatePresence'] === 'absent'
+        && !isset($absent['candidateId']) && $GLOBALS['fixtureRequests'] === 0, 'offline empty inventory');
     $GLOBALS['fixtureTamper'] = true;
     $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'tampered download rejection');
     $assert(array_values(array_diff(scandir('/var/cpanel/orm/updates/candidates'), ['.', '..'])) === [],
@@ -112,12 +128,24 @@ namespace {
         && $GLOBALS['fixtureRequests'] === $requests, 'idempotent staging');
     // Exercise the same read-only WHM entry points used by the CGI. The
     // authenticated identity and session URI are synthetic fixture inputs.
-    $post = ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/cpsess1234567890/cgi/addon_open_redis_manager.php'];
     $list = ['orm_action' => 'update.candidate.list'];
     $preview = ['orm_action' => 'update.candidate.preview', 'candidate_id' => $result['candidateId']];
     $updates = '/var/cpanel/orm/updates';
     $updateEntries = scandir($updates);
     $installedVersion = file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION');
+    $present = LocalReleaseDiscovery::run('root', $post, true);
+    $assert($present['ok'] && $present['candidatePresence'] === 'present'
+        && $present['candidateId'] === $result['candidateId'] && !$present['bundleVerified']
+        && !$present['metadataBinding']['archiveVerified'], 'matching directory is only a preview hint');
+    $orphan = $updates . '/candidates/.incoming-orphan';
+    $assert(mkdir($orphan, 0700), 'unsafe inventory setup');
+    try {
+        $unknown = LocalReleaseDiscovery::run('root', $post, true);
+        $assert($unknown['ok'] && $unknown['candidatePresence'] === 'unknown'
+            && !isset($unknown['candidateId']), 'unsafe inventory withholds preview hint');
+    } finally {
+        rmdir($orphan);
+    }
     $listed = LocalReleaseDiscovery::listCandidates('root', $post, $list);
     $assert($listed['ok'] && $listed['candidateIds'] === [$result['candidateId']], 'WHM candidate listing');
     $previewed = LocalReleaseDiscovery::previewCandidate('root', $post, $preview);
@@ -165,6 +193,7 @@ namespace {
             if ($lockPath === $discovery . '/lock') {
                 $assert(!LocalReleaseDiscovery::listCandidates('root', $post, $list)['ok'], 'discovery lock listing rejection');
             }
+            $assert(!LocalReleaseDiscovery::run('root', $post, true)['ok'], 'contended discovery rejection');
             $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'contended preview rejection');
             $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'contended staging rejection');
         } finally {
