@@ -31,6 +31,27 @@ chmod 01777 "$unsafe_parent"
 orm_release_safe_root_directory "$unsafe_parent/child" \
     || { printf 'root-owned sticky temporary parent was rejected.\n' >&2; exit 1; }
 
+# Recheck every ancestor on each call, including an alias behind a safe leaf.
+ln -s -- "$unsafe_parent" "$test_root/key-parent-link"
+for bad_path in "$test_root/key-parent-link" "$test_root/key-parent-link/" \
+    "$test_root/key-parent-link/child" "$key_dir/." "$key_dir/../trusted-keys" \
+    "$key_dir"$'\n' "$key_dir"$'\r' "$test_root//trusted-keys" "$private_key" "$test_root/not-yet-created" "relative" ""; do
+    if orm_release_safe_root_directory "$bad_path"; then
+        printf 'unsafe release directory was accepted.\n' >&2
+        exit 1
+    fi
+done
+own_fixture="$(stat -c '%u:%g' -- "$unsafe_parent")"
+[[ "$own_fixture" =~ ^0:[0-9]+$ && ! -L "$unsafe_parent" && "$unsafe_parent" == "$test_root/writable-parent" ]] || exit 1
+chown 65534:65534 "$unsafe_parent"
+if orm_release_safe_root_directory "$unsafe_parent/child"; then
+    printf 'foreign-owned sticky parent was accepted.\n' >&2
+    exit 1
+fi
+[[ ! -L "$unsafe_parent" && "$(stat -c '%u:%g' -- "$unsafe_parent")" == 65534:65534 ]] || exit 1
+chown "$own_fixture" "$unsafe_parent"
+orm_release_safe_root_directory / || { printf 'trusted root directory was rejected.\n' >&2; exit 1; }
+
 future_day="$(date -u -d '+1 day' '+%Y-%m-%dT%H:%M:%SZ')"
 future_expiry="$(date -u -d '+30 days' '+%Y-%m-%dT%H:%M:%SZ')"
 past_day="$(date -u -d '-2 days' '+%Y-%m-%dT%H:%M:%SZ')"
@@ -102,6 +123,20 @@ expect_invalid() {
 write_metadata 0.2.0 0.1.0-dev 0.1.0-dev '' '' test-release "$retired_target"
 [[ "$(orm_release_verify_bundle "$metadata" "$signature" "$artifact" "$key_dir" '0.1.0-dev')" == 0.2.0 ]] \
     || { printf 'valid signed release was rejected.\n' >&2; exit 1; }
+# A root-owned sticky ancestor such as /tmp is allowed. The immediate
+# container of each signed input must still prohibit group and other writes.
+sticky_copy="$unsafe_parent/release.tar.gz"
+cp -- "$artifact" "$sticky_copy"
+chmod 01777 "$unsafe_parent"
+orm_release_safe_root_directory "$unsafe_parent" || exit 1
+if orm_release_metadata_verify "$metadata" "$signature" "$sticky_copy" "$key_dir" '0.1.0-dev' >/dev/null 2>&1; then
+    printf 'signed artifact with a writable immediate parent was accepted.\n' >&2
+    exit 1
+fi
+chmod 0755 "$unsafe_parent"
+orm_release_metadata_verify "$metadata" "$signature" "$sticky_copy" "$key_dir" '0.1.0-dev' >/dev/null \
+    || { printf 'signed artifact in a protected parent was rejected.\n' >&2; exit 1; }
+
 staged_alias="$test_root/release.tar.gz"
 cp -- "$artifact" "$staged_alias"
 [[ "$(orm_release_verify_bundle "$metadata" "$signature" "$staged_alias" "$key_dir" '0.1.0-dev')" == 0.2.0 ]] \

@@ -40,25 +40,24 @@ orm_release_crlf_normalized_sha256() {
 }
 
 orm_release_safe_root_directory() {
-    local directory="${1:-}" owner mode rest component
-    local -a components=()
-    [[ "$directory" == /* && "$directory" != *//* ]] || return 1
-    rest="${directory#/}"
-    IFS='/' read -r -a components <<<"$rest"
-    for component in "${components[@]}"; do
-        [[ -n "$component" && "$component" != . && "$component" != .. ]] || return 1
-    done
-    while :; do
-        [[ -d "$directory" && ! -L "$directory" ]] || return 1
-        owner="$(stat -c '%u' -- "$directory")" || return 1
-        mode="$(stat -c '%a' -- "$directory")" || return 1
-        [[ "$owner" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
-        if (( (8#$mode & 0022) != 0 )); then
-            (( (8#$mode & 01000) != 0 )) || return 1
-        fi
-        [[ "$directory" == / ]] && break
-        directory="$(dirname -- "$directory")"
-    done
+    # Walk from / down. A preview checks multiple files in deeply nested
+    # directories under a fixed WHM deadline. Avoid three processes per
+    # component and take the type, UID and mode from the same lstat result.
+    "$ORM_PERL" -T -MFcntl=:mode -e '
+        use strict;
+        use warnings;
+        my $path = shift;
+        exit 1 if !defined($path) || $path !~ m{\A/} || $path =~ m{//|[\r\n]};
+        my $current = q{};
+        for my $part (split(m{/}, $path, -1)) {
+            exit 1 if $part eq q{.} || $part eq q{..};
+            $current .= "/$part" if length($part);
+            my @entry = lstat(length($current) ? $current : "/");
+            exit 1 unless @entry && S_ISDIR($entry[2]) && $entry[4] == 0;
+            exit 1 if ($entry[2] & 07777) < 0100;
+            exit 1 if ($entry[2] & 0022) && !($entry[2] & 01000);
+        }
+    ' -- "${1:-}" || return 1
 }
 
 orm_semver_compare() {
@@ -111,7 +110,7 @@ PERL
 orm_release_metadata_verify() {
     [[ $# -eq 5 ]] || return 2
     local metadata="$1" signature="$2" artifact="$3" trusted_key_dir="$4" installed_version="$5"
-    local metadata_size signature_size artifact_size actual_digest archive_basename line key value extra index input_owner input_mode parent parent_owner parent_mode
+    local metadata_size signature_size artifact_size actual_digest archive_basename line key value extra index path attributes parent
     local expected_key product key_id version channel source_commit state_migrations artifact_name expected_size expected_digest
     local minimum_version maximum_version created_at expires_at key_path key_owner key_mode key_bits
     local created_epoch expires_epoch current_epoch compare_result
@@ -120,17 +119,16 @@ orm_release_metadata_verify() {
     local -a expected_keys=(product key_id version channel source_commit state_migrations artifact artifact_size artifact_sha256 min_from_version max_from_version created_at expires_at)
 
     for line in "$metadata" "$signature" "$artifact"; do
-        [[ "$line" == /* && "$line" != *//* ]] || return 1
+        [[ "$line" == /* && "$line" != *//* && "$line" != *$'\n'* && "$line" != *$'\r'* ]] || return 1
         [[ -f "$line" && ! -L "$line" ]] || return 1
-        input_owner="$(stat -c '%u' -- "$line")" || return 1
-        input_mode="$(stat -c '%a' -- "$line")" || return 1
-        parent="$(dirname -- "$line")"
+        parent="${line%/*}"
+        parent="${parent:-/}"
         orm_release_safe_root_directory "$parent" || return 1
-        parent_owner="$(stat -c '%u' -- "$parent")" || return 1
-        parent_mode="$(stat -c '%a' -- "$parent")" || return 1
-        [[ "$input_owner" == 0 && "$input_mode" =~ ^[0-7]{3,4}$ \
-            && "$parent_owner" == 0 && "$parent_mode" =~ ^[0-7]{3,4}$ ]] || return 1
-        (( (8#$input_mode & 0022) == 0 && (8#$parent_mode & 0022) == 0 )) || return 1
+        for path in "$parent" "$line"; do
+            attributes="$(stat -c '%u:%a' -- "$path")" || return 1
+            [[ "$attributes" =~ ^0:([0-7]{3,4})$ ]] || return 1
+            (( (8#${BASH_REMATCH[1]} & 0022) == 0 )) || return 1
+        done
     done
     [[ "$trusted_key_dir" == /* && "$trusted_key_dir" != *//* ]] || return 1
     orm_release_safe_root_directory "$trusted_key_dir" || return 1
