@@ -13,6 +13,12 @@ Root WHM administrators can start a read-only maintenance scan of ORM-managed di
 
 The WHM page requires a root session, a valid session token, and a POST request. The broker independently requires a kernel-verified UID 0 peer and throttles requests. Scan responses use private no-store headers. The broker records only fixed `maintenance.scan` outcomes with a global account marker; it does not log the account rows or exported data.
 
+### Resume an interrupted page
+
+If the broker is busy, throttles **Scan next page**, or WHM cannot verify the reply, wait and select **Retry next page**. WHM resubmits the same scan ID and cursor only when you click. If the broker already processed that page and still holds it, it returns the same findings and counts. Until WHM verifies a reply, the page offers no findings or download for that request.
+
+Starting a new scan can replace the active job. If the job expired, the inventory changed, or another scan replaced it, start again.
+
 ## Findings and coverage
 
 | Finding | Meaning |

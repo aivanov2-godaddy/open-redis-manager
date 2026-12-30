@@ -1891,7 +1891,7 @@ final class BrokerClient
                 && in_array($decoded['error'], [
                     'invalid_request', 'operation_failed', 'inventory_unavailable',
                     'inventory_changed', 'job_unavailable', 'job_expired',
-                    'audit_unavailable', 'rate_limited', 'not_authorized',
+                    'audit_unavailable', 'rate_limited', 'operation_in_progress', 'not_authorized',
                 ], true) ? $decoded : null;
         }
         if ($action === 'cancel') {

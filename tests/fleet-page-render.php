@@ -99,6 +99,7 @@ namespace Orm\Cpanel {
         }
         public static array $maintenanceCalls = [];
         public static bool $maintenanceAvailable = true;
+        public static ?string $maintenanceError = null;
         public function requestFleetPage(int $offset, ?string $query = null, ?string $state = null): ?array {
             self::$calls[] = [$offset, $query, $state];
             if (self::$healthPreview || self::$partialHealthEvidence) {
@@ -250,6 +251,9 @@ namespace Orm\Cpanel {
         public function requestFleetMaintenance(string $action, ?string $jobId = null, ?int $afterScanned = null): ?array {
             self::$maintenanceCalls[] = [$action, $jobId, $afterScanned];
             if (!self::$maintenanceAvailable || ($action === 'next' && $afterScanned !== 1)) { return null; }
+            if (self::$maintenanceError !== null) {
+                return ['success' => false, 'error' => self::$maintenanceError, 'version' => 1];
+            }
             if ($action === 'cancel') { return ['cancelled' => true, 'success' => true, 'version' => 1]; }
             $counts = array_fill_keys([
                 'identity_unavailable', 'manifest_unavailable', 'service_unavailable',
@@ -806,28 +810,84 @@ namespace {
     $assert(is_string($export) && str_contains($export, '"coverage": "partial"')
         && !str_contains($export, 'ormfixture') && !str_contains($export, 'job_id'),
         'downloadable maintenance JSON contains only aggregate coverage and counts');
-    $next = $render([], 'root', [
+    $nextPost = [
         'orm_action' => 'fleet.maintenance.next', 'maintenance_job_id' => str_repeat('a', 32),
         'maintenance_after_scanned' => '1',
-    ]);
+    ];
+    foreach ([null, 'rate_limited', 'operation_in_progress'] as $error) {
+        \Orm\Cpanel\BrokerClient::$maintenanceAvailable = $error !== null;
+        \Orm\Cpanel\BrokerClient::$maintenanceError = $error;
+        $beforeRetry = count(\Orm\Cpanel\BrokerClient::$maintenanceCalls);
+        $interrupted = $render([], 'root', $nextPost);
+        $assert(array_slice(\Orm\Cpanel\BrokerClient::$maintenanceCalls, $beforeRetry) === [
+            ['next', $nextPost['maintenance_job_id'], 1],
+        ], 'a transient failure never advances automatically or starts a replacement job');
+        $assert(preg_match('~<form method="post">\s*<input type="hidden" name="orm_action" value="fleet\.maintenance\.next">\s*'
+            . '<input type="hidden" name="maintenance_job_id" value="([a-f0-9]{32})">\s*'
+            . '<input type="hidden" name="maintenance_after_scanned" value="([0-9]+)">\s*'
+            . '<button type="submit">Retry next page</button>\s*</form>~', $interrupted, $retryForm) === 1
+            && $retryForm[1] === $nextPost['maintenance_job_id'] && $retryForm[2] === '1',
+            'offer an explicit POST retry bound to the exact original job and cursor');
+        $assert(!str_contains($interrupted, 'Download counts-only JSON')
+            && !str_contains($interrupted, 'Scan this account')
+            && !str_contains($interrupted, 'Cancel scan')
+            && substr_count($interrupted, $nextPost['maintenance_job_id']) === 1,
+            'a retry discloses only the hidden cursor and job without stale rows, counts or exports');
+    }
+    foreach (['job_expired', 'inventory_changed', 'job_unavailable', 'not_authorized', 'invalid_request',
+        'audit_unavailable', 'operation_failed'] as $error) {
+        \Orm\Cpanel\BrokerClient::$maintenanceError = $error;
+        $rejected = $render([], 'root', $nextPost);
+        $assert(!str_contains($rejected, 'Retry next page') && !str_contains($rejected, $nextPost['maintenance_job_id']),
+            'do not offer replay for a terminal scan rejection');
+    }
+    \Orm\Cpanel\BrokerClient::$maintenanceError = null;
+    $next = $render([], 'root', $nextPost);
     $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32), 1]
-        && str_contains($next, 'complete coverage') && !str_contains($next, 'Scan next page'),
+        && str_contains($next, 'complete coverage') && !str_contains($next, 'Scan next page')
+        && !str_contains($next, 'Retry next page'),
         'resume uses the bound job ID and cursor to render completed coverage');
     $invalidCursor = $render([], 'root', [
         'orm_action' => 'fleet.maintenance.next', 'maintenance_job_id' => str_repeat('a', 32),
         'maintenance_after_scanned' => '01',
     ]);
     $assert(end(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === ['next', str_repeat('a', 32), null]
-        && str_contains($invalidCursor, 'response could not be verified'),
+        && str_contains($invalidCursor, 'response could not be verified') && !str_contains($invalidCursor, 'Retry next page'),
         'malformed POST cursor cannot produce a maintenance page');
     $countBefore = count(\Orm\Cpanel\BrokerClient::$maintenanceCalls);
     $render([], 'reseller', ['orm_action' => 'fleet.maintenance.start']);
     $assert(count(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === $countBefore,
         'non-root WHM user cannot invoke fleet maintenance');
     \Orm\Cpanel\BrokerClient::$maintenanceAvailable = false;
+    $laterJob = str_repeat('6f', 16);
+    $lostPage = $render([], 'root', array_replace($nextPost, [
+        'maintenance_job_id' => $laterJob, 'maintenance_after_scanned' => '32',
+    ]));
+    $assert(str_contains($lostPage, 'name="maintenance_job_id" value="' . $laterJob . '"')
+        && str_contains($lostPage, 'name="maintenance_after_scanned" value="32"')
+        && str_contains($lostPage, 'Retry next page'), 'a lost later page keeps its own cursor instead of resetting to page one');
+    foreach ([
+        ['maintenance_job_id' => 'bad"><script>'],
+        ['maintenance_job_id' => []],
+        ['maintenance_after_scanned' => ['1']],
+        ['maintenance_after_scanned' => '0'],
+        ['maintenance_after_scanned' => '10000'],
+        ['orm_action' => 'fleet.maintenance.cancel'],
+    ] as $invalidFields) {
+        $unverified = $render([], 'root', array_replace($nextPost, $invalidFields));
+        $assert(!str_contains($unverified, 'Retry next page') && !str_contains($unverified, 'bad"><script>')
+            && !str_contains($unverified, 'name="maintenance_job_id"'),
+            'do not reflect invalid or non-resumable fields into retry controls');
+    }
+    $countBefore = count(\Orm\Cpanel\BrokerClient::$maintenanceCalls);
+    $deniedNext = $render([], 'reseller', $nextPost);
+    $getNext = $render($nextPost, 'root');
+    $assert(count(\Orm\Cpanel\BrokerClient::$maintenanceCalls) === $countBefore
+        && !str_contains($deniedNext . $getNext, 'Retry next page'),
+        'GET and non-root requests never invoke a retry or disclose retry controls');
     $oldBroker = $render([], 'root', ['orm_action' => 'fleet.maintenance.start']);
     $assert(str_contains($oldBroker, 'broker may be unavailable or older')
-        && !str_contains($oldBroker, 'Download counts-only JSON'),
+        && !str_contains($oldBroker, 'Download counts-only JSON') && !str_contains($oldBroker, 'Retry next page'),
         'older broker produces an unavailable message without false scan data');
     \Orm\Cpanel\BrokerClient::$maintenanceAvailable = true;
     $recovery = $render([], 'root', [
