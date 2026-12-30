@@ -63,6 +63,19 @@ $assert($client->requestFleetMaintenance('next', $jobId, 10001) === null,
 $assert($client->requestFleetMaintenance('start', null, 1) === null,
     'Start cannot carry a cursor');
 $assert(count($requests) === 2, 'invalid input never reaches the broker');
+foreach (['operation_in_progress', 'rate_limited'] as $error) {
+    $failure = ['error' => $error, 'success' => false, 'version' => 1];
+    $reply = $wire($failure);
+    $assert($client->requestFleetMaintenance('next', $jobId, 1) === $failure,
+        'preserve a bounded transient error so WHM can offer an explicit retry');
+    $reply = $wire($failure + ['detail' => 'private']);
+    $assert($client->requestFleetMaintenance('next', $jobId, 1) === null,
+        'reject extra fields on a transient error');
+}
+$reply = $wire($nextValid);
+$assert($client->requestFleetMaintenance('next', $jobId, 1) === $nextValid
+    && count(array_unique(array_slice($requests, 1))) === 1,
+    'each explicit retry sends the original Next frame with the same job and cursor');
 $oversizedPage = $nextValid;
 $oversizedPage['scanned'] = 18;
 $oversizedPage['total'] = 18;

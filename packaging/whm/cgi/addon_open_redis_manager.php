@@ -292,6 +292,7 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
 }
 $fleetMaintenance = null;
 $fleetMaintenanceMessage = null;
+$maintenanceNext = null;
 $fleetMaintenanceAction = $_POST['orm_action'] ?? null;
 if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVER)
     && is_string($fleetMaintenanceAction)
@@ -312,6 +313,13 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         $verb, $verb === 'start' ? null : (is_string($jobId) ? $jobId : null),
         $verb === 'next' ? $cursor : null
     );
+    // A Next reply may be lost after the broker committed its page. Only the
+    // original cursor can request that page again without skipping findings.
+    if ($verb === 'next' && is_string($jobId) && preg_match('/\A[a-f0-9]{32}\z/', $jobId) === 1
+        && $cursor !== null && $cursor > 0 && $cursor < 10000
+        && ($result === null || in_array($result['error'] ?? null, ['rate_limited', 'operation_in_progress'], true))) {
+        $maintenanceNext = ['job_id' => $jobId, 'after_scanned' => $cursor];
+    }
     if ($result === null) {
         $fleetMaintenanceMessage = ['type' => 'error', 'text' =>
             'Fleet maintenance coverage is unavailable: the response could not be verified. The broker may be unavailable or older than this page.'];
@@ -323,6 +331,7 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
             'job_expired' => 'This scan job expired. Start a new scan.',
             'audit_unavailable' => 'The scan audit event could not be recorded.',
             'rate_limited' => 'Wait before requesting another fleet maintenance page.',
+            'operation_in_progress' => 'The broker is busy. Wait for the current operation to finish.',
         ];
         $fleetMaintenanceMessage = ['type' => 'error', 'text' => 'Fleet maintenance coverage is unavailable. '
             . ($errors[$result['error']] ?? 'The fleet maintenance request was rejected.')];
@@ -330,6 +339,9 @@ if ($rootAuthorized && \Orm\Security\SessionRequestGuard::allowsMutation($_SERVE
         $fleetMaintenanceMessage = ['type' => 'success', 'text' => 'The in-memory fleet maintenance job was cancelled. No account or service was changed.'];
     } else {
         $fleetMaintenance = $result;
+        if ($result['remaining'] > 0) {
+            $maintenanceNext = ['job_id' => $result['job_id'], 'after_scanned' => $result['scanned']];
+        }
         $fleetMaintenanceMessage = ['type' => 'success', 'text' =>
             $result['coverage'] === 'complete'
                 ? 'The bounded scan finished with complete metadata coverage.'
@@ -2092,21 +2104,26 @@ WHM::header('Open Redis Manager', 0, 0);
               </tbody></table>
               <p>A one-account recovery scan reads fresh evidence and offers only applicable repairs. No fleet scan result authorizes a repair.</p>
             <?php endif; ?>
-            <?php if ($fleetMaintenance['remaining'] > 0): ?>
-              <div class="orm-fleet-actions">
-                <form method="post">
-                  <input type="hidden" name="orm_action" value="fleet.maintenance.next">
-                  <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
-                  <input type="hidden" name="maintenance_after_scanned" value="<?= $fleetMaintenance['scanned'] ?>">
-                  <button type="submit">Scan next page</button>
-                </form>
+          <?php endif; ?>
+          <?php if ($maintenanceNext !== null): ?>
+            <?php if ($fleetMaintenance === null): ?>
+              <p>Retry the same page to resume this scan. Starting a new scan can replace the current job.</p>
+            <?php endif; ?>
+            <div class="orm-fleet-actions">
+              <form method="post">
+                <input type="hidden" name="orm_action" value="fleet.maintenance.next">
+                <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($maintenanceNext['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                <input type="hidden" name="maintenance_after_scanned" value="<?= $maintenanceNext['after_scanned'] ?>">
+                <button type="submit"><?= $fleetMaintenance === null ? 'Retry next page' : 'Scan next page' ?></button>
+              </form>
+              <?php if ($fleetMaintenance !== null): ?>
                 <form method="post">
                   <input type="hidden" name="orm_action" value="fleet.maintenance.cancel">
                   <input type="hidden" name="maintenance_job_id" value="<?= htmlspecialchars($fleetMaintenance['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
                   <button type="submit">Cancel scan</button>
                 </form>
-              </div>
-            <?php endif; ?>
+              <?php endif; ?>
+            </div>
           <?php endif; ?>
         </section>
         <section class="orm-fleet-history" aria-labelledby="orm-fleet-history-title">
