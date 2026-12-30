@@ -139,11 +139,17 @@ PHP;
             . " });\n"
             . "await client.connect();\n";
         $pythonExample = ($authConfigured === null ? "# Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n" : '')
-            . ($authConfigured !== false ? "import os\n" : '') . "import redis\n\n"
-            . 'client = redis.Redis(unix_socket_path=' . var_export($socketPath, true)
-            . ($authConfigured === true ? ', password=os.environ["ORM_REDIS_PASSWORD"]'
-                : ($authConfigured === null ? ', password=os.environ.get("ORM_REDIS_PASSWORD") or None' : '')) . ", db=0)\n"
-            . "client.ping()\n";
+            . ($authConfigured !== false ? "import os\n" : '') . "import redis\nfrom redis.backoff import NoBackoff\nfrom redis.retry import Retry\n\n"
+            . ($authConfigured === true ? "if not os.environ.get(\"ORM_REDIS_PASSWORD\"):\n"
+                . "    raise RuntimeError(\"Set the required cache password in your application environment.\")\n\n" : '')
+            . "client = redis.Redis(\n"
+            . '    unix_socket_path=' . var_export($socketPath, true) . ",\n"
+            . ($authConfigured === true ? "    password=os.environ[\"ORM_REDIS_PASSWORD\"],\n"
+                : ($authConfigured === null ? "    password=os.environ.get(\"ORM_REDIS_PASSWORD\") or None,\n" : ''))
+            . "    db=0, socket_timeout=1.5, retry=Retry(NoBackoff(), 0),\n)\n"
+            . "try:\n    client.ping()\n"
+            . "except redis.exceptions.RedisError:\n"
+            . "    raise RuntimeError(\"Cache connection or authentication failed.\") from None\n";
         $wordpressExample = "define( 'WP_REDIS_SCHEME', 'unix' );\n"
             . "define( 'WP_REDIS_PATH', " . var_export($socketPath, true) . " );\n"
             . "define( 'WP_REDIS_DATABASE', 0 );\n"
