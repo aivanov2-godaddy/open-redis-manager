@@ -42,6 +42,7 @@ Open a feature branch and pull request for each coherent implementation incremen
 ## Signed candidate staging
 
 - [PR #543](https://github.com/aivanov2-godaddy/open-redis-manager/pull/543) merged private, opt-in root-CLI staging of signed release candidates. It verifies and retains the signed index, metadata, and archive, with bounded downloads, disk headroom, and lifecycle locking. It does not activate or apply candidates. Production signing, public-origin validation, and disposable cPanel validation remain open. See [the signed updater draft](issues/11-signed-updater.md).
+- [PR #544](https://github.com/aivanov2-godaddy/open-redis-manager/pull/544) merged guarded, read-only root-WHM candidate listing and preview. Preview verifies the selected candidate against current trust and installed tooling, with a ten-second verifier timeout and bounded output. It does not fetch, queue, activate, or apply releases. The isolated Linux chroot fixture covers staging and preview with mocked network requests. Live origin and disposable cPanel validation remain open.
 
 ## Current status (2026-12-01)
 
