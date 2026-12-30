@@ -253,7 +253,7 @@ def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
 def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, str] | None = None,
             announce: bool = True, forbid_tap_skip: bool = False,
             uid: int | None = None, gid: int | None = None,
-            cwd: Path | None = None, term_grace: int = 0) -> str:
+            cwd: Path | None = None, term_grace: int = 0, expected_exit: int = 0) -> str:
     """Run a fixed argv in a new process group; never interpolate shell input."""
     try:
         process = subprocess.Popen(
@@ -305,7 +305,7 @@ def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, s
             ) from exc
     except OSError as exc:
         raise GateError(f"{label}: command unavailable") from exc
-    if process.returncode != 0:
+    if process.returncode != expected_exit:
         # Raw fixture output stays on the disposable guest. Do not accidentally
         # publish account names, paths, or raw logs in a PR or issue.
         raise GateError(f"{label}: exit {process.returncode}; output withheld, rerun only inside the disposable guest")
@@ -877,6 +877,137 @@ def fleet_worker_mount_check() -> None:
         ], timeout=90)
 
 
+def fleet_worker_policy(unit: str) -> list[str]:
+    """Only these reviewed properties may be passed to the guest manager."""
+    properties = [
+        "UMask=0077", "NoNewPrivileges=true",
+        "PrivateTmp=true", "PrivateNetwork=true", "ProtectSystem=strict",
+        "ReadOnlyPaths=/var/cpanel/orm",
+        "ReadWritePaths=/var/cpanel/orm/fleet-backup-jobs /var/lib/orm-instances /var/lib/orm-backup-rate",
+        "ProtectHome=read-only", "ProtectKernelTunables=true", "ProtectKernelModules=true",
+        "ProtectControlGroups=true", "ProtectClock=true", "ProtectHostname=true",
+        "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=true", "RestrictSUIDSGID=true",
+        "RestrictRealtime=true", "LockPersonality=true", "MemoryDenyWriteExecute=true",
+        "MemoryMax=128M", "CPUQuota=50%", "TasksMax=32", "LimitNOFILE=128",
+    ]
+    reviewed = [
+        "[Unit]", "After=local-fs.target", "ConditionPathExists=/var/cpanel/orm/fleet-backup-jobs/queue.lock",
+        "[Service]", "Type=oneshot", "User=root", "Group=root",
+        "ExecStart=/usr/bin/perl /usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-step.pl",
+        "TimeoutStartSec=300s", "RuntimeMaxSec=300s", *properties,
+    ]
+    lines = [line.strip() for line in unit.splitlines()
+             if line.strip() and not line.lstrip().startswith(("#", ";", "Description="))]
+    if lines != reviewed:
+        raise GateError("fleet step unit changed; review its isolated manual-start fixture")
+    # systemd resolves path lists against the manager root unless the path
+    # begins with +. Keep both mount exceptions inside RootDirectory.
+    return ["User=root", "Group=root"] + [
+        item.replace("/var/", "+/var/") if item.startswith(("ReadOnlyPaths=", "ReadWritePaths=")) else item
+        for item in properties
+    ]
+
+
+def fleet_worker_admission_check() -> None:
+    """Run the shipped CLI against a synthetic queue inside a transient service root."""
+    import fcntl
+
+    properties = fleet_worker_policy(
+        (ROOT / "packaging/systemd/orm-fleet-backup-step.service").read_text(encoding="utf-8")
+    )
+    with tempfile.TemporaryDirectory(prefix="orm-fleet-race-", dir="/run") as temp:
+        root = Path(temp)
+        updates = root / "var/cpanel/orm/updates"
+        queue = root / "var/cpanel/orm/fleet-backup-jobs"
+        installed = root / "usr/local/cpanel/3rdparty/orm"
+        for directory in (updates, root / "etc/orm-instances", root / "var/lib/orm-instances",
+                          root / "var/lib/orm-backup-rate", installed / "bin"):
+            directory.mkdir(mode=0o700, parents=True)
+        stages = ("step", "names", "preflight", "target")
+        for stage in stages:
+            name = f"orm-fleet-backup-{stage}.pl"
+            shutil.copyfile(ROOT / "bin" / name, installed / "bin" / name)
+        shutil.copytree(ROOT / "src/Orm", installed / "lib/Orm")
+        lock = updates / "maintenance.lock"
+        lock.touch(mode=0o600)
+        store = ["/usr/bin/perl", "-I", str(installed / "lib"), "-MOrm::Broker::FleetBackupJobStore", "-e"]
+
+        def submit(request: str) -> None:
+            command("synthetic fleet submission", [*store, """
+                my ($job, $status) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])
+                    ->create_job($ARGV[1], time());
+                die "queue setup failed" unless $status eq "valid" && $job->{state} eq "queued";
+            """, str(queue), request])
+
+        submit("b" * 32)
+        # Unit conditions run in the manager namespace. Point the condition
+        # at the same inode the worker sees through its private root.
+        runtime = ["/usr/bin", "/usr/lib", "/usr/share", "/lib"]
+        runtime.extend(path for path in ("/lib64", "/usr/lib64") if Path(path).is_dir())
+        service = [
+            "systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--service-type=oneshot",
+            f"--property=RootDirectory={root}", "--property=PrivateDevices=yes",
+            f"--property=ConditionPathExists={queue}/queue.lock",
+            "--property=TimeoutStartSec=60s", "--property=RuntimeMaxSec=60s",
+            *(f"--property=BindReadOnlyPaths={path}" for path in runtime),
+            *(f"--property={item}" for item in properties),
+            "/usr/bin/perl",
+        ]
+
+        def queue_bytes() -> dict[Path, bytes]:
+            return {entry: entry.read_bytes() for entry in queue.iterdir()}
+
+        baseline = queue_bytes()
+
+        def invoke(stage: str, phase: str, expected: dict) -> None:
+            label = f"fleet {stage} {phase}"
+            executable = f"/usr/local/cpanel/3rdparty/orm/bin/orm-fleet-backup-{stage}.pl"
+            output = command(label, [*service, executable], timeout=90,
+                             expected_exit=0 if expected["success"] else 1, announce=False)
+            # A skipped condition, loader error or failed namespace setup is
+            # never evidence of a lock rejection. Require the exact CLI reply.
+            receipts = [line for line in output.splitlines() if line.startswith("{")]
+            if len(receipts) != 1 or receipts[0] != json.dumps(expected, sort_keys=True, separators=(",", ":")):
+                raise GateError(f"{label}: missing or unexpected worker receipt")
+            if not expected["success"] and queue_bytes() != baseline:
+                raise GateError(f"{label}: denied worker changed the queue")
+            print(f"PASS {label}", flush=True)
+
+        def assert_fenced(phase: str) -> None:
+            for stage in stages:
+                denial = {"success": False, "outcome": "unavailable"}
+                if stage == "step":
+                    denial["stage"] = "none"
+                invoke(stage, phase, denial)
+
+        transaction = updates / "uninstall-transaction"
+        with lock.open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert_fenced("under exclusive admission")
+            transaction.mkdir(mode=0o700)
+        # Losing the process lock leaves the durable transaction behind.
+        assert_fenced("after interruption")
+        transaction.rmdir()
+        invoke("step", "after retirement", {"success": True, "stage": "names", "outcome": "names_sealed"})
+        command("verify one synthetic fleet transition", [*store, """
+                my ($job, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->read_active();
+                die "wrong transition" unless $state eq "valid" && $job->{state} eq "inventory"
+                    && $job->{counts}{discovered} == 0;
+            """, str(queue),
+        ])
+        invoke("preflight", "empty inventory", {
+            "success": True, "outcome": "inventory_sealed", "discovered": 0,
+            "eligible": 0, "skipped": 0, "unknown": 0,
+        })
+        invoke("target", "empty inventory", {
+            "success": True, "outcome": "job_finished", "state": "complete", "completed": 0, "unknown": 0,
+        })
+        submit("c" * 32)
+        invoke("names", "second synthetic job", {
+            "success": True, "outcome": "names_sealed", "discovered": 0, "malformed": 0,
+        })
+
+
 def systemd_verification() -> None:
     # This path must not exist before staging. The root-owned guest is destroyed
     # after the run; cleanup here removes only the four files this function made.
@@ -1006,6 +1137,7 @@ def run_full(guest: str, head: str, tree: str) -> None:
     CURRENT_GROUP = "systemd"
     systemd_verification()
     fleet_worker_mount_check()
+    fleet_worker_admission_check()
     CURRENT_GROUP = "live"
     fixture = Path(tempfile.mkdtemp(prefix="orm-quality.", dir="/run"))
     try:

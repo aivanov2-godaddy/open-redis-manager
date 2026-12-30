@@ -166,8 +166,22 @@ It acquires maintenance admission, checks that the parent and update directory
 reject writes with `EROFS`, verifies writes to synthetic data and rate ledger
 directories, then creates, settles and audits one synthetic
 receipt in the writable queue. This probe requires a running systemd manager
-and private mount namespace support. Its scope is filesystem access. Timer
-activation and real backup execution require separate lifecycle evidence.
+and private mount namespace support.
+
+A second probe starts the packaged fleet dispatcher and all three manual stage
+commands through transient systemd services. Each runs in a private root with
+the guest Perl runtime mounted read-only, an empty instance directory and a
+synthetic queue. The service uses the reviewed worker restrictions with a
+60-second deadline. Its condition points at the private queue lock visible to
+the service manager. Each start must return the expected exit status and
+canonical receipt. The probe checks every queue file after each refusal, first
+with the exclusive lock held, then with only an interrupted uninstall marker.
+After retiring the synthetic marker, the dispatcher must seal an empty name
+list. The direct commands must also advance eligible stages on synthetic jobs.
+
+These checks cover manual starts and admission under systemd. The installed
+timer, real backups and the full uninstall and recovery process still require
+separate lifecycle validation.
 
 The remote-staging regression builds a separate private, mount-free chroot
 inside `/root` after the guest attestation is verified. It copies only the

@@ -84,6 +84,19 @@ def php_contract_inventory() -> None:
 def main() -> None:
     php_contract_inventory()
     state = runpy.run_path(str(RUNNER))
+    policy = state["fleet_worker_policy"]
+    unit = (ROOT / "packaging/systemd/orm-fleet-backup-step.service").read_text(encoding="utf-8")
+    properties = policy(unit)
+    paths = [prop.split("=", 1)[1] for prop in properties if prop.startswith(("ReadOnlyPaths=", "ReadWritePaths="))]
+    if len(paths) != 2 or any(not item.startswith("+/var/") for group in paths for item in group.split()):
+        raise SystemExit("fleet worker path escaped the transient service root")
+    for drift in (unit + "\nExecStartPost=/usr/bin/false", unit.replace("PrivateNetwork=true", "PrivateNetwork=false"),
+                  unit.replace("ReadOnlyPaths=", "ReadWritePaths="), unit.replace("Type=oneshot", "Type=simple")):
+        try:
+            policy(drift)
+        except state["GateError"]:
+            continue
+        raise SystemExit("isolated fleet fixture accepted unreviewed service changes")
     root_cases = state["SUPPLEMENTAL_ROOT_CASES"]
     if root_cases != (
         ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
