@@ -350,6 +350,7 @@ if [[ "$broker_present" == 1 ]]; then
         disabled) "$ORM_SYSTEMCTL" disable orm-broker.service ;;
     esac || orm_die 'could not restore broker enablement.'
     if [[ "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" == active ]]; then
+        orm_uninstall_share_broker_admission || orm_die 'could not hand off admission for broker startup.'
         "$ORM_SYSTEMCTL" start orm-broker.service || orm_die 'could not restart broker.'
         orm_wait_for_broker_socket || orm_die 'broker socket did not become ready.'
     fi

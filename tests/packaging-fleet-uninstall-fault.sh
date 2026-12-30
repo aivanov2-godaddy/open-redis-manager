@@ -302,6 +302,15 @@ orm_uninstall_transaction_retire() {
     orm_uninstall_transaction_retire_real
 }
 orm_fleet_backup_uninstall_ready() {
+    # Publish a job immediately after the first successful Store inspection.
+    if [[ "${TEST_LATE_SUBMIT:-0}" == 1 && ! -e "$TEST_ROOT/submitted" ]]; then
+        : >"$TEST_ROOT/submitted"
+        "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
+            my ($job, $status) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->create_job();
+            die $status unless $status eq "valid";
+        ' "$TEST_FLEET_JOBS"
+        return 0
+    fi
     "$ORM_PERL" -I "$ORM_3RDPARTY/lib" -MOrm::Broker::FleetBackupJobStore -e '
         my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
         exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
@@ -383,7 +392,26 @@ grep -q 'could not hold exclusive broker-maintenance admission' "$TEST_ROOT/out"
 ! grep -q '^uninstall-plugin$' "$TEST_CALLS" 2>/dev/null
 ! grep -q '^stop orm-broker.service$' "$TEST_CALLS" 2>/dev/null
 assert_preserved
+[[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
 checkpoint 'passed admission-occupied'
+
+checkpoint 'start late-submit'
+configure_case late-submit
+job_state complete
+if TEST_LATE_SUBMIT=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1; then
+    printf 'Uninstall crossed a new fleet job.\n' >&2; exit 1
+fi
+grep -q 'changed before the snapshot' "$TEST_ROOT/out"
+[[ -e "$TEST_ROOT/submitted" && ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
+[[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
+! grep -q '^stop orm-fleet-backup-step.timer$' "$TEST_CALLS" 2>/dev/null
+"$ORM_PERL" -I "$repo/src" -MOrm::Broker::Server -e '
+    my $root = shift;
+    my $lease = Orm::Broker::Server::_acquire_maintenance_admission(
+        "$root/maintenance.lock", "$root/maintenance.json", 0, 0);
+    die "worker blocked after rejected uninstall" unless defined $lease;
+' "$ORM_UPDATE_STATE_ROOT"
+checkpoint 'passed late-submit'
 fi
 
 if run_group rollback; then

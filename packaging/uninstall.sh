@@ -238,7 +238,8 @@ rollback_uninstall() {
     fi
     if [[ "$rollback_failed" -eq 0 ]]; then
         if [[ "$broker_stopped" -eq 1 ]] || ! orm_broker_state_matches_initial; then
-            if orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT"; then
+            if orm_uninstall_transaction_unit_origin_safe orm-broker.service "$ORM_BROKER_UNIT" \
+                && { [[ "$ORM_BROKER_ACTIVE_BEFORE" != active ]] || orm_uninstall_share_broker_admission; }; then
                 orm_restore_broker_state >/dev/null 2>&1 || rollback_failed=1
             else
                 rollback_failed=1
@@ -360,6 +361,12 @@ for absent_spec in \
 done
 orm_uninstall_transaction_all_unit_origins_safe \
     || orm_die 'a fixed ORM unit is loaded from an unknown systemd source; refusing uninstall.'
+# A submitter could have queued work after preflight. Drain its shared
+# lease and recheck before publishing a marker that would block that job.
+orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
+    || orm_die 'could not hold exclusive broker-maintenance admission; no package files were removed.'
+orm_fleet_backup_uninstall_ready \
+    || orm_die 'fleet backup job state changed before the snapshot; no transaction was started.'
 orm_uninstall_transaction_begin "$archive" "$baseline" \
     || orm_die 'could not durably snapshot the installed package and service state; no service or registration was changed.'
 uninstall_tx_started=1
@@ -404,13 +411,9 @@ if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
         || orm_die 'the fleet backup step did not drain safely; no package files were removed.'
 fi
 
-# A root-started one-shot can race the idle check even after the timer stops.
-# Hold exclusive broker admission until exit so no worker can enter while the
-# Store is rechecked and installed worker files are removed.
+# Recheck manual one-shots after draining the timer, still under admission.
 if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" \
     || -f "$ORM_3RDPARTY/bin/orm-fleet-backup-step.pl" ]]; then
-    orm_acquire_direct_maintenance_admission "$ORM_UPDATE_STATE_ROOT" \
-        || orm_die 'could not hold exclusive broker-maintenance admission; no package files were removed.'
     if [[ -f "$ORM_FLEET_BACKUP_STEP_SERVICE" ]]; then
         orm_uninstall_transaction_unit_origin_safe orm-fleet-backup-step.service "$ORM_FLEET_BACKUP_STEP_SERVICE" \
             || orm_die 'fleet backup step origin changed before exclusive drain.'

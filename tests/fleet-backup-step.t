@@ -162,6 +162,14 @@ is($admission_stage->{calls}, 0, 'maintenance marker prevents all stage work');
 ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
     'maintenance marker blocks queue creation before writes');
 unlink($marker_path) or die 'could not clear maintenance marker';
+my $transaction = File::Spec->catdir($admission_dir, 'uninstall-transaction');
+mkdir($transaction, 0700) or die 'could not create interrupted uninstall fixture';
+is($admission_step->run()->{outcome}, 'unavailable',
+    'retained uninstall blocks a manual one-shot after the exclusive lock is released');
+is($admission_stage->{calls}, 0, 'interrupted uninstall prevents all stage work');
+ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
+    'interrupted uninstall blocks first-use writes');
+rmdir($transaction) or die 'could not retire interrupted uninstall fixture';
 ok(!$setup->initialize_queue('extra')->{success} && !-e $setup_dir,
     'initialization rejects extra arguments');
 my $receipt = $setup->initialize_queue();
