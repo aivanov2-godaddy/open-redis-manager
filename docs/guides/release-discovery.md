@@ -31,8 +31,14 @@ applies an update.
 
 Source-level tests cover configuration, address validation, simulated cURL
 responses, bounded streaming, lock contention and interrupted publication.
-Live HTTPS success, redirects, TLS failures, oversized responses and source-matched
-disposable cPanel validation remain unverified. Hosting, key revocation,
+Run `php tests/remote-release-tls.php` with PHP CLI cURL, OpenSSL and
+`proc_open` enabled to exercise real cURL and TLS against a temporary loopback
+server. The fixture generates a temporary certificate and substitutes only the
+socket destination and CA trust store in the test process. Production address
+validation and TLS policy remain active. The test covers success, redirect
+rejection, oversized responses, hostname mismatch and untrusted certificates.
+Public-origin HTTPS and source-matched disposable cPanel validation remain
+unverified. Hosting, key revocation,
 publication and scheduled execution remain operator decisions.
 
 ## Root WHM local check
