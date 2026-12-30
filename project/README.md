@@ -39,6 +39,10 @@ Issue #2 now has read-only backend discovery, a WHM root-only backend choice for
 
 Open a feature branch and pull request for each coherent implementation increment after the corresponding issue is created. The first PR should deliver the prototype, docs, and UX screenshots; later PRs should ship one privileged boundary at a time. PRs require actual validation on the stated runtime and must disclose any screen that remains mock data.
 
+## Signed candidate staging
+
+- [PR #543](https://github.com/aivanov2-godaddy/open-redis-manager/pull/543) merged private, opt-in root-CLI staging of signed release candidates. It verifies and retains the signed index, metadata, and archive, with bounded downloads, disk headroom, and lifecycle locking. It does not activate or apply candidates. Production signing, public-origin validation, and disposable cPanel validation remain open. See [the signed updater draft](issues/11-signed-updater.md).
+
 ## Current status (2026-12-01)
 
 - The current-source two-sample EA Podman Redis-to-report-engine integration passed all 17 assertions on one cPanel & WHM 138.0 build 29 host using EA PHP 8.5.13 and Redis 6.2.24. It exercised the production collector and report builder with 20 keyless PINGs; it did not read or write keys or render the WHM UI. See the [sanitized live record](../docs/validation/records/2026-12-01-ea-podman-live-report-integration.md).
