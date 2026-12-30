@@ -187,6 +187,7 @@ SUPPLEMENTAL_CASES = (
 SUPPLEMENTAL_ROOT_CASES = (
     ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
     ("python", "tests/staging-chroot-e2e.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+    ("python", "tests/maintenance-journal-retention.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
 )
 SYSTEMD_UNITS = (
     "packaging/systemd/orm-broker.service",

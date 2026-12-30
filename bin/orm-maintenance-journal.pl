@@ -85,6 +85,18 @@ sub sync_directory {
     return $ok ? 1 : 0;
 }
 
+sub lock_initialization {
+    # Serialize the complete read/archive/replace sequence, including the first
+    # initialization when no history directory exists yet.
+    sysopen(my $dir, $state_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        or fail('the maintenance state directory could not be opened.');
+    my @opened = stat($dir);
+    my @named = lstat($state_root);
+    @opened && @named && $opened[0] == $named[0] && $opened[1] == $named[1]
+        && flock($dir, LOCK_EX | LOCK_NB) or fail('maintenance initialization is already active or unsafe.');
+    return $dir;
+}
+
 sub safe_read_json {
     my ($path, $expected_schema, $limit) = @_;
     sysopen(my $file, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
@@ -145,6 +157,98 @@ sub write_json_atomic {
         return 0;
     }
     return sync_directory($directory);
+}
+
+# Archive only a validated, completed journal before init replaces the live
+# singleton. The private directory itself is the serialization lock. A fixed
+# pending name lets a later init finish an interrupted publication safely.
+sub archive_completed_journal {
+    my ($journal, $next_id) = @_;
+    my $history = "$state_root/maintenance-history";
+    my $id = $journal->{job_id};
+    my $bytes = JSON::PP->new->canonical->utf8->encode($journal) . "\n";
+    length($bytes) <= $max_bytes or fail('the completed journal exceeds the archive limit.');
+    if (!-e $history && !-l $history) {
+        mkdir($history, 0700) or fail('the maintenance history directory could not be created.');
+        sync_directory($state_root) or fail('the maintenance history directory could not be persisted.');
+    }
+    safe_directory($history, 0700) or fail('the maintenance history directory is unsafe.');
+    sysopen(my $dir, $history, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        or fail('the maintenance history directory could not be opened.');
+    my @opened = stat($dir);
+    my @named = lstat($history);
+    @opened && @named && $opened[0] == $named[0] && $opened[1] == $named[1]
+        && flock($dir, LOCK_EX | LOCK_NB) or fail('the maintenance history directory is busy or unsafe.');
+
+    my $final = "$history/$id.json";
+    my $pending = "$history/.pending-$id";
+    # A crash after link() can leave two names for the same private inode.
+    # Remove only the pending name after checking both identities and content.
+    if (-e $pending || -l $pending) {
+        sysopen(my $fh, $pending, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            or fail('an interrupted journal archive is unsafe.');
+        my @st = stat($fh);
+        my @path = lstat($pending);
+        my @target = lstat($final);
+        @st && @path && S_ISREG($st[2]) && $st[4] == 0 && $st[5] == 0
+            && ($st[2] & 07777) == 0600 && $st[7] <= length($bytes)
+            && $st[0] == $path[0] && $st[1] == $path[1]
+            && (($st[3] == 1 && !@target) || ($st[3] == 2 && @target
+                && $st[0] == $target[0] && $st[1] == $target[1]))
+            or fail('an interrupted journal archive has an unexpected identity.');
+        my $partial = '';
+        while (1) {
+            my $n = sysread($fh, my $chunk, 4096);
+            defined($n) or fail('an interrupted journal archive could not be read.');
+            last if !$n;
+            $partial .= $chunk;
+            length($partial) <= length($bytes) or fail('an interrupted journal archive is oversized.');
+        }
+        close($fh) or fail('an interrupted journal archive could not be closed.');
+        index($bytes, $partial) == 0 && (!@target || $partial eq $bytes)
+            or fail('an interrupted journal archive differs from the completed journal.');
+        unlink($pending) && $dir->sync() or fail('the interrupted journal archive could not be retired.');
+    }
+
+    opendir(my $entries, $history) or fail('the maintenance history inventory could not be read.');
+    my $count = 0;
+    while (defined(my $name = readdir($entries))) {
+        next if $name eq '.' || $name eq '..';
+        $name =~ /\A([a-f0-9]{32})\.json\z/
+            or fail('the maintenance history contains an unexpected entry.');
+        my $entry_id = $1;
+        $entry_id ne $next_id or fail('the maintenance job identifier was reused.');
+        my $entry = safe_read_json("$history/$name", 'orm-maintenance-journal-v1', $max_bytes);
+        defined($entry) && validate_journal($entry) && $entry->{phase} eq 'complete'
+            && $entry->{job_id} eq $entry_id or fail('a retained maintenance journal is unsafe or invalid.');
+        ++$count <= 256 or fail('the maintenance history exceeds its limit.');
+    }
+    closedir($entries) or fail('the maintenance history inventory could not be closed.');
+    if (-e $final || -l $final) {
+        my $existing = safe_read_json($final, 'orm-maintenance-journal-v1', $max_bytes);
+        defined($existing) && JSON::PP->new->canonical->utf8->encode($existing) . "\n" eq $bytes
+            or fail('a retained journal conflicts with the completed journal.');
+        close($dir) or fail('the maintenance history lock could not be closed.');
+        return;
+    }
+    $count < 256 or fail('the maintenance history is full; preserve and review it before continuing.');
+    sysopen(my $fh, $pending, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+        or fail('the journal archive could not be prepared.');
+    binmode($fh);
+    my $offset = 0;
+    while ($offset < length($bytes)) {
+        my $n = syswrite($fh, $bytes, length($bytes) - $offset, $offset);
+        defined($n) && $n > 0 or fail('the journal archive could not be written.');
+        $offset += $n;
+    }
+    $fh->sync() && close($fh) && $dir->sync()
+        or fail('the journal archive could not be persisted.');
+    # link() never replaces an existing destination. The source remains
+    # recoverable until both the publication and its retirement are durable.
+    link($pending, $final) && $dir->sync()
+        or fail('the journal archive could not be published without replacement.');
+    unlink($pending) && $dir->sync() && close($dir)
+        or fail('the journal archive could not be finalized.');
 }
 
 sub valid_unit {
@@ -448,6 +552,7 @@ validate_root();
 
 if ($command eq 'init') {
     @ARGV == 0 or fail('init takes JSON on standard input.');
+    my $initialization_lock = lock_initialization();
     my $json = do { local $/; <STDIN> };
     defined($json) && length($json) <= $max_bytes or fail('initial state is missing or oversized.');
     my $initial = eval { decode_json($json) };
@@ -467,13 +572,18 @@ if ($command eq 'init') {
     if (defined($existing)) {
         validate_journal($existing) or fail('an existing journal is invalid.');
         $existing->{phase} eq 'complete' or fail('an earlier maintenance journal needs recovery.');
+        $existing->{job_id} ne $journal->{job_id} or fail('the maintenance job identifier was reused.');
     } elsif (-e $journal_path || -l $journal_path) {
         fail('an existing journal is unsafe or malformed.');
+    } elsif (-e "$state_root/maintenance-history" || -l "$state_root/maintenance-history") {
+        fail('maintenance history exists without its current journal; administrator review is required.');
     }
     if (-e $marker_path || -l $marker_path) {
         fail('a maintenance marker already exists.');
     }
+    archive_completed_journal($existing, $journal->{job_id}) if defined($existing);
     write_json_atomic($journal_path, $journal, $max_bytes) or fail('could not persist the initial journal.');
+    close($initialization_lock) or fail('the maintenance initialization lock could not be closed.');
     print "prepared\n";
     exit 0;
 }

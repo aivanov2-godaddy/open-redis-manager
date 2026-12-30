@@ -88,12 +88,17 @@ def main() -> None:
     if root_cases != (
         ("php", "tests/remote-release-staging.php", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
         ("python", "tests/staging-chroot-e2e.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
+        ("python", "tests/maintenance-journal-retention.py", "--root-fixture", "ORM_ISOLATED_LINUX_QA"),
     ):
         raise SystemExit("root supplemental fixture inventory changed without review")
     for _, path, argument, marker in root_cases:
         source = (ROOT / path).read_text(encoding="utf-8")
-        guards = (("/run/orm-qa-disposable.json", "posix_geteuid", "reserveArchiveSpace") if path.endswith(".php")
-                  else ("check_guest", "verify_attestation", "os.geteuid", "chroot"))
+        if path.endswith(".php"):
+            guards = ("/run/orm-qa-disposable.json", "posix_geteuid", "reserveArchiveSpace")
+        elif path == "tests/maintenance-journal-retention.py":
+            guards = ("os.geteuid", "TemporaryDirectory", "ORM_MAINTENANCE_STATE_ROOT")
+        else:
+            guards = ("check_guest", "verify_attestation", "os.geteuid", "chroot")
         for required in (argument, marker, *guards):
             if required not in source:
                 raise SystemExit(f"root supplemental fixture guard missing: {path}")
