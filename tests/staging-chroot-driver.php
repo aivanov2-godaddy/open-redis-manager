@@ -145,6 +145,43 @@ namespace {
     } finally {
         $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'candidate tamper cleanup');
     }
+    // Preserve the length so the real verifier must reject the digest rather
+    // than relying on the candidate inventory's size check.
+    $corrupted = $archive;
+    $corrupted[0] = $corrupted[0] ^ "\x01";
+    $assert(file_put_contents($archivePath, $corrupted) === strlen($archive), 'same-length corruption setup');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'same-length preview rejection');
+        $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'same-length restaging rejection');
+    } finally {
+        $assert(file_put_contents($archivePath, $archive) === strlen($archive), 'same-length corruption cleanup');
+    }
+    // Separate open file descriptions contend for the same nonblocking locks.
+    foreach ([$discovery . '/lock', '/run/lock/orm-lifecycle.lock'] as $lockPath) {
+        $held = fopen($lockPath, 'rb');
+        $assert(is_resource($held) && flock($held, LOCK_EX | LOCK_NB), 'fixture lock acquisition');
+        try {
+            if ($lockPath === $discovery . '/lock') {
+                $assert(!LocalReleaseDiscovery::listCandidates('root', $post, $list)['ok'], 'discovery lock listing rejection');
+            }
+            $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'contended preview rejection');
+            $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'contended staging rejection');
+        } finally {
+            fclose($held);
+        }
+    }
+    // Revoking the only trusted fixture key must invalidate an already staged candidate.
+    $keyPath = '/etc/orm/release-keys/fixture.pem';
+    $revokedPath = '/fixture/revoked.pem';
+    $assert(rename($keyPath, $revokedPath), 'fixture key revocation');
+    try {
+        $assert(!LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'revoked key preview rejection');
+        $assert(!LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'revoked key staging rejection');
+    } finally {
+        $assert(rename($revokedPath, $keyPath), 'fixture key restoration');
+    }
+    $assert(LocalReleaseDiscovery::previewCandidate('root', $post, $preview)['ok'], 'preview after fixture recovery');
+    $assert(LocalReleaseDiscovery::stageConfiguredCandidate()['ok'], 'staging after fixture recovery');
     $assert(scandir($updates) === $updateEntries
         && file_get_contents('/usr/local/cpanel/3rdparty/orm/VERSION') === $installedVersion
         && $GLOBALS['fixtureRequests'] === $requests, 'WHM preview remains read-only');
