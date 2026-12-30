@@ -107,7 +107,7 @@ A merged PR or an empty GitHub checks list is not Linux evidence; record only
 the exact tree that actually ran.
 
 Install Python 3.12, `pre-commit==4.7.0`, Perl with `IO::Socket::SSL`, `prove`,
-Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `ps`/`pgrep`,
+Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `ps`/`pgrep`,
 `mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
 8.4, and 8.5 with their test dependencies.
 Install the source-suite tools on system paths executable by `nobody`; its
@@ -159,6 +159,15 @@ systemd verification, stage six reviewed executables under a
 fake `/usr/local/cpanel` inside the guest. The runner refuses any pre-existing
 cPanel directory and removes only those six files it staged. This is why a
 shared host is outside the gate.
+
+The systemd phase also uses a transient service with the fleet worker's
+reviewed mount settings mapped to a protected temporary tree in the guest.
+It acquires maintenance admission, checks that the parent and update directory
+reject writes with `EROFS`, verifies writes to synthetic data and rate ledger
+directories, then creates, settles and audits one synthetic
+receipt in the writable queue. This probe requires a running systemd manager
+and private mount namespace support. Its scope is filesystem access. Timer
+activation and real backup execution require separate lifecycle evidence.
 
 The remote-staging regression builds a separate private, mount-free chroot
 inside `/root` after the guest attestation is verified. It copies only the
