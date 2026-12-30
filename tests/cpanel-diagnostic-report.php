@@ -78,6 +78,19 @@ $assert($report['metrics'] === [
 $staleReport = DiagnosticReport::build(null, array_replace($metrics, ['stale' => true]), $timestamp);
 $assert(is_array($staleReport['metrics']) && $staleReport['metrics']['stale'] === true
     && $staleReport['metrics']['sample_saved'] === true, 'preserve a valid stale retained sample marker');
+$aged = DiagnosticReport::build($status, $metrics, $timestamp + 901);
+$assert($aged['metrics']['stale'] === true && $aged['metrics']['captured_at_utc'] === $report['metrics']['captured_at_utc'],
+    'flag an old retained reading as stale at export time without changing its capture time');
+$assert(DiagnosticReport::build($status, $metrics, $timestamp + 900)['metrics']['stale'] === false,
+    'respect the same inclusive 15 minute boundary in diagnostics');
+foreach ([$timestamp - 1, $timestamp + 30 * 86400 + 1] as $reportTime) {
+    $invalidTime = DiagnosticReport::build($status, $metrics, $reportTime);
+    $assert($invalidTime['metrics'] === null && $invalidTime['instance'] === $report['instance'],
+        'exclude future or expired metrics while preserving other diagnostic evidence');
+}
+$assert(DiagnosticReport::build($status, array_replace($metrics, [
+    'retained' => false,
+]), $timestamp + 901)['metrics'] === null, 'never export old unsaved data as a retained sample');
 $encoded = json_encode($report, JSON_THROW_ON_ERROR);
 foreach (['secret-account-name', 'private-host.example', '/private/account', 'secret-password', 'private-redis-key', 'application-payload', 'secret-token'] as $privateValue) {
     $assert(!str_contains($encoded, $privateValue), 'exclude private input value: ' . $privateValue);

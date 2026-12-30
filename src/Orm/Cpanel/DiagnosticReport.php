@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Orm\Cpanel;
 
+require_once __DIR__ . '/HealthGuidance.php';
+
 /** Builds a minimal support report from already-validated, account-scoped broker data. */
 final class DiagnosticReport
 {
@@ -16,6 +18,7 @@ final class DiagnosticReport
     /** @return array<string,mixed> */
     public static function build(?array $instanceStatus, ?array $metrics, ?int $generatedAt = null, ?bool $authConfigured = null): array
     {
+        $generatedAt ??= time();
         $statusOk = ($instanceStatus['success'] ?? null) === true
             && in_array($instanceStatus['state'] ?? null, self::STATES, true);
         $state = $statusOk ? $instanceStatus['state'] : 'unavailable';
@@ -25,7 +28,7 @@ final class DiagnosticReport
         $configuration = $statusOk ? self::configuration($instanceStatus['config'] ?? null) : null;
 
         return [
-            'generated_at_utc' => gmdate('c', $generatedAt ?? time()),
+            'generated_at_utc' => gmdate('c', $generatedAt),
             'schema_version' => 1,
             'instance' => [
                 'state' => $state,
@@ -37,7 +40,7 @@ final class DiagnosticReport
                 'tcp_enabled' => false,
                 'redis_auth_configured' => $authConfigured,
             ],
-            'metrics' => self::metrics($metrics),
+            'metrics' => self::metrics(HealthGuidance::usableSample($metrics, $generatedAt)),
             'excluded_data' => [
                 'credentials and tokens',
                 'Redis keys and values',

@@ -8,10 +8,31 @@ final class HealthGuidance
 {
     private const STATES = ['not_configured', 'stopped', 'starting', 'running', 'stopping', 'failed'];
     private const SCORE_CHECKS = 4;
-    private const FLEET_FRESH_SECONDS = 900;
+    private const FRESH_SECONDS = 900;
+    private const SAVED_SECONDS = 30 * 86400;
+
+    /** Recheck a validated broker sample against one clock for the whole response. */
+    public static function usableSample(?array $metrics, int $now): ?array
+    {
+        $captured = $metrics['sampled_at'] ?? null;
+        if (($metrics['success'] ?? null) !== true || !is_bool($metrics['stale'] ?? null)
+            || !is_bool($metrics['retained'] ?? null) || !is_int($captured) || $captured < 1 || $captured > $now
+            || $now - $captured > self::SAVED_SECONDS) {
+            return null;
+        }
+
+        // A saved fallback remains historical even if captured seconds ago.
+        if ($metrics['stale'] || $now - $captured > self::FRESH_SECONDS) {
+            if (!$metrics['retained']) {
+                return null;
+            }
+            $metrics['stale'] = true;
+        }
+        return $metrics;
+    }
 
     /** @return array{state:string,score:array{value:int|null,coverage_percent:int,evaluated_checks:int,total_checks:int,label:string},checks:array<string,string>,findings:list<array{severity:string,title:string,detail:string,recommendation:string}>} */
-    public static function build(?array $instanceStatus, ?array $metrics): array
+    public static function build(?array $instanceStatus, ?array $metrics, ?int $now = null): array
     {
         $findings = [];
         $statusKnown = ($instanceStatus['success'] ?? null) === true
@@ -56,7 +77,8 @@ final class HealthGuidance
             ]]);
         }
 
-        if (($metrics['success'] ?? null) !== true) {
+        $metrics = self::usableSample($metrics, $now ?? time());
+        if ($metrics === null) {
             return self::result('unavailable', [[
                 'severity' => 'info',
                 'title' => 'Current metrics are unavailable',
@@ -64,7 +86,7 @@ final class HealthGuidance
                 'recommendation' => 'Refresh later. Treat any saved sample as historical until a current sample is available.',
             ]]);
         }
-        if (($metrics['stale'] ?? null) === true) {
+        if ($metrics['stale']) {
             return self::result('stale', [[
                 'severity' => 'info',
                 'title' => 'Performance guidance is paused for stale metrics',
@@ -132,7 +154,7 @@ final class HealthGuidance
                 $findings[] = [
                     'severity' => 'review',
                     'title' => 'The cumulative cache hit ratio is below 50%',
-                    'detail' => 'Since the current cache process started, fewer than half of the counted key lookups were hits.',
+                    'detail' => 'Fewer than half of the lookups in the current counters were cache hits.',
                     'recommendation' => 'Review whether the application is storing and reusing the intended cache entries. This cumulative ratio can change with workload and resets when the service restarts.',
                 ];
             } else {
@@ -202,7 +224,7 @@ final class HealthGuidance
             && $age !== null && is_int($usage['memory_used_bytes'] ?? null)
             && $usage['memory_used_bytes'] >= 0 && is_int($usage['connected_clients'] ?? null)
             && $usage['connected_clients'] >= 0;
-        $fresh = $metricState === 'fresh' && $age !== null && $age <= self::FLEET_FRESH_SECONDS;
+        $fresh = $metricState === 'fresh' && $age !== null && $age <= self::FRESH_SECONDS;
         if ($state === 'running' && $fresh && $metricsAvailable
             && ($usage['generation'] ?? null) !== 'verified') {
             $changed = ($usage['generation'] ?? null) === 'changed';
@@ -220,11 +242,12 @@ final class HealthGuidance
         $guidance = self::build(
             ['success' => true, 'state' => $state,
                 'config' => ['memory_mib' => $memoryMib, 'maxclients' => $clientLimit]],
-            ['success' => $metricsAvailable, 'stale' => !$fresh,
+            ['success' => $metricsAvailable, 'stale' => !$fresh, 'sampled_at' => $sampledAt, 'retained' => true,
                 'memory_used_bytes' => $usage['memory_used_bytes'] ?? null,
                 'connected_clients' => $usage['connected_clients'] ?? null,
                 'keyspace_hits' => $usage['keyspace_hits'] ?? null,
-                'keyspace_misses' => $usage['keyspace_misses'] ?? null]
+                'keyspace_misses' => $usage['keyspace_misses'] ?? null],
+            $now
         );
         $guidance['sample_age_seconds'] = $age;
         return $guidance;
