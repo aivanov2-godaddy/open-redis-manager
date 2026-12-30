@@ -36,4 +36,4 @@ and [retry options](https://redis.readthedocs.io/en/v6.4.0/retry.html).
 
 For an ORM-managed direct instance, set `ORM_REDIS_PASSWORD` only if its cPanel connection details report AUTH configured. For a cPanel-owned EA Podman container, ORM does not determine the container's AUTH state; verify its configuration separately and set the password if required. Keep any password in protected application settings. Catch `redis.exceptions.RedisError` at an application boundary and emit redacted diagnostics; do not print environment variables or connection URLs.
 
-This example has not yet been validated across cPanel Python application environments.
+[Isolated client checks](../../validation/records/2026-12-30-python-cache-socket.md) exercised this guide and the generated examples against Redis and Valkey using temporary Unix sockets. Verify socket access in your actual cPanel Python application environment.

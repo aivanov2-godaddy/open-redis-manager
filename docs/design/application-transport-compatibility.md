@@ -15,7 +15,7 @@ The table describes the templates in `ConnectionDetails.php`. The [evidence matr
 | Joomla | Redis host path, form port 6379 | Confirm the installed handler treats the path as a socket. |
 | Magento | Socket path, port 0 | Confirm the installed cache backend accepts the socket for each configured cache. |
 | Node.js | redis client socket path | Confirm installed client API and account permissions. |
-| Python | redis-py unix_socket_path | Confirm installed client and account permissions. |
+| Python | redis-py unix_socket_path | Check the installed runtime, request deadline and socket permissions. |
 | Other applications | No universal template | Check the client's documented transport before configuring it. |
 
 ## Recorded evidence
@@ -25,6 +25,7 @@ The table describes the templates in `ConnectionDetails.php`. The [evidence matr
 | PHP / PhpRedis | Redis in EA Podman, EasyApache PHP 8.5 CLI PING | Owner-supplied result only. [Record](../validation/records/2026-11-17-ea-podman-phpredis-smoke.md). |
 | Joomla | Redis and Valkey, temporary Unix sockets, Joomla 5.4 development handler and PHP 8.5 CLI | Synthetic application stubs, exact commit and hashes in the [record](../validation/records/2026-12-01-joomla-cache-fixture.md). |
 | Symfony | Redis, temporary Unix socket, FrameworkBundle 6.4.51 and Cache 6.4.52 with PHP 8.5 | Isolated named-pool fixture, including wrong-password and timeout cases. [Record](../validation/records/2026-12-01-symfony-cache-socket.md). |
+| Python CLI | Redis and Valkey, temporary Unix sockets, CPython 3.12.16 and redis-py 6.4.0 | [30 client checks](../validation/records/2026-12-30-python-cache-socket.md) including incorrect and missing AUTH, a denied UID and a silent peer. Installed application runtime validation remains open. |
 
 All other integration, backend and execution-mode combinations remain unverified by this matrix. Temporary sockets do not establish the behavior of an installed direct service or EA Podman container. Historical records apply only to their stated source and runtime. Revalidate changed helpers and the installed application, client, backend, handler and account identity before claiming support.
 
