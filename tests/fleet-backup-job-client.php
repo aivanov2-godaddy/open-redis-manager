@@ -122,6 +122,12 @@ $reply['offset'] = 10000;
 $reply['entries'] = [];
 $assert($client->fleetBackupJobStatus($jobId, 10000) === $reply,
     'a bounded offset past the last account accepts the broker empty page');
+$reply['entries'] = (object) [];
+$assert($client->fleetBackupJobStatus($jobId, 10000) === null, 'reject an empty object as a status list');
+$reply = $partialPage;
+$reply['entries'] = (object) $reply['entries'];
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject numeric property names as status rows');
+$reply = $partialPage;
 $reply['offset'] = 0;
 $reply['entries'] = [['name' => 'ormfixture', 'state' => 'skipped', 'reason' => 'stopped']];
 $reply = ['error' => 'job_not_found', 'success' => false, 'version' => 1];
@@ -138,6 +144,17 @@ $reply = [
 $assert($client->fleetBackupJobHistory() === $reply
     && end($captured) === "{\"operation\":\"fleet.backup.job.history\",\"version\":1}\n",
     'history accepts one bounded fixed summary');
+$oneReceipt = $reply;
+$reply['jobs'] = (object) $reply['jobs'];
+$assert($client->fleetBackupJobHistory() === null, 'history rejects a numeric-keyed object as a list');
+$reply['total_jobs'] = 0;
+$reply['jobs'] = (object) [];
+$assert($client->fleetBackupJobHistory() === null, 'history rejects an empty object as an empty queue');
+$reply['jobs'] = [];
+$assert($client->fleetBackupJobHistory() === $reply, 'initialized empty queue uses a real JSON list');
+$reply['truncated'] = true;
+$assert($client->fleetBackupJobHistory() === null, 'empty history cannot be truncated');
+$reply = $oneReceipt;
 $reply['jobs'][0]['state'] = 'complete';
 $assert($client->fleetBackupJobHistory() === null, 'reject complete history with skipped accounts');
 $reply['jobs'][0]['state'] = 'partial';

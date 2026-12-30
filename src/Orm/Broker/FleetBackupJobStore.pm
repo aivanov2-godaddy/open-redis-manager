@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use Digest::SHA qw(sha256_hex);
 use Errno qw(ENOENT);
-use Fcntl qw(O_RDONLY O_RDWR O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY :mode :flock);
+use Fcntl qw(O_RDONLY O_RDWR O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_DIRECTORY :mode :flock);
 use File::Spec;
 use IO::Handle ();
 use JSON::PP ();
@@ -357,7 +357,9 @@ sub _lock {
     my ($self, $create_final) = @_;
     return (undef, 'unsafe') if !$self->_validated_path($create_final);
     my $path = $self->_path('queue.lock');
-    my $flags = O_RDWR | O_NOFOLLOW | ($create_final ? O_CREAT : 0);
+    # Linux flock supports an exclusive lock on a read-only descriptor.
+    # History and worker admission must work inside the broker's read-only mount.
+    my $flags = O_NOFOLLOW | O_NONBLOCK | ($create_final ? O_RDWR | O_CREAT : O_RDONLY);
     my $was_absent = !-e $path && !-l $path;
     sysopen(my $lock, $path, $flags, 0600) or return (undef, 'unsafe');
     my @st = stat($lock);
@@ -568,6 +570,30 @@ sub _worker_token_held {
     my $entry = $self->{worker_tokens}{refaddr($token)};
     return ref($entry) eq 'HASH' && $entry->{pid} == $$
         && refaddr($entry->{token}) == refaddr($token) ? 1 : 0;
+}
+
+# Explicit first use under maintenance admission. Never repair an existing
+# directory by recreating a missing lock or index. A repeated request can only
+# confirm an already audited empty queue.
+sub initialize_empty_queue {
+    my ($self) = @_;
+    return (undef, 'invalid') if @_ != 1 || $^O ne 'linux' || $> != 0;
+    return (undef, 'unsafe') if !$self->_validated_path(0, 1);
+    my @before = lstat($self->{directory});
+    my $fresh = !@before && $! == ENOENT;
+    return (undef, 'unsafe') if !@before && !$fresh;
+    if ($fresh) {
+        my $parent = $self->{directory};
+        $parent =~ s{/[^/]+\z}{};
+        return (undef, 'unsafe') if !mkdir($self->{directory}, 0700)
+            || !_sync_named_dir($parent || '/');
+    }
+    return $self->_with_lock($fresh, sub {
+        my ($store, $state) = $self->_audit_locked($fresh);
+        return (undef, $state) if $state ne 'valid';
+        return (undef, 'occupied') if defined($store->{index}{active}) || @{$store->{index}{history}};
+        return (1, 'ready');
+    });
 }
 
 sub create_job {

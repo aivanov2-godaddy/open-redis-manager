@@ -39,7 +39,7 @@ These pages are live reads. They cannot establish stable target identity or prov
 
 In root WHM, open **Whole-fleet backup jobs** and select **Check readiness and recent jobs**. The broker returns up to 16 recent receipts. Select **View status** to review counts and page through up to 16 account outcomes at a time. Refresh the current page to see newly recorded results. The receipt covers the sealed inventory only. Treat skipped, failed, unresolved and unscanned accounts as gaps.
 
-An active job, unresolved coverage or a full history of 16 terminal receipts blocks a new request. Preserve the queue for operator review. An unavailable history can also mean the queue has never been initialized. If a submission response was lost, retry only the same request ID and timestamp using the original form.
+An active job, unresolved coverage or a full history of 16 terminal receipts blocks a new request. Preserve the queue for operator review. For first use on a disposable installation, follow the [root queue setup procedure](../design/fleet-backup-job-store.md#first-use-in-an-isolated-installation). An unavailable history can also mean the queue has never been initialized. If a submission response was lost, retry only the same request ID and timestamp using the original form.
 
 The broker currently disables new whole-fleet submissions while worker scheduling and disposable-host validation remain outstanding under [#428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). Selected-account backups and restores use the separate bounded controls above.
 

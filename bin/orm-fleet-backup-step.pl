@@ -13,8 +13,15 @@ use Orm::Broker::FleetBackupTargetWorker;
 use Orm::Broker::InstanceManager;
 use Orm::Broker::ProviderPolicy;
 
-exit 2 if @ARGV || $^O ne 'linux' || $> != 0;
+exit 2 if $^O ne 'linux' || $> != 0;
+exit 2 if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--initialize-queue');
 my $store = Orm::Broker::FleetBackupJobStore->new();
+if (@ARGV) {
+    my $setup = Orm::Broker::FleetBackupStepWorker->new(store => $store);
+    my $receipt = $setup->initialize_queue();
+    print JSON::PP->new->canonical(1)->encode($receipt), "\n";
+    exit($receipt->{success} ? 0 : 1);
+}
 my $resolver = Orm::Broker::AccountResolver->new();
 my $policy = Orm::Broker::ProviderPolicy->new();
 my $manager = Orm::Broker::InstanceManager->new(

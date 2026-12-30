@@ -82,6 +82,11 @@ if ($^O eq 'linux' && $> == 0) {
         directory => File::Spec->catdir($base, 'jobs'));
     is(response(0, $store)->{error}, 'operation_failed',
         'uninitialized queue remains unavailable without a read-side write');
+    ok(!-e File::Spec->catdir($base, 'jobs'), 'history did not provision storage');
+    is(($store->initialize_empty_queue())[1], 'ready', 'root provisions queue without submitting');
+    is_deeply(response(0, $store), { success => JSON::PP::true, version => 1,
+        total_jobs => 0, jobs => [], truncated => JSON::PP::false },
+        'first verified empty history is distinct from storage failure');
     my ($created, $state) = $store->create_job('c' x 32, time());
     is($state, 'valid', 'root fixture creates one replay-safe job');
     my ($recent, $recent_state) = $store->list_recent();

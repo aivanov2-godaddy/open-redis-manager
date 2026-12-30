@@ -60,7 +60,9 @@ namespace Orm\Cpanel {
             self::$jobCalls[] = ['history'];
             if (!self::$jobHistoryAvailable) { return null; }
             $jobs = [];
-            $count = self::$historyScenario === 'full' ? 16 : 1;
+            $count = match (self::$historyScenario) {
+                'empty' => 0, 'full' => 16, default => 1,
+            };
             for ($i = 0; $i < $count; ++$i) {
                 $counts = self::jobCounts();
                 if (self::$historyScenario !== 'unresolved') {
@@ -482,6 +484,16 @@ namespace {
     $missingHistory = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
     $assert(!str_contains($missingHistory, 'name="request_id"'), 'unverified history cannot mint a new request');
     \Orm\Cpanel\BrokerClient::$jobHistoryAvailable = true;
+    \Orm\Cpanel\BrokerClient::$historyScenario = 'empty';
+    $freshQueue = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(str_contains($freshQueue, 'No retained jobs were found')
+        && preg_match('/name="request_id" value="[a-f0-9]{32}"/', $freshQueue) === 1,
+        'verified empty history and a ready worker admit the first confirmation form');
+    \Orm\Cpanel\BrokerClient::$jobReady = false;
+    $inertQueue = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(str_contains($inertQueue, 'No retained jobs were found')
+        && !str_contains($inertQueue, 'name="request_id"'), 'empty history alone cannot enable submission');
+    \Orm\Cpanel\BrokerClient::$jobReady = true;
     \Orm\Cpanel\BrokerClient::$historyScenario = 'settled';
     $ready = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
     $assert(preg_match('/name="request_id" value="[a-f0-9]{32}"/', $ready) === 1
