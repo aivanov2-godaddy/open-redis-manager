@@ -242,6 +242,20 @@ def timeout_checkpoint(output: str | bytes) -> str:
     return f" at checkpoint '{matches[-1]}'" if matches else ""
 
 
+def staging_failure_checkpoint(args: list[str], output: str) -> str:
+    """Only allow the staging fixture to publish a phase and a coarse elapsed-time bucket."""
+    if args != [sys.executable, "tests/staging-chroot-e2e.py", "--root-fixture"]:
+        return ""
+    lines = [line for line in output.splitlines() if line.startswith("STAGING_CHECKPOINT ")]
+    if len(lines) != 1:
+        return ""
+    match = re.fullmatch(
+        r"STAGING_CHECKPOINT (missing-conflict|(?:initial|recovery|conflict)-preview (?:under-10s|at-least-10s))",
+        lines[0],
+    )
+    return f" at {match[1]}" if match else ""
+
+
 def safe_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
     # Avoid inherited Git repository/config overrides in nested Git calls.
     # Removing environment values changes no repository or user config file.
@@ -309,7 +323,8 @@ def command(label: str, args: list[str], *, timeout: int = 180, env: dict[str, s
     if process.returncode != expected_exit:
         # Raw fixture output stays on the disposable guest. Do not accidentally
         # publish account names, paths, or raw logs in a PR or issue.
-        raise GateError(f"{label}: exit {process.returncode}; output withheld, rerun only inside the disposable guest")
+        phase = staging_failure_checkpoint(args, output)
+        raise GateError(f"{label}: exit {process.returncode}{phase}; output withheld, rerun only inside the disposable guest")
     if forbid_tap_skip:
         skipped = len(re.findall(r"(?im)^\s*ok\s+\d+\b[^\n]*#\s*skip\b", output))
         if re.search(r"(?im)^\s*1\.\.0\s*#\s*skip\b", output):
