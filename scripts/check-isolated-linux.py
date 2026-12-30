@@ -1080,6 +1080,16 @@ def live_probe(root: Path, row: tuple[str, str, str, str, str]) -> None:
             time.sleep(1)
         if not ready:
             raise GateError(f"pinned {backend} container did not become ready")
+        # Check the raw CLI shape consumed by direct-instance inspection only
+        # on these pinned, socket-only fixtures. Never print configuration data.
+        for parameter in ("port", "tls-port"):
+            reply = command(
+                f"pinned {backend} {parameter} observation",
+                ["docker", "exec", name, client, "-s", guest_socket, "--raw", "CONFIG", "GET", parameter],
+                timeout=10, announce=False,
+            )
+            if reply != f"{parameter}\n0\n":
+                raise GateError(f"pinned {backend} returned unexpected {parameter} evidence")
         env = safe_environment({
             "ORM_LIVE_METRICS_BACKEND": backend,
             "ORM_LIVE_METRICS_HOME": str(home),

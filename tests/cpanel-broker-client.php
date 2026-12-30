@@ -1411,6 +1411,22 @@ $transportClient = new BrokerClient(static function (string $request) use (&$tra
 $assert(($transportClient->requestFleetTransportStatus('demo')['live_plaintext_port'] ?? null) === 'disabled'
     && $transportRequests === ["{\"operation\":\"fleet.transport.status\",\"username\":\"demo\",\"version\":1}\n"],
     'Accept a fixed, path-free direct-instance transport response for one account.');
+$assert($transportClient->requestFleetTransportStatus('demo')['live_tls_port'] === 'unknown',
+    'An older broker with no TLS field supplies no TLS evidence.');
+foreach ([null, 'enabled', 0, '0', '6380', ['disabled']] as $badTls) {
+    $transportReply['live_tls_port'] = $badTls;
+    $assert($transportClient->requestFleetTransportStatus('demo') === null,
+        'Reject TLS output outside the fixed enum including explicit null and raw port numbers.');
+}
+foreach (['unknown', 'disabled', 'unexpected'] as $tls) {
+    $transportReply['live_tls_port'] = $tls;
+    $assert(($transportClient->requestFleetTransportStatus('demo')['live_tls_port'] ?? null) === $tls,
+        'Accept each bounded TLS observation independently.');
+}
+$transportReply['live_socket'] = 'configured';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'A recognized PING through a matching socket must count as a response.');
+$transportReply['live_socket'] = 'responding';
 $transportReply['live_tcp'] = 'disabled';
 $assert($transportClient->requestFleetTransportStatus('demo') === null,
     'Reject a broad TCP field that could be mistaken for TLS or all host listeners.');
@@ -1425,6 +1441,9 @@ $transportReply['service_state'] = 'stopped';
 $transportReply['live_plaintext_port'] = 'unknown';
 $transportReply['live_socket'] = 'unknown';
 $transportReply['live_auth'] = 'unknown';
+$assert($transportClient->requestFleetTransportStatus('demo') === null,
+    'Reject invented TLS observations for a stopped service.');
+$transportReply['live_tls_port'] = 'unknown';
 $assert(($transportClient->requestFleetTransportStatus('demo')['backend'] ?? null) === 'valkey',
     'Accept a stopped Valkey instance only with unknown live observations.');
 $transportReply['live_plaintext_port'] = 'disabled';

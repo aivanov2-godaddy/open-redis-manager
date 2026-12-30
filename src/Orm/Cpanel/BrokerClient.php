@@ -935,9 +935,15 @@ final class BrokerClient
                     'configuration_unavailable',
                 ], true) ? $decoded : null;
         }
+        // Older v1 brokers never sampled TLS. Only an absent field is legacy.
+        if (!array_key_exists('live_tls_port', $decoded)) {
+            $decoded['live_tls_port'] = 'unknown';
+            $keys = array_keys($decoded);
+            sort($keys);
+        }
         if ($keys !== [
             'backend', 'config_auth', 'config_plaintext_port', 'config_socket', 'live_auth',
-            'live_plaintext_port', 'live_socket', 'sampled_at', 'service_state', 'success',
+            'live_plaintext_port', 'live_socket', 'live_tls_port', 'sampled_at', 'service_state', 'success',
             'username', 'version',
         ] || ($decoded['username'] ?? null) !== $username
             || !in_array($decoded['backend'] ?? null, ['redis', 'valkey'], true)
@@ -949,6 +955,7 @@ final class BrokerClient
             || !in_array($decoded['live_socket'] ?? null,
                 ['responding', 'configured', 'unexpected', 'unknown'], true)
             || !in_array($decoded['live_plaintext_port'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
+            || !in_array($decoded['live_tls_port'] ?? null, ['disabled', 'unexpected', 'unknown'], true)
             || !in_array($decoded['live_auth'] ?? null, ['enabled', 'disabled', 'unknown'], true)
             || !is_int($decoded['sampled_at'] ?? null)
             || $decoded['sampled_at'] < time() - 60 || $decoded['sampled_at'] > time() + 5) {
@@ -956,10 +963,11 @@ final class BrokerClient
         }
         if ($decoded['service_state'] !== 'running'
             && ($decoded['live_socket'] !== 'unknown' || $decoded['live_plaintext_port'] !== 'unknown'
-                || $decoded['live_auth'] !== 'unknown')) {
+                || $decoded['live_tls_port'] !== 'unknown' || $decoded['live_auth'] !== 'unknown')) {
             return null;
         }
-        if ($decoded['live_socket'] === 'responding' && $decoded['live_auth'] === 'unknown') {
+        if (($decoded['live_socket'] === 'responding' && $decoded['live_auth'] === 'unknown')
+            || ($decoded['live_socket'] === 'configured' && $decoded['live_auth'] !== 'unknown')) {
             return null;
         }
         return $decoded;

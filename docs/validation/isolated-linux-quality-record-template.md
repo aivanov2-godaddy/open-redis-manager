@@ -37,7 +37,7 @@ Explain every failure or skip without including raw output.
 | Packaging and hook shell fixtures | TBD | TBD | TBD | Not run |
 | Supplemental PHP/Python fixtures | TBD | TBD | TBD | Not run |
 | systemd unit verification | TBD | TBD | TBD | Not run |
-| Pinned Redis and Valkey live probes | TBD | TBD | TBD | Not run |
+| Pinned Redis and Valkey live probes including plaintext and TLS port reply format | TBD | TBD | TBD | Not run |
 
 **Remaining unverified scope:** authenticated installed cPanel and WHM flows,
 host/OS compatibility matrix, and any source changes after the recorded tree.

@@ -1362,7 +1362,18 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
     my $runtime_port = "port\n0\n";
     my $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
     my $auth_mode = 'disabled';
-    my $socket_posture = 'verified';
+    my $runtime_tls = "tls-port\r\n0\r\n";
+    my $path = $recovery_manifest->{socket};
+    my $listen = sub {
+        my $server = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $path, Listen => 1)
+            or die "create transport endpoint: $!";
+        if ($< == 0) {
+            chown($account->{uid}, $account->{gid}, $path) or die "chown transport endpoint: $!";
+        }
+        chmod(0700, $path) or die "chmod transport endpoint: $!";
+        return $server;
+    };
+    my $listener = $listen->();
     my $stop_during_probe = 0;
     my $change_auth_during_probe = 0;
     my $auth_drift_write_ok = 0;
@@ -1374,6 +1385,7 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
         my ($backend, $socket, @args) = @_;
         push @transport_commands, [$backend, @args];
         return $runtime_port if join(' ', @args) eq 'CONFIG GET port';
+        return $runtime_tls if join(' ', @args) eq 'CONFIG GET tls-port';
         if (join(' ', @args) eq 'CONFIG GET unixsocket') {
             $unit_state = 'inactive' if $stop_during_probe;
             if ($change_auth_during_probe) {
@@ -1386,20 +1398,73 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
         return undef;
     };
     local $manager->{transport_auth_probe} = sub { return $auth_mode; };
-    local $manager->{transport_socket_probe} = sub { return $socket_posture; };
     my $transport = $manager->transport_status($account);
     ok($transport->{success} && $transport->{backend} eq 'redis'
         && $transport->{service_state} eq 'running'
         && $transport->{config_plaintext_port} eq 'disabled' && $transport->{config_auth} eq 'disabled'
+        && $transport->{live_tls_port} eq 'disabled'
         && $transport->{live_plaintext_port} eq 'disabled' && $transport->{live_socket} eq 'responding'
         && $transport->{live_auth} eq 'disabled' && $transport->{sampled_at} > 0,
         'report saved and live direct Redis transport separately without paths or secrets');
     is_deeply(\@transport_commands,
-        [['redis', qw(CONFIG GET port)], ['redis', qw(CONFIG GET unixsocket)]],
+        [['redis', qw(CONFIG GET port)], ['redis', qw(CONFIG GET tls-port)], ['redis', qw(CONFIG GET unixsocket)]],
         'run only bounded read-only runtime configuration probes');
     my $serialized = JSON::PP->new->canonical(1)->encode($transport);
     unlike($serialized, qr/\Q$data_instances\E|requirepass|redis\.sock/,
         'redact private socket paths and AUTH material from the transport response');
+    for my $tls_reply (undef, '', "port\n0\n", "tls-port\n00\n", "tls-port\n65536\n",
+        "tls-port\n0\nprivate error\n", "tls-port\n-1\n", "NOPERM private error\n", "tls-port\n0\nport\n0\n") {
+        $runtime_tls = $tls_reply;
+        $transport = $manager->transport_status($account);
+        ok($transport->{live_tls_port} eq 'unknown' && $transport->{live_plaintext_port} eq 'disabled'
+            && JSON::PP->new->encode($transport) !~ /private error/,
+            'missing, denied or malformed TLS settings leave plaintext evidence independent');
+    }
+    $runtime_tls = "tls-port\n65535\n";
+    $transport = $manager->transport_status($account);
+    ok($transport->{live_tls_port} eq 'unexpected' && $transport->{live_plaintext_port} eq 'disabled'
+        && JSON::PP->new->encode($transport) !~ /65535/,
+        'a nonzero TLS port is flagged separately even when plaintext is disabled');
+    $runtime_tls = "tls-port\n0\n";
+    {
+        my @seen;
+        local $manager->{redis_cli_call} = sub {
+            my ($backend, $socket, @args) = @_;
+            push @seen, join(' ', @args);
+            unlink($path) or die "unlink endpoint during first probe: $!";
+            $listener = $listen->();
+            return $runtime_port;
+        };
+        local $manager->{transport_auth_probe} = sub { push @seen, 'PING'; return 'disabled'; };
+        $transport = $manager->transport_status($account);
+        is_deeply(\@seen, ['CONFIG GET port'], 'do not open the replacement socket for another CLI query');
+        is_deeply([@{$transport}{qw(live_plaintext_port live_tls_port live_socket live_auth)}],
+            [('unknown') x 4], 'discard the first port reading when the socket changes between commands');
+    }
+    for my $change (qw(restart replace_socket)) {
+        local $manager->{transport_auth_probe} = sub {
+            if ($change eq 'restart') {
+                $invocation_id = 'e' x 32;
+            } else {
+                unlink($path) or die "unlink transport endpoint: $!";
+                my $replacement = $listen->();
+                $listener = $replacement;
+            }
+            return 'disabled';
+        };
+        $transport = $manager->transport_status($account);
+        is_deeply([@{$transport}{qw(live_plaintext_port live_tls_port live_socket live_auth)}],
+            [('unknown') x 4], "discard mixed transport observations after $change");
+        $invocation_id = 'a' x 32;
+    }
+    {
+        my $calls = scalar @transport_commands;
+        $invocation_id = '0' x 32;
+        $transport = $manager->transport_status($account);
+        is(scalar @transport_commands, $calls, 'skip runtime commands when service identity is unknown');
+        is($transport->{live_tls_port}, 'unknown', 'no TLS claim without a service identity');
+        $invocation_id = 'a' x 32;
+    }
     $runtime_port = "port\n6379\n";
     is($manager->transport_status($account)->{live_plaintext_port}, 'unexpected',
         'flag an unexpected running plaintext TCP port without returning its number');
@@ -1412,16 +1477,16 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
         'flag a running socket that differs from the verified manifest without exposing it');
     $runtime_socket = "unixsocket\n$data_instances/ormtest/redis.sock\n";
     my $commands_before_unsafe_socket = scalar(@transport_commands);
-    $socket_posture = 'unexpected';
+    chmod(0777, $path) or die "change transport fixture mode: $!";
     $transport = $manager->transport_status($account);
     is($transport->{live_socket}, 'unexpected', 'flag unsafe live socket type, owner, or mode');
     is($transport->{live_plaintext_port}, 'unknown', 'do not query a socket with an unexpected inode');
     is(scalar(@transport_commands), $commands_before_unsafe_socket,
         'unsafe socket metadata stops authenticated CLI probes');
-    $socket_posture = 'unknown';
+    unlink($path) or die "unlink transport socket fixture: $!";
     is($manager->transport_status($account)->{live_socket}, 'unknown',
         'missing socket metadata does not prove a private live socket');
-    $socket_posture = 'verified';
+    $listener = $listen->();
     $auth_mode = 'enabled';
     is($manager->transport_status($account)->{live_auth}, 'enabled',
         'classify a live AUTH requirement without reading or returning its secret');
@@ -1431,7 +1496,8 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
     $unit_state = 'inactive';
     $transport = $manager->transport_status($account);
     ok($transport->{success} && $transport->{service_state} eq 'stopped'
-        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_tls_port} eq 'unknown'
+        && $transport->{live_socket} eq 'unknown'
         && $transport->{live_auth} eq 'unknown',
         'a stopped service reports only saved configuration, not invented live exposure');
     $unit_state = 'active';
@@ -1439,7 +1505,8 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
     $auth_mode = 'disabled';
     $transport = $manager->transport_status($account);
     ok($transport->{success} && $transport->{service_state} eq 'stopped'
-        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_socket} eq 'unknown'
+        && $transport->{live_plaintext_port} eq 'unknown' && $transport->{live_tls_port} eq 'unknown'
+        && $transport->{live_socket} eq 'unknown'
         && $transport->{live_auth} eq 'unknown',
         'a running-to-stopped transition clears all live observations');
     $unit_state = 'active';
@@ -1469,6 +1536,30 @@ ok($manager->start($account)->{success}, 'start the instance again after config 
                 'removed or invalid instance state after probing fails closed');
         }
     }
+    {
+        my $manifest_path = $manager->_manifest_path($account->{name});
+        open(my $handle, '<', $manifest_path) or die "read transport manifest fixture: $!";
+        my $original = do { local $/; <$handle> };
+        close($handle) or die "close transport manifest fixture: $!";
+        my $valkey = JSON::PP->new->decode($original);
+        $valkey->{backend} = 'valkey';
+        local $manager->{binary_probe} = sub { return 1; };
+        my $write_fixture = sub {
+            open(my $output, '>', $manifest_path) or die "write transport manifest fixture: $!";
+            print {$output} $_[0];
+            close($output) or die "close transport manifest fixture: $!";
+        };
+        $write_fixture->(JSON::PP->new->canonical(1)->encode($valkey) . "\n");
+        @transport_commands = ();
+        $runtime_tls = "tls-port\n1\n";
+        $transport = $manager->transport_status($account);
+        $write_fixture->($original);
+        ok($transport->{live_tls_port} eq 'unexpected'
+            && $transport->{live_plaintext_port} eq 'disabled'
+            && $transport_commands[1][0] eq 'valkey', 'query TLS through the direct Valkey client');
+    }
+    close($listener) or die "close transport endpoint: $!";
+    unlink($path) or die "remove transport endpoint: $!";
 }
 {
     my @diagnostics_commands;
