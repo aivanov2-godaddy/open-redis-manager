@@ -33,7 +33,15 @@ An interrupted apply can leave an `.active` quarantine directory or an archived 
 
 The root-only broker offers an internal, read-only `fleet.backup.plan` candidate page for a future queued backup job. It scans no more than 10,000 names from the root-owned instance directory and checks at most 16 candidates per request. A candidate is returned only after the account directory, cPanel name and UID, resolver identity, ORM backend manifest, and effective package backup retention validate. The response includes candidate identity and package retention metadata, plus the total candidate count, names excluded as malformed, identities that could not be verified on this page, and the next offset. The package retention value is not a promise of the instance's effective retention, which can depend on its provisioned defaults and enforcement mode. It does not read Redis data or create snapshots. A malformed or symlinked account directory is not an eligible target.
 
-These pages are live reads. They do not form a stable whole-fleet inventory and do not establish that an instance is running, that it is still owned by the same account, or that a backup will succeed. An internal root-only job store and one-target-per-invocation worker exist in the repository, but no WHM whole-fleet action, scheduled run, or customer-facing job status exists yet. A complete job must seal its bounded target inventory, report discovered/eligible/skipped/completed/failed/unknown coverage, and recheck identity, manifest, running state, retention, locking, and rate limits immediately before each account operation. It must distinguish partial results from complete coverage. The [worker design](../design/fleet-backup-worker.md) records the remaining gates. Whole-fleet restore and EA Podman mutation are outside this scope. Issue [#428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428) remains open until WHM confirmation, tests, and disposable-host validation are complete.
+These pages are live reads. They cannot establish stable target identity or prove a backup will succeed. See the [worker design](../design/fleet-backup-worker.md) for the sealed inventory and per-account checks.
+
+### Reviewing whole-fleet receipts in WHM
+
+In root WHM, open **Whole-fleet backup jobs** and select **Check readiness and recent jobs**. The broker returns up to 16 recent receipts. Select **View status** to review counts and page through up to 16 account outcomes at a time. Refresh the current page to see newly recorded results. The receipt covers the sealed inventory only. Treat skipped, failed, unresolved and unscanned accounts as gaps.
+
+An active job, unresolved coverage or a full history of 16 terminal receipts blocks a new request. Preserve the queue for operator review. An unavailable history can also mean the queue has never been initialized. If a submission response was lost, retry only the same request ID and timestamp using the original form.
+
+The broker currently disables new whole-fleet submissions while worker scheduling and disposable-host validation remain outstanding under [#428](https://github.com/aivanov2-godaddy/open-redis-manager/issues/428). Selected-account backups and restores use the separate bounded controls above.
 
 ## Restore behavior
 

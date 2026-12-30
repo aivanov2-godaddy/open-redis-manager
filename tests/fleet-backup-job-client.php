@@ -78,6 +78,28 @@ $assert($client->fleetBackupJobStatus($jobId) === $reply
     && end($captured) === '{"job_id":"' . $jobId
         . '","offset":0,"operation":"fleet.backup.job.status","version":1}' . "\n",
     'status validates a fixed result and sends only opaque ID and offset');
+$partialPage = $reply;
+$reply['entries'] = [];
+$reply['next_offset'] = 0;
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject a continuation that never advances');
+$reply = $partialPage;
+$reply['total_rows'] = 2;
+$reply['next_offset'] = 1;
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject a short nonfinal page');
+$reply['entries'][] = $reply['entries'][0];
+$reply['next_offset'] = null;
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject duplicate account outcomes');
+$reply = $partialPage;
+$reply['state'] = 'complete';
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject complete status with missing receipts');
+$reply['counts']['skipped'] = 0;
+$reply['counts']['eligible'] = $reply['counts']['completed'] = 1;
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject a skipped account marked complete');
+$reply['entries'][0] = ['name' => 'ormfixture', 'state' => 'completed', 'reason' => 'none'];
+$assert($client->fleetBackupJobStatus($jobId) === $reply, 'accept reconciled completed coverage');
+$reply['counts']['unknown'] = 1;
+$assert($client->fleetBackupJobStatus($jobId) === null, 'reject complete status with unknown coverage');
+$reply = $partialPage;
 $reply['entries'][0]['private_path'] = '/private';
 $assert($client->fleetBackupJobStatus($jobId) === null,
     'status rejects extra account fields');
@@ -116,6 +138,9 @@ $reply = [
 $assert($client->fleetBackupJobHistory() === $reply
     && end($captured) === "{\"operation\":\"fleet.backup.job.history\",\"version\":1}\n",
     'history accepts one bounded fixed summary');
+$reply['jobs'][0]['state'] = 'complete';
+$assert($client->fleetBackupJobHistory() === null, 'reject complete history with skipped accounts');
+$reply['jobs'][0]['state'] = 'partial';
 $reply['jobs'][0]['request_id'] = $requestId;
 $assert($client->fleetBackupJobHistory() === null,
     'history rejects a leaked replay ID');

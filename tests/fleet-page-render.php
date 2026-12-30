@@ -40,6 +40,8 @@ namespace Orm\Cpanel {
         public static bool $jobCapabilitiesAvailable = true;
         public static bool $jobHistoryAvailable = false;
         public static bool $jobReady = false;
+        public static string $historyScenario = 'unresolved';
+        public static int $outcomeTotal = 2;
         public static bool $jobStatusAvailable = true;
         public static bool $jobSubmitAvailable = true;
         public static string $jobId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -57,19 +59,34 @@ namespace Orm\Cpanel {
         public function fleetBackupJobHistory(): ?array {
             self::$jobCalls[] = ['history'];
             if (!self::$jobHistoryAvailable) { return null; }
-            return ['success' => true, 'version' => 1, 'total_jobs' => 1, 'truncated' => false,
-                'jobs' => [['job_id' => self::$jobId, 'state' => 'partial', 'created' => 1764000000,
-                    'updated' => 1764000120, 'counts' => self::jobCounts()]]];
+            $jobs = [];
+            $count = self::$historyScenario === 'full' ? 16 : 1;
+            for ($i = 0; $i < $count; ++$i) {
+                $counts = self::jobCounts();
+                if (self::$historyScenario !== 'unresolved') {
+                    $counts['unknown'] = $counts['cap_exceeded'] = 0;
+                    $counts['completed'] = 2;
+                }
+                $jobs[] = ['job_id' => $i === 0 ? self::$jobId : sprintf('%032x', $i),
+                    'state' => match (self::$historyScenario) {
+                        'active' => 'running', 'unresolved' => 'unknown', default => 'partial',
+                    }, 'created' => 1764000000, 'updated' => 1764000120, 'counts' => $counts];
+            }
+            return ['success' => true, 'version' => 1, 'total_jobs' => $count, 'truncated' => false, 'jobs' => $jobs];
         }
         public function fleetBackupJobStatus(?string $jobId = null, int $offset = 0): ?array {
             self::$jobCalls[] = ['status', $jobId, $offset];
             if (!self::$jobStatusAvailable) { return null; }
+            $entries = [];
+            for ($pos = $offset; $pos < min($offset + 16, self::$outcomeTotal); ++$pos) {
+                $entries[] = ['name' => 'ormfixture' . ($pos + 1), 'state' => $pos === 1 ? 'unknown' : 'completed',
+                    'reason' => $pos === 1 ? 'private_internal' : 'none'];
+            }
             return ['success' => true, 'version' => 1, 'active' => false, 'job_id' => self::$jobId,
-                'state' => 'partial', 'created' => 1764000000, 'updated' => 1764000120,
-                'counts' => self::jobCounts(), 'entries' => [
-                    ['name' => 'ormfixture1', 'state' => 'completed', 'reason' => 'none'],
-                    ['name' => 'ormfixture2', 'state' => 'unknown', 'reason' => 'private_internal'],
-                ], 'offset' => $offset, 'next_offset' => null, 'total_rows' => 2];
+                'state' => self::$outcomeTotal === 0 ? 'complete' : 'unknown', 'created' => 1764000000, 'updated' => 1764000120,
+                'counts' => self::$outcomeTotal === 0 ? array_fill_keys(array_keys(self::jobCounts()), 0) : self::jobCounts(), 'entries' => $entries, 'offset' => $offset,
+                'next_offset' => $offset + 16 < self::$outcomeTotal ? $offset + 16 : null,
+                'total_rows' => self::$outcomeTotal];
         }
         public function submitFleetBackupJob(string $requestId, int $issuedAt): ?array {
             self::$jobCalls[] = ['submit', $requestId, $issuedAt];
@@ -413,6 +430,28 @@ namespace {
         && !str_contains($statusCard, 'private_internal'),
         'status renders counts and fixed reason labels without private broker reasons');
     \Orm\Cpanel\BrokerClient::$jobCalls = [];
+    \Orm\Cpanel\BrokerClient::$outcomeTotal = 33;
+    foreach ([0 => '1–16', 16 => '17–32', 32 => '33–33', 10000 => 'past the last account'] as $offset => $range) {
+        $outcomes = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.status',
+            'job_id' => \Orm\Cpanel\BrokerClient::$jobId, 'job_offset' => (string) $offset]);
+        $assert(str_contains($outcomes, $range)
+            && str_contains($outcomes, 'Previous account outcomes') === ($offset > 0 && $offset < 33)
+            && str_contains($outcomes, 'Next account outcomes') === ($offset < 32)
+            && str_contains($outcomes, 'First account outcomes') === ($offset > 16)
+            && preg_match('/name="job_offset" value="' . $offset . '">\s*<button type="submit">Refresh job status/', $outcomes) === 1
+            && ($offset === 0 || $offset >= 33 || preg_match('/name="job_offset" value="' . max(0, $offset - 16) . '">\s*<button type="submit">Previous account outcomes/', $outcomes) === 1)
+            && str_contains($outcomes, 'Refresh job status')
+            && !str_contains($outcomes, 'name="request_id"'), 'bounded outcome controls for offset ' . $offset);
+    }
+    \Orm\Cpanel\BrokerClient::$outcomeTotal = 0;
+    $emptyJob = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.status',
+        'job_id' => \Orm\Cpanel\BrokerClient::$jobId, 'job_offset' => '0']);
+    $assert(str_contains($emptyJob, 'This job produced no account backups')
+        && !str_contains($emptyJob, 'Every sealed eligible account')
+        && str_contains($emptyJob, 'No sealed account outcomes') && !str_contains($emptyJob, 'Next account outcomes'),
+        'empty inventory does not imply a successful job');
+    \Orm\Cpanel\BrokerClient::$outcomeTotal = 2;
+    \Orm\Cpanel\BrokerClient::$jobCalls = [];
     $badStatus = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.status',
         'job_id' => '../../etc/passwd', 'job_offset' => '0']);
     $assert(\Orm\Cpanel\BrokerClient::$jobCalls === []
@@ -432,6 +471,18 @@ namespace {
         'worker unavailable keeps even a crafted submit POST inert');
     \Orm\Cpanel\BrokerClient::$jobCalls = [];
     \Orm\Cpanel\BrokerClient::$jobReady = true;
+    foreach (['unresolved' => 'Unresolved backup coverage', 'active' => 'fleet backup job is active',
+        'full' => 'Backup history is full'] as $scenario => $notice) {
+        \Orm\Cpanel\BrokerClient::$historyScenario = $scenario;
+        $blocked = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+        $assert(str_contains($blocked, $notice) && !str_contains($blocked, 'name="request_id"'),
+            'prevent a fresh form for blocked history ' . $scenario);
+    }
+    \Orm\Cpanel\BrokerClient::$jobHistoryAvailable = false;
+    $missingHistory = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
+    $assert(!str_contains($missingHistory, 'name="request_id"'), 'unverified history cannot mint a new request');
+    \Orm\Cpanel\BrokerClient::$jobHistoryAvailable = true;
+    \Orm\Cpanel\BrokerClient::$historyScenario = 'settled';
     $ready = $render([], 'root', ['orm_action' => 'fleet.backup.jobs.history']);
     $assert(preg_match('/name="request_id" value="[a-f0-9]{32}"/', $ready) === 1
         && str_contains($ready, 'name="partial_results_possible" value="1" required'),
