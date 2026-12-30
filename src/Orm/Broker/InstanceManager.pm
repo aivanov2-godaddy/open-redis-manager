@@ -2994,10 +2994,15 @@ sub metrics {
     $sample->{ping_latency_us} = $ping_latency_us if defined($ping_latency_us);
     my $configGenerationAfter = $self->_config_generation($account, $manifest);
     my $processGenerationAfter = $self->_process_generation($account);
+    # Missing metadata leaves generation unverified. A known change means
+    # INFO and PING may describe different instances, so discard both.
+    return $self->_stale_metrics($account) // _failure('metrics_unavailable')
+        if (defined($configGeneration) && defined($configGenerationAfter)
+            && $configGeneration ne $configGenerationAfter)
+        || (defined($processGeneration) && defined($processGenerationAfter)
+            && $processGeneration ne $processGenerationAfter);
     my $generation = defined($configGeneration) && defined($configGenerationAfter)
         && defined($processGeneration) && defined($processGenerationAfter)
-        && $configGeneration eq $configGenerationAfter
-        && $processGeneration eq $processGenerationAfter
         ? { config_generation => $configGeneration, process_generation => $processGeneration }
         : undef;
     my $retained = $self->_write_metrics_snapshot($account, $sample, $generation);

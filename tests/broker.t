@@ -2468,6 +2468,40 @@ is_deeply([sort keys %{$generation_stale_metrics}], [sort qw(
 ok($generation_stale_metrics->{success} && $generation_stale_metrics->{stale}
     && $generation_stale_metrics->{retained},
     'serve the generation-bound snapshot through the public stale fallback');
+{
+    # Change one identity during PING, after INFO was parsed. Observe the
+    # writers directly since a same-second security sample could be skipped.
+    my @writes;
+    no warnings 'redefine';
+    local *Orm::Broker::InstanceManager::_write_metrics_snapshot = sub { push @writes, 'latest'; return 0 };
+    local *Orm::Broker::InstanceManager::_write_metrics_history = sub { push @writes, 'history'; return 0 };
+    local *Orm::Broker::InstanceManager::_write_security_metrics_snapshot = sub { push @writes, 'security'; return 0 };
+    for my $change ('invocation', 'config') {
+        local $manager->{latency_probe} = sub {
+            if ($change eq 'invocation') {
+                $invocation_id = 'b' x 32;
+            } else {
+                $manager->_atomic_write($config_path, $same_config, 0640, $<, $account->{gid})
+                    or die "replace config during probe: $!";
+            }
+            return 500;
+        };
+        is_deeply($manager->dispatch('instance.metrics', $account), $generation_stale_metrics,
+            "return only the saved public sample after a mid-probe $change change");
+        is_deeply(\@writes, [], "no snapshot, history or security write after a mid-probe $change change");
+    }
+}
+my $stable_metrics = $manager->dispatch('instance.metrics', $account);
+ok($stable_metrics->{success} && !$stable_metrics->{stale} && $stable_metrics->{retained}
+    && $stable_metrics->{ping_latency_us} == 1250
+    && $manager->fleet_usage($account)->{generation} eq 'verified',
+    'a stable follow-up probe publishes a fresh sample for the new generation');
+$invocation_id = '0' x 32;
+my $unsupported_metrics = $manager->dispatch('instance.metrics', $account);
+ok($unsupported_metrics->{success} && !$unsupported_metrics->{stale} && $unsupported_metrics->{retained}
+    && $manager->fleet_usage($account)->{generation} eq 'unknown',
+    'missing invocation metadata permits live metrics without generation verification');
+$invocation_id = 'a' x 32;
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
@@ -2493,6 +2527,16 @@ my $missing_fleet_usage = $manager->fleet_usage($account);
 ok($missing_fleet_usage->{state} eq 'unknown' && !defined($missing_fleet_usage->{connected_clients})
     && $missing_fleet_usage->{client_limit} == 100,
     'keep missing usage unknown while retaining validated configured limits');
+{
+    local $manager->{metrics_probe} = sub {
+        $invocation_id = 'b' x 32;
+        return $metrics_info;
+    };
+    is($manager->dispatch('instance.metrics', $account)->{error}, 'metrics_unavailable',
+        'discard an interrupted live sample when no saved sample exists');
+    ok(!-e $metrics_path, 'a crossed probe cannot create the first metrics snapshot');
+    $invocation_id = 'a' x 32;
+}
 ok($manager->_write_metrics_snapshot($account, {
     commands_per_second => 12, connected_clients => 3, keyspace_hits => 90, keyspace_misses => 10,
     memory_peak_bytes => 2097152, memory_used_bytes => 1048576, uptime_seconds => 3600,
