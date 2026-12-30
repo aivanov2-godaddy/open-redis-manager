@@ -34,6 +34,22 @@ sub _result {
 
 sub run {
     my ($self) = @_;
+    return $self->_admitted(sub { $self->_run_under_admission() });
+}
+
+sub initialize_queue {
+    my ($self) = @_;
+    return _result(0, 'none', 'unavailable') if @_ != 1;
+    return $self->_admitted(sub {
+        my ($ready, $state) = $self->{store}->initialize_empty_queue();
+        return _result(0, 'none', 'unavailable')
+            if !$ready || !defined($state) || $state ne 'ready';
+        return _result(1, 'none', 'initialized');
+    });
+}
+
+sub _admitted {
+    my ($self, $action) = @_;
     return _result(0, 'none', 'unavailable')
         if $^O ne 'linux' || $> != 0 || !defined($self->{store});
     # A manually started systemd one-shot must share the same admission fence
@@ -44,7 +60,7 @@ sub run {
     my $admission_fd = eval { fileno($admission) };
     return _result(0, 'none', 'unavailable')
         if $admission_failed || $@ || !defined($admission_fd);
-    my $result = eval { $self->_run_under_admission() };
+    my $result = eval { $action->() };
     my $failed = $@;
     my $closed = close($admission);
     return _result(0, 'none', 'unavailable')

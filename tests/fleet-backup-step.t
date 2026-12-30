@@ -142,18 +142,92 @@ my $admission_step = Orm::Broker::FleetBackupStepWorker->new(
     store => Local::StepStore->new({ id => $id, state => 'queued' }, 'valid'),
     names => $admission_stage, admission_call => $acquire,
 );
+my $setup_dir = File::Spec->catdir($base, 'initial');
+my $setup_store = Orm::Broker::FleetBackupJobStore->new(directory => $setup_dir);
+my $setup = Orm::Broker::FleetBackupStepWorker->new(store => $setup_store,
+    admission_call => $acquire, names => $admission_stage);
 open my $exclusive, '<', $lock_path or die 'could not open admission lock';
 flock($exclusive, LOCK_EX | LOCK_NB) or die 'could not hold exclusive admission';
 is($admission_step->run()->{outcome}, 'unavailable',
     'one-shot refuses to start while package mutation owns admission');
 is($admission_stage->{calls}, 0, 'occupied admission prevents all stage work');
+ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
+    'package admission prevents first-use initialization');
 flock($exclusive, LOCK_UN) or die 'could not release admission';
 open my $marker, '>', $marker_path or die 'could not create maintenance marker';
 close($marker);
 is($admission_step->run()->{outcome}, 'unavailable',
     'one-shot refuses a present maintenance marker');
 is($admission_stage->{calls}, 0, 'maintenance marker prevents all stage work');
+ok(!$setup->initialize_queue()->{success} && !-e $setup_dir,
+    'maintenance marker blocks queue creation before writes');
 unlink($marker_path) or die 'could not clear maintenance marker';
+ok(!$setup->initialize_queue('extra')->{success} && !-e $setup_dir,
+    'initialization rejects extra arguments');
+my $receipt = $setup->initialize_queue();
+is_deeply($receipt, { success => JSON::PP::true, stage => 'none', outcome => 'initialized' },
+    'explicit setup returns fixed success without a target');
+is($admission_stage->{calls}, 0, 'initialization never dispatches account work');
+is((stat($setup_dir))[2] & 07777, 0700, 'new queue is private');
+my $queue_lock = File::Spec->catfile($setup_dir, 'queue.lock');
+my $index = File::Spec->catfile($setup_dir, 'index.json');
+for my $file ($queue_lock, $index) {
+    my @st = lstat($file);
+    ok(@st && $st[3] == 1 && !$st[4] && !$st[5] && ($st[2] & 07777) == 0600,
+        'setup file has protected ownership and mode');
+}
+my $prior_inode = (stat($index))[1];
+my ($recent, $history_state) = $setup_store->list_recent();
+ok($history_state eq 'valid' && !$recent->{total_jobs} && !@{$recent->{jobs}},
+    'first history is audited empty');
+ok($setup->initialize_queue()->{success} && (stat($index))[1] == $prior_inode,
+    'second setup verifies empty state without rewriting it');
+is($setup->run()->{outcome}, 'idle', 'normal step sees the initialized queue as idle');
+open my $held_queue, '<', $queue_lock or die 'private queue lock missing';
+flock($held_queue, LOCK_EX | LOCK_NB) or die 'fixture queue contention';
+ok(!$setup->initialize_queue()->{success}, 'busy queue refuses setup');
+is(($setup_store->list_recent())[1], 'busy', 'read-only descriptor still takes an exclusive queue lock');
+close($held_queue);
+my ($first_job, $queue_state) = $setup_store->create_job('a' x 32, time());
+is($queue_state, 'valid', 'first request can enter the initialized queue');
+ok(!$setup->initialize_queue()->{success}, 'setup refuses active work');
+is(($setup_store->read_active())[0]{id}, $first_job->{id}, 'setup preserves active job');
+is(($setup_store->mark_inventory_unknown($first_job->{id}, 0))[1], 'valid', 'synthetic job settled');
+ok(!$setup->initialize_queue()->{success}, 'initialization refuses retained history');
+is(($setup_store->list_recent())[0]{jobs}[0]{job_id}, $first_job->{id}, 'terminal evidence is preserved');
+
+for my $fault (qw(directory_only lock_only index_only unsafe_parent symlink orphan fifo)) {
+    my $parent = File::Spec->catdir($base, $fault);
+    mkdir($parent, 0700) or die 'private parent unavailable';
+    my $leaf = File::Spec->catdir($parent, 'jobs');
+    my $fixture = Orm::Broker::FleetBackupJobStore->new(directory => $leaf);
+    if ($fault eq 'unsafe_parent') {
+        chmod(0777, $parent) or die 'could not set fixture mode';
+    } elsif ($fault eq 'fifo') {
+        require POSIX;
+        mkdir($leaf, 0700) or die 'private queue missing';
+        POSIX::mkfifo("$leaf/queue.lock", 0600) or die 'fixture fifo failed';
+    } elsif ($fault eq 'symlink') {
+        symlink($setup_dir, $leaf) or die 'fixture symlink failed';
+    } else {
+        mkdir($leaf, 0700) or die 'fixture setup failed';
+        if ($fault ne 'directory_only') {
+            my $name = $fault eq 'lock_only' ? 'queue.lock' : $fault eq 'index_only' ? 'index.json' : 'orphan';
+            sysopen(my $file, File::Spec->catfile($leaf, $name), O_WRONLY | O_CREAT | O_EXCL, 0600)
+                or die 'fixture file failed';
+            close($file);
+        }
+    }
+    local $SIG{ALRM} = sub { die 'unsafe lock blocked initialization' };
+    alarm(5);
+    my ($answer, $state) = $fixture->initialize_empty_queue();
+    alarm(0);
+    ok(!$answer && $state eq 'unsafe', "$fault refuses initialization");
+    ok(!-e "$leaf/queue.lock" && !-e "$leaf/index.json", "$fault leaves queue absent")
+        if $fault eq 'unsafe_parent' || $fault eq 'directory_only' || $fault eq 'orphan';
+    ok(!-e "$leaf/index.json", 'missing index is never rebuilt') if $fault eq 'lock_only';
+    ok(!-e "$leaf/queue.lock", 'missing lock is never recreated') if $fault eq 'index_only';
+}
 is($admission_step->run()->{outcome}, 'names_sealed',
     'one-shot advances after exclusive admission is released');
 ok(!$admission_stage->{exclusive_during_run},

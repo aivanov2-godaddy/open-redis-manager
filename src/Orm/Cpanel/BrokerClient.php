@@ -3159,6 +3159,21 @@ final class BrokerClient
         } catch (Throwable) {
             return null;
         }
+        // Associative decoding maps {} to [] and numeric object keys to
+        // list indexes. Preserve the wire distinction before trusting coverage.
+        if (is_array($decoded) && ($decoded['success'] ?? null) === true) {
+            $listField = match ($payload['operation']) {
+                'fleet.backup.job.history' => 'jobs',
+                'fleet.backup.job.status' => 'entries',
+                default => null,
+            };
+            if ($listField !== null && array_key_exists($listField, $decoded)) {
+                $wire = json_decode($response, false, 8);
+                if (!is_object($wire) || !is_array($wire->{$listField} ?? null)) {
+                    return null;
+                }
+            }
+        }
         return is_array($decoded) ? $decoded : null;
     }
 
