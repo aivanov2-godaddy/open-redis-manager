@@ -13,7 +13,7 @@ group=all
 selected_case=''
 if [[ $# -ne 0 ]]; then
     [[ $# -eq 2 && ( "$1" == --group || "$1" == --case ) ]] || {
-        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission] [--case rollback-link-kill-after-link]\n' "$0" >&2
+        printf 'Usage: %s [--group gates|interruptions|drift|absent-units|external|admission|terminal] [--case rollback-link-kill-after-link]\n' "$0" >&2
         exit 2
     }
     if [[ "$1" == --case ]]; then
@@ -25,7 +25,7 @@ if [[ $# -ne 0 ]]; then
     fi
 fi
 case "$group" in
-    all|gates|interruptions|drift|absent-units|external|admission) ;;
+    all|gates|interruptions|drift|absent-units|external|admission|terminal) ;;
     *) printf 'Unknown fixture group: %s\n' "$group" >&2; exit 2 ;;
 esac
 run_group() { [[ "$group" == all || "$group" == "$1" ]]; }
@@ -278,6 +278,7 @@ cat -- "$TEST_ROOT/appconfig-registered"
 SH
     cat >"$ORM_UNREGISTER_APPCONFIG" <<'SH'
 #!/usr/bin/env bash
+printf 'registration-write\n' >>"$TEST_CALLS"
 set -Eeuo pipefail
 [[ "$1" == open_redis_manager ]]
 printf '0\n' >"$TEST_ROOT/appconfig-registered"
@@ -290,6 +291,7 @@ if [[ "${TEST_KILL_AFTER_UNREGISTER:-0}" == 1 ]]; then kill -KILL "$PPID"; fi
 SH
     cat >"$ORM_REGISTER_APPCONFIG" <<'SH'
 #!/usr/bin/env bash
+printf 'registration-write\n' >>"$TEST_CALLS"
 set -Eeuo pipefail
 if [[ "$1" != "$ORM_APPCONFIG" ]]; then
     { cat -- "$1"; printf '\nname=open_redis_manager\n'; } >"$ORM_APPCONFIG"
@@ -304,6 +306,7 @@ printf 'restart-cpsrvd\n' >>"$TEST_CALLS"
 SH
     cat >"$ORM_MANAGE_HOOKS" <<'SH'
 #!/usr/bin/env bash
+[[ "$1" == list ]] || printf 'registration-write\n' >>"$TEST_CALLS"
 [[ "$1" == list ]] && printf 'Whostmgr:\n'
 SH
     chmod 0755 "$TEST_ROOT/bin/"*
@@ -373,6 +376,11 @@ orm_uninstall_transaction_store_ready() {
         my ($ready, $state) = Orm::Broker::FleetBackupJobStore->new(directory => $ARGV[0])->uninstall_readiness();
         exit(defined($ready) && $ready && ($state eq "ready" || $state eq "absent") ? 0 : 1);
     ' "$TEST_FLEET_JOBS"
+}
+eval "$(declare -f orm_uninstall_transaction_begin | sed '1s/orm_uninstall_transaction_begin/orm_uninstall_transaction_begin_real/')"
+orm_uninstall_transaction_begin() {
+    orm_uninstall_transaction_begin_real "$@" || return 1
+    if [[ "${TEST_KILL_AFTER_PREPARED:-0}" == 1 ]]; then kill -KILL "$BASHPID"; fi
 }
 eval "$(declare -f orm_uninstall_transaction_retire | sed '1s/orm_uninstall_transaction_retire/orm_uninstall_transaction_retire_real/')"
 orm_uninstall_transaction_retire() {
@@ -543,6 +551,77 @@ assert_restored() {
     [[ ! -e "$ORM_UPDATE_STATE_ROOT/uninstall-transaction" ]]
     assert_preserved
 }
+
+assert_admission() {
+    "$ORM_PERL" -I "$repo/src" -MOrm::Broker::Server -e '
+        my ($root, $expected) = @ARGV;
+        my $lease = Orm::Broker::Server::_acquire_maintenance_admission(
+            "$root/maintenance.lock", "$root/maintenance.json", 0, 0);
+        die "unexpected worker admission" unless defined($lease) == $expected;
+    ' "$ORM_UPDATE_STATE_ROOT" "$1"
+}
+
+assert_unmutated() {
+    if grep -Eq '^(stop|start|disable|enable|daemon-reload|registration-write|install-plugin|uninstall-plugin|restart-cpsrvd)( |$)' "$TEST_CALLS"; then
+        printf 'Verification replay mutated a registration or service.\n' >&2; exit 1
+    fi
+    [[ -f "$TEST_PLUGIN_STATE" && -f "$ORM_INSTALL_MANIFEST" ]]
+    [[ "$(cat "$TEST_ROOT/appconfig-registered")" == 1 ]]
+    [[ "$(package_identity)" == "$original_identity" ]]
+    assert_preserved
+}
+
+package_identity() {
+    stat -c '%d:%i:%z' -- "$ORM_INSTALL_MANIFEST" "$ORM_APPCONFIG" "$ORM_BROKER_UNIT" \
+        "$ORM_FLEET_BACKUP_STEP_TIMER" "$TEST_PLUGIN_STATE"
+}
+
+if run_group terminal; then
+checkpoint 'start terminal-retry'
+configure_case terminal-retry
+job_state complete
+before_digest="$(digest_tree)"
+original_identity="$(package_identity)"
+journal="$ORM_UPDATE_STATE_ROOT/uninstall-transaction/journal"
+status=0
+TEST_KILL_AFTER_PREPARED=1 bash "$TEST_ROOT/run-uninstaller.sh" >"$TEST_ROOT/out" 2>&1 || status=$?
+[[ "$status" == 137 ]] || { cat "$TEST_ROOT/out" >&2; exit 1; }
+grep -Fxq 'phase|prepared' "$journal"
+assert_unmutated
+assert_admission 0
+checkpoint 'passed prepared crash'
+
+status=0
+TEST_KILL_BEFORE_RETIRE=1 bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/recovery-out" 2>&1 || status=$?
+[[ "$status" == 137 ]] || { cat "$TEST_ROOT/recovery-out" >&2; exit 1; }
+grep -Fxq 'phase|restored-verified' "$journal"
+assert_unmutated
+assert_admission 0
+checkpoint 'passed restored-verified crash'
+
+# Do not replay a verified installation over a later administrator change.
+printf 'inactive\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
+if bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/drift-out" 2>&1; then
+    printf 'Recovery discarded a transaction after timer drift.\n' >&2; exit 1
+fi
+grep -q 'differs from its required baseline' "$TEST_ROOT/drift-out"
+grep -Fxq 'phase|restored-verified' "$journal"
+[[ "$(cat "$TEST_SYSTEMCTL_STATE.fleet-active")" == inactive ]]
+assert_unmutated
+assert_admission 0
+checkpoint 'passed terminal drift refusal'
+
+# A one-shot refused by the journal can legitimately end in failed.
+printf 'failed\n' >"$TEST_SYSTEMCTL_STATE.step-active"
+printf 'active\n' >"$TEST_SYSTEMCTL_STATE.fleet-active"
+bash "$TEST_ROOT/run-recovery.sh" --confirm >"$TEST_ROOT/retry-out" 2>&1 || {
+    cat "$TEST_ROOT/retry-out" >&2; exit 1;
+}
+assert_unmutated
+assert_restored
+assert_admission 1
+checkpoint 'passed terminal-retry'
+fi
 
 if run_group interruptions; then
 for fault in plugin reload unregister unregister-residue reinstall; do

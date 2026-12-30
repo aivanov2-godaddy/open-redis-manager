@@ -41,10 +41,16 @@ record() {
         "$workspace/inventory")" || return 1
     printf '%s\n' "$line"
 }
+# Only an interrupted mutation may leave originally present paths missing.
+# The terminal comparison also runs after a normal restore, before retirement.
+require_exact=0
 file_matches_snapshot_or_absent() {
     local target="$1" mode="$2" present="$3" digest="$4" metadata
     [[ ! -L "$target" ]] || return 1
-    [[ ! -e "$target" ]] && return 0
+    if [[ ! -e "$target" ]]; then
+        [[ "$present" == 0 || "$require_exact" == 0 ]]
+        return $?
+    fi
     [[ "$present" == 1 && -f "$target" ]] || return 1
     orm_safe_root_owned_parent_chain "$target" || return 1
     metadata="$(stat -c '%u:%g:%a:%h' -- "$target" 2>/dev/null)" || return 1
@@ -66,7 +72,7 @@ assert_whm_known() {
     orm_registration_state || state=$?
     [[ "$state" == 0 || "$state" == 1 ]] || return 1
     if [[ "${ORM_UNINSTALL_TX_BASELINE[whm_registered]}" == 1 ]]; then
-        [[ "$present" == 1 ]] || return 1
+        [[ "$present" == 1 && ( "$state" == 0 || "$require_exact" == 0 ) ]] || return 1
         if [[ "$state" == 0 ]]; then
             [[ -f "$ORM_APPCONFIG" ]] || return 1
             file_matches_snapshot_or_absent "$ORM_APPCONFIG" 600 1 "$digest" || return 1
@@ -84,11 +90,11 @@ assert_hooks_known() {
     local current=0
     orm_account_create_hook_state || current=$?
     [[ "$current" == 0 || "$current" == 1 ]] || return 1
-    [[ "${ORM_UNINSTALL_TX_BASELINE[create_hook]}" == 0 || "$current" == 1 ]] || return 1
+    [[ "$current" == "${ORM_UNINSTALL_TX_BASELINE[create_hook]}" || ( "$require_exact" == 0 && "$current" == 1 ) ]] || return 1
     current=0
     orm_account_remove_hook_state || current=$?
     [[ "$current" == 0 || "$current" == 1 ]] || return 1
-    [[ "${ORM_UNINSTALL_TX_BASELINE[remove_hook]}" == 0 || "$current" == 1 ]]
+    [[ "$current" == "${ORM_UNINSTALL_TX_BASELINE[remove_hook]}" || ( "$require_exact" == 0 && "$current" == 1 ) ]]
 }
 assert_targets_known() {
     local key source target mode present digest recorded_key extra
@@ -110,20 +116,43 @@ assert_targets_known() {
     [[ "$recorded_key" == install_manifest && -z "${extra:-}" ]] || return 1
     file_matches_snapshot_or_absent "$ORM_INSTALL_MANIFEST" 600 "$present" "$digest"
 }
-assert_absent_units_safe() {
-    local specification key path unit present digest
+assert_unit_states_known() {
+    local specification key path unit present digest baseline_key expected_active expected_enabled
     for specification in \
-        "fleet_backup_step_timer|$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer" \
-        "fleet_backup_step_service|$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service" \
-        "provider_events_timer|$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer" \
-        "provider_events_service|$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service" \
-        "podman_metrics_timer|$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer" \
-        "podman_metrics_service|$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service" \
-        "broker_unit|$ORM_BROKER_UNIT|orm-broker.service"; do
-        IFS='|' read -r key path unit <<<"$specification"
+        "fleet_backup_step_timer|$ORM_FLEET_BACKUP_STEP_TIMER|orm-fleet-backup-step.timer|fleet_timer" \
+        "fleet_backup_step_service|$ORM_FLEET_BACKUP_STEP_SERVICE|orm-fleet-backup-step.service|step" \
+        "provider_events_timer|$ORM_PROVIDER_EVENTS_TIMER|orm-provider-events.timer|provider_timer" \
+        "provider_events_service|$ORM_PROVIDER_EVENTS_SERVICE|orm-provider-events.service|provider_service" \
+        "podman_metrics_timer|$ORM_PODMAN_METRICS_TIMER|orm-podman-metrics.timer|podman_timer" \
+        "podman_metrics_service|$ORM_PODMAN_METRICS_SERVICE|orm-podman-metrics.service|podman_service" \
+        "broker_unit|$ORM_BROKER_UNIT|orm-broker.service|broker"; do
+        IFS='|' read -r key path unit baseline_key <<<"$specification"
         IFS='|' read -r present digest < <(record "$key") || return 1
+        if [[ "$require_exact" == 1 && "$baseline_key" != step && "$baseline_key" != broker ]]; then
+            [[ "$present" == "${ORM_UNINSTALL_TX_BASELINE[${baseline_key}_present]}" ]] || return 1
+        fi
         if [[ "$present" == 0 ]]; then
             orm_uninstall_transaction_absent_unit_safe "$unit" "$path" || return 1
+            continue
+        fi
+        [[ "$require_exact" == 1 ]] || continue
+        [[ "$("$ORM_SYSTEMCTL" show -p LoadState --value "$unit")" == loaded ]] || return 1
+        # The step has no recorded active baseline. A start refused by the
+        # retained transaction can leave an idle oneshot in the failed state.
+        if [[ "$baseline_key" == step ]]; then
+            case "$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)" in
+                inactive|failed) continue ;;
+                *) return 1 ;;
+            esac
+        fi
+        expected_active="${ORM_UNINSTALL_TX_BASELINE[${baseline_key}_active]}"
+        [[ "$("$ORM_SYSTEMCTL" is-active "$unit" 2>/dev/null || true)" == "$expected_active" ]] || return 1
+        if [[ "$unit" == *.timer || "$baseline_key" == broker ]]; then
+            expected_enabled="${ORM_UNINSTALL_TX_BASELINE[${baseline_key}_enabled]}"
+            [[ "$("$ORM_SYSTEMCTL" is-enabled "$unit" 2>/dev/null || true)" == "$expected_enabled" ]] || return 1
+        fi
+        if [[ "$baseline_key" == broker && "$expected_active" == active ]]; then
+            orm_wait_for_broker_socket || return 1
         fi
     done
 }
@@ -149,11 +178,16 @@ assert_fixed_unit_origins_safe() {
     done
 }
 
+# Neither phase needs another restore. Refuse drift before touching any
+# registration, unit or package file. Keep the durable fence on mismatch.
+case "$ORM_UNINSTALL_TX_PHASE" in
+    prepared|restored-verified) require_exact=1 ;;
+esac
 assert_targets_known || orm_die 'a package target or source release is unknown; no recovery mutation was made.'
 assert_external_known || orm_die 'cPanel Jupiter registration state is unknown; no recovery mutation was made.'
 assert_whm_known || orm_die 'WHM AppConfig state is unknown; no recovery mutation was made.'
 assert_hooks_known || orm_die 'account-hook registration state is unknown; no recovery mutation was made.'
-assert_absent_units_safe || orm_die 'a baseline-absent ORM unit is loaded or unsafe; no recovery mutation was made.'
+assert_unit_states_known || orm_die 'an ORM unit is unsafe or differs from its required baseline; no recovery mutation was made.'
 assert_fixed_unit_origins_safe || orm_die 'an ORM unit is loaded from an unknown systemd source; no recovery mutation was made.'
 if orm_active_instance_units_exist; then
     orm_die 'an ORM-managed instance unit is active; recovery is unsafe.'
@@ -165,6 +199,16 @@ orm_uninstall_transaction_store_ready || orm_die 'fleet backup Store state is ac
 step_active="$("$ORM_SYSTEMCTL" is-active orm-fleet-backup-step.service 2>/dev/null || true)"
 [[ "$step_active" == inactive || "$step_active" == failed || "$step_active" == not-found ]] \
     || orm_die 'the fleet backup step is not idle.'
+
+if [[ "$require_exact" == 1 ]]; then
+    if [[ "$ORM_UNINSTALL_TX_PHASE" == prepared ]]; then
+        orm_uninstall_transaction_write_phase restored-verified \
+            || orm_die 'could not record the unchanged installation.'
+    fi
+    orm_uninstall_transaction_retire || orm_die 'could not retire the verified installation.'
+    printf 'The original installation was verified and the interrupted transaction retired.\n'
+    exit 0
+fi
 
 orm_uninstall_transaction_write_phase restore-intent \
     || orm_die 'could not durably record uninstall recovery intent.'
@@ -183,7 +227,7 @@ for unit in orm-fleet-backup-step.timer orm-provider-events.timer orm-podman-met
 done
 orm_uninstall_transaction_store_ready || orm_die 'fleet backup Store changed during recovery.'
 assert_targets_known && assert_external_known && assert_whm_known && assert_hooks_known \
-    && assert_absent_units_safe \
+    && assert_unit_states_known \
     || orm_die 'package or registration state changed during recovery.'
 
 restore_saved_file() {
@@ -358,45 +402,10 @@ if [[ "$broker_present" == 1 ]]; then
         && "$("$ORM_SYSTEMCTL" is-active orm-broker.service 2>/dev/null || true)" == "${ORM_UNINSTALL_TX_BASELINE[broker_active]}" ]] \
         || orm_die 'broker did not return to its original state.'
 fi
+require_exact=1
 assert_targets_known && assert_external_known && assert_whm_known && assert_hooks_known \
-    && assert_absent_units_safe \
-    || orm_die 'restored package or registration failed final verification.'
-exec {inventory_fd}<"$workspace/inventory" || orm_die 'could not recheck uninstall inventory.'
-while IFS='|' read -r key source target mode; do
-    IFS='|' read -r recorded_key present digest extra <&"$inventory_fd" || orm_die 'uninstall inventory changed.'
-    if [[ "$present" == 1 ]]; then
-        [[ -f "$target" && ! -L "$target" \
-            && "$(stat -c '%u:%g:%a:%h' -- "$target")" == "0:0:$mode:1" \
-            && "$(sha256sum "$target" | awk '{print $1}')" == "$digest" ]] \
-            || orm_die "restored $key is missing or changed."
-    fi
-done <"$workspace/map"
-IFS='|' read -r recorded_key present digest extra <&"$inventory_fd" || orm_die 'manifest record changed.'
-exec {inventory_fd}<&-
-if [[ "$present" == 1 ]]; then
-    [[ -f "$ORM_INSTALL_MANIFEST" && ! -L "$ORM_INSTALL_MANIFEST" \
-        && "$(sha256sum "$ORM_INSTALL_MANIFEST" | awk '{print $1}')" == "$digest" ]] \
-        || orm_die 'restored install manifest is missing or changed.'
-fi
-for key in dynamicui_open_redis_manager dynamicui_group_orm_cache_control; do
-    IFS='|' read -r present digest < <(record "$key")
-    if [[ "$present" == 1 ]]; then
-        target="$ORM_CPANEL_ROOT/base/frontend/$ORM_CPanel_THEME/dynamicui/$key.conf"
-        [[ -f "$target" && ! -L "$target" \
-            && "$(sha256sum "$target" | awk '{print $1}')" == "$digest" ]] \
-            || orm_die 'cPanel registration was not completely restored.'
-    fi
-done
-for key in create_hook remove_hook; do
-    current=0
-    if [[ "$key" == create_hook ]]; then
-        orm_account_create_hook_state || current=$?
-    else
-        orm_account_remove_hook_state || current=$?
-    fi
-    [[ "$current" == "${ORM_UNINSTALL_TX_BASELINE[$key]}" ]] \
-        || orm_die 'account-hook registration was not restored.'
-done
+    && assert_unit_states_known && assert_fixed_unit_origins_safe \
+    || orm_die 'restored package, registration or service state failed final verification.'
 orm_uninstall_transaction_write_phase restored-verified \
     || orm_die 'restored state could not be durably recorded.'
 orm_uninstall_transaction_retire || orm_die 'could not retire restored uninstall transaction.'

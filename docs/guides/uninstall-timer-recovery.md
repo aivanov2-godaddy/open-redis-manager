@@ -10,6 +10,25 @@ sudo bash packaging/recover-uninstall.sh --confirm
 
 The command holds the lifecycle lock throughout recovery, takes exclusive broker admission for package changes and accepts only known original or absent package and registration state. Before controlling a fixed ORM unit, it verifies that systemd loaded the expected ORM unit path without foreign drop-ins. In-process rollback also refuses to overwrite a package target recreated with different bytes. Recovery restores exact saved bytes, cPanel and WHM registration, hooks, and service states. If the broker was active, recovery switches to shared admission so the listener can bind. Ordinary requests and fleet workers resume once verification succeeds and recovery retires the transaction. An automatic rollback can also restart the listener. Run the same recovery command to verify that rollback and reopen access. A workspace left incomplete before the first durable journal or an unknown cPanel/WHM state requires administrator review; do not remove its marker manually. This transaction does not copy or restore Redis/Valkey instance data or customer account data.
 
+### A snapshot completed before the crash
+
+If the last durable phase is `prepared`, uninstall saved its snapshot before
+stopping services. If it is `restored-verified`, recovery already verified
+the restoration. In either case run the same `--confirm` command from the
+original release. ORM rechecks the saved package and registration records,
+hook state, service origins, activity and timer enablement. An originally
+active broker must have a ready socket. The fleet queue must be safe and the
+backup step idle.
+
+When these checks pass, ORM retires the transaction without reinstalling the
+plugin or restarting services. A second interruption before retirement leaves
+the same checks available on the next retry. A missing file, changed timer
+or unverifiable registration keeps the journal and blocks ordinary requests.
+Review the discrepancy against the snapshot before retrying. Keep the
+transaction directory intact.
+
+### A verified removal
+
 A normal successful uninstall retires the transaction before allowing a fresh install. If power fails after the `removal-verified` phase, the same `--confirm` command checks that files and registrations are still absent and retires the workspace without reinstalling. The final retirement renames the verified workspace before deleting it. If that deletion is interrupted, the hidden residue does not block a fresh install; remove only that residue with the exact source release command:
 
 ```sh
