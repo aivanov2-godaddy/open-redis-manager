@@ -485,7 +485,7 @@ def verify_attestation(guest: str, head: str, tree: str) -> None:
 
 
 def require_commands() -> dict[str, str]:
-    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "systemd-run", "systemctl", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
+    for name in ("bash", "perl", "prove", "git", "php", "pre-commit", "systemd-analyze", "systemd-run", "systemctl", "busctl", "docker", "ps", "pgrep", "mountpoint", "flock", "timeout", "fallocate"):
         if not shutil.which(name):
             raise GateError(f"required disposable-guest tool missing: {name}")
     pre_commit_version = command("pre-commit identity", ["pre-commit", "--version"], announce=False).strip()
@@ -961,12 +961,18 @@ def fleet_timer_check(root: Path, service: list[str], lock: Path, marker: Path,
                                     "Result": "success" if success else "exit-code",
                                     "ExecMainStatus": "0" if success else "1"}:
                         raise GateError(f"fleet timer {phase}: wrong worker exit")
-                    trigger = command("fleet timer activation", [
-                        "systemctl", "show", timer, "--property=LastTriggerUSecMonotonic", "--value",
+                    # systemctl show formats monotonic values as durations on
+                    # some managers. Request the raw uint64 from the local bus.
+                    object_name = timer.replace("-", "_2d").replace(".", "_2e")
+                    reading = command("fleet timer activation", [
+                        "busctl", "--system", "get-property", "org.freedesktop.systemd1",
+                        f"/org/freedesktop/systemd1/unit/{object_name}",
+                        "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic",
                     ], timeout=10, announce=False).strip()
-                    if not trigger.isdecimal() or int(trigger) <= last_trigger:
+                    trigger = re.fullmatch(r"t ([1-9][0-9]{0,19})", reading)
+                    if not trigger or not last_trigger < int(trigger[1]) < 2**64:
                         raise GateError(f"fleet timer {phase}: no distinct manager activation")
-                    last_trigger = int(trigger)
+                    last_trigger = int(trigger[1])
                     if not success and queue_bytes() != initial:
                         raise GateError(f"fleet timer {phase}: denied activation mutated the queue")
                     print(f"PASS fleet timer {phase}", flush=True)

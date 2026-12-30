@@ -103,7 +103,7 @@ def fleet_timer_contract(state: dict) -> None:
     run = state["fleet_timer_check"]
     denied = b'{"outcome":"unavailable","stage":"none","success":false}\n'
     admitted = b'{"outcome":"names_sealed","stage":"names","success":true}\n'
-    for fault in ("none", "wrong-reply", "stale-trigger", "queue-write", "wrong-exit", "pending-job"):
+    for fault in ("none", "wrong-reply", "stale-trigger", "formatted-trigger", "queue-write", "wrong-exit", "pending-job"):
         launch = []
         stops = []
         ticks = iter([denied, denied * 2, denied * 2 + admitted])
@@ -122,8 +122,12 @@ def fleet_timer_contract(state: dict) -> None:
                 return "loaded" if launch and argv[-1].endswith(".timer") else ""
             elif argv[:2] == ["systemctl", "stop"]:
                 stops.append(argv[-1])
-            elif argv[:3] == ["systemctl", "show", f"{name}.timer"]:
-                return next(triggers)
+            elif argv[0] == "busctl":
+                expected = "/org/freedesktop/systemd1/unit/orm_2dqa_2dfleet_2d" + "a" * 32 + "_2etimer"
+                if argv != ["busctl", "--system", "get-property", "org.freedesktop.systemd1",
+                            expected, "org.freedesktop.systemd1.Timer", "LastTriggerUSecMonotonic"]:
+                    raise SystemExit("timer query escaped the generated unit")
+                return "5min 2s" if fault == "formatted-trigger" else f"t {next(triggers)}"
             elif argv[:3] == ["systemctl", "show", f"{name}.service"]:
                 if fault != "wrong-exit" and next(exits):
                     return "Result=exit-code\nExecMainStatus=1\nActiveState=failed\n"

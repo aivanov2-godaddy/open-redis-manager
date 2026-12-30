@@ -107,7 +107,7 @@ A merged PR or an empty GitHub checks list is not Linux evidence; record only
 the exact tree that actually ran.
 
 Install Python 3.12, `pre-commit==4.7.0`, Perl with `IO::Socket::SSL`, `prove`,
-Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `systemctl`, `ps`/`pgrep`,
+Git, Bash, `systemd-detect-virt`, `systemd-analyze`, `systemd-run`, `systemctl`, `busctl`, `systemctl`, `ps`/`pgrep`,
 `mountpoint`, `flock`, `timeout`, a local Docker Engine, and PHP CLI 8.1,
 8.4, and 8.5 with their test dependencies.
 Install the source-suite tools on system paths executable by `nobody`; its
@@ -187,7 +187,7 @@ pair. The first activation is relative to fixture startup (two seconds), so a
 fresh boot and a long-running guest exercise the same scenario. Subsequent
 starts use the packaged 15-second interval after each exit and one-second
 accuracy. The guest must support transient timers, append-mode standard
-output, and the monotonic timer trigger property. Allow about a minute for
+output, and the raw monotonic timer trigger from the local systemd bus. Allow about a minute for
 the three scheduled starts.
 
 The first two starts must exit with the worker's denial receipt and leave
