@@ -200,6 +200,20 @@ $podmanDetails = ConnectionDetails::forSocket('demo', '/home/demo/ea-podman.d/ea
 $assert(is_array($podmanDetails) && $podmanDetails['auth_configured'] === null
     && $podmanDetails['authentication'] === 'unix_socket_permissions_auth_unknown',
     'Redis Podman AUTH is unknown to ORM rather than reported disabled');
+$assert(str_contains($podmanDetails['php_example'], "getenv('ORM_REDIS_PASSWORD')")
+    && str_contains($podmanDetails['php_example'], 'Verify container AUTH')
+    && str_contains($podmanDetails['node_example'], 'process.env.ORM_REDIS_PASSWORD || undefined')
+    && str_contains($podmanDetails['python_example'], 'os.environ.get("ORM_REDIS_PASSWORD")')
+    && str_contains($podmanDetails['wordpress_example'], "getenv('ORM_REDIS_PASSWORD')"),
+    'unknown container AUTH permits an explicitly supplied password without assuming it is disabled');
+$assert(str_contains($podmanDetails['laravel_example'], 'Set REDIS_PASSWORD')
+    && str_contains($podmanDetails['drupal_example'], "getenv('ORM_REDIS_PASSWORD')")
+    && str_contains($podmanDetails['symfony_example'], 'If container AUTH is required')
+    && str_contains($podmanDetails['magento_values'], 'Verify container AUTH'),
+    'all framework guidance identifies unassessed container AUTH');
+$assert(!str_contains($details['python_example'], 'ORM_REDIS_PASSWORD')
+    && !str_contains($details['node_example'], 'ORM_REDIS_PASSWORD'),
+    'verified disabled AUTH does not require a password');
 $assert(str_contains($podmanDetails['litespeed_example'], 'Password: verify container AUTH')
     && !str_contains($podmanDetails['litespeed_example'], 'Password: leave blank')
     && !str_contains($podmanDetails['litespeed_example'], 'ORM_REDIS_PASSWORD'),
