@@ -26,6 +26,7 @@ The table describes the templates in `ConnectionDetails.php`. The [evidence matr
 | Joomla | Redis and Valkey, temporary Unix sockets, Joomla 5.4 development handler and PHP 8.5 CLI | Synthetic application stubs, exact commit and hashes in the [record](../validation/records/2026-12-01-joomla-cache-fixture.md). |
 | Symfony | Redis, temporary Unix socket, FrameworkBundle 6.4.51 and Cache 6.4.52 with PHP 8.5 | Isolated named-pool fixture, including wrong-password and timeout cases. [Record](../validation/records/2026-12-01-symfony-cache-socket.md). |
 | Python CLI | Redis and Valkey, temporary Unix sockets, CPython 3.12.16 and redis-py 6.4.0 | [30 client checks](../validation/records/2026-12-30-python-cache-socket.md) including incorrect and missing AUTH, a denied UID and a silent peer. Installed application runtime validation remains open. |
+| Node.js CLI | Redis and Valkey, temporary Unix sockets with Node.js 22.24.0 and redis 5.10.0 | [45 client checks](../validation/records/2026-12-30-node-cache-socket.md) including both AUTH modes, a different Unix user and a silent socket. Installed cPanel application tests are pending. |
 
 All other integration, backend and execution-mode combinations remain unverified by this matrix. Temporary sockets do not establish the behavior of an installed direct service or EA Podman container. Historical records apply only to their stated source and runtime. Revalidate changed helpers and the installed application, client, backend, handler and account identity before claiming support.
 

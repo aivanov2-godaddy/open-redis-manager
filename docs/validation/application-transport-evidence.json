@@ -48,6 +48,14 @@
       "backendMode": "temporary-unix-socket",
       "runtime": "CPython 3.12.16 and redis-py 6.4.0 on Linux",
       "record": "2026-12-30-python-cache-socket.md"
+    },
+    {
+      "integration": "nodejs",
+      "scope": "client-cli-only",
+      "backend": "redis-and-valkey",
+      "backendMode": "temporary-unix-socket",
+      "runtime": "Node.js 22.24.0 and redis 5.10.0 on Linux",
+      "record": "2026-12-30-node-cache-socket.md"
     }
   ]
 }
