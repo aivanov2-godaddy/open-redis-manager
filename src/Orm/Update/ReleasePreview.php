@@ -8,6 +8,9 @@ use Orm\Security\SessionRequestGuard;
 /** Runs the fixed, read-only signed-release preview for the WHM root operator. */
 final class ReleasePreview
 {
+    /** Bound both verified previews and the apply plan derived from them. */
+    public const MAX_FILE_ACTIONS = 256;
+
     private const PACKAGE_ROOT = '/usr/local/cpanel/3rdparty/orm';
     private const STAGED_ROOT = '/var/cpanel/orm/updates/staged';
     private const TRUSTED_KEY_ROOT = '/etc/orm/release-keys';
@@ -99,7 +102,7 @@ final class ReleasePreview
             || !is_array($preview['summary'] ?? null)
             || !is_array($preview['release'] ?? null)
             || !is_array($preview['fileActions'] ?? null)
-            || count($preview['fileActions']) > 100) {
+            || count($preview['fileActions']) > self::MAX_FILE_ACTIONS) {
             return ['ok' => false, 'message' => 'The signed-update verifier response did not meet ORM’s preview contract.'];
         }
 
