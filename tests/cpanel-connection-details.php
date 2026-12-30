@@ -124,6 +124,18 @@ $assert(str_contains($details['node_example'], 'socket: { path: "/var/lib/orm-in
     'node-redis snippet uses a Unix socket');
 $assert(str_contains($details['python_example'], "unix_socket_path='/var/lib/orm-instances/demo/redis.sock'"),
     'redis-py snippet uses a Unix socket');
+foreach ([false, true, null] as $auth) {
+    $example = ConnectionDetails::forSocket('demo', $details['socket_path'], $auth)['python_example'];
+    $assert(str_contains($example, 'socket_timeout=1.5, retry=Retry(NoBackoff(), 0)')
+        && str_contains($example, 'from redis.backoff import NoBackoff') && str_contains($example, 'from redis.retry import Retry')
+        && !str_contains($example, 'host=') && !str_contains($example, 'port='),
+        'bound redis-py reply waits and disable retries without a TCP fallback');
+    $assert(str_contains($example, 'except redis.exceptions.RedisError:')
+        && str_contains($example, 'raise RuntimeError("Cache connection or authentication failed.") from None')
+        && !str_contains($example, 'print('), 'hide raw socket failures when testing a connection');
+    $assert(str_contains($example, 'if not os.environ.get("ORM_REDIS_PASSWORD")') === ($auth === true),
+        'require an environment secret before connecting only when AUTH is known on');
+}
 $assert(!str_contains($details['node_example'], 'password') && !str_contains($details['python_example'], 'password'),
     'Node and Python snippets contain no password');
 $assert(str_contains($details['wordpress_example'], "WP_REDIS_SCHEME', 'unix'")

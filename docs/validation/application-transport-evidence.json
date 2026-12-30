@@ -40,6 +40,14 @@
       "backendMode": "temporary-unix-socket",
       "runtime": "Symfony FrameworkBundle 6.4.51, Cache 6.4.52, PHP 8.5 with PhpRedis",
       "record": "2026-12-01-symfony-cache-socket.md"
+    },
+    {
+      "integration": "python",
+      "scope": "client-cli-only",
+      "backend": "redis-and-valkey",
+      "backendMode": "temporary-unix-socket",
+      "runtime": "CPython 3.12.16 and redis-py 6.4.0 on Linux",
+      "record": "2026-12-30-python-cache-socket.md"
     }
   ]
 }
