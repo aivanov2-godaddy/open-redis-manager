@@ -3127,6 +3127,15 @@ final class BrokerClient
         return $counts['cap_exceeded'] <= 1 && $counts['in_progress'] <= 1;
     }
 
+    /** @param array<string,int> $counts */
+    private static function fleetJobCoverageComplete(array $counts): bool
+    {
+        return $counts['discovered'] === $counts['eligible'] && $counts['eligible'] === $counts['completed']
+            && $counts['skipped'] === 0 && $counts['unknown'] === 0 && $counts['pending'] === 0
+            && $counts['failed'] === 0 && $counts['in_progress'] === 0 && $counts['malformed'] === 0
+            && $counts['cap_exceeded'] === 0;
+    }
+
     /** @param list<string> $errors */
     private static function fleetJobFailure(mixed $reply, array $errors): bool
     {
@@ -3222,9 +3231,9 @@ final class BrokerClient
             || !is_int($reply['total_rows'] ?? null) || $reply['total_rows'] < 0
             || $reply['total_rows'] > 10000
             || !is_array($reply['entries'] ?? null) || !array_is_list($reply['entries'])
-            || count($reply['entries']) > 16
-            || ($offset <= $reply['total_rows'] && $offset + count($reply['entries']) > $reply['total_rows'])
-            || ($offset > $reply['total_rows'] && $reply['entries'] !== [])) {
+            || count($reply['entries']) !== min(16, max(0, $reply['total_rows'] - $offset))
+            || ($reply['state'] === 'complete' && (!self::fleetJobCoverageComplete($reply['counts'])
+                || $reply['counts']['completed'] !== $reply['total_rows']))) {
             return null;
         }
         $next = $offset + count($reply['entries']) < $reply['total_rows']
@@ -3232,14 +3241,18 @@ final class BrokerClient
         if (($reply['next_offset'] ?? null) !== $next) {
             return null;
         }
+        $seen = [];
         foreach ($reply['entries'] as $entry) {
             if (!is_array($entry) || !self::fleetJobKeys($entry, ['name', 'state', 'reason'])
                 || !is_string($entry['name']) || preg_match('/\A[a-zA-Z0-9_-]{1,16}\z/', $entry['name']) !== 1
                 || !is_string($entry['state']) || !in_array($entry['state'],
                     ['pending', 'in_progress', 'completed', 'failed', 'skipped', 'unknown'], true)
+                || isset($seen[$entry['name']])
+                || ($reply['state'] === 'complete' && ($entry['state'] !== 'completed' || $entry['reason'] !== 'none'))
                 || !is_string($entry['reason']) || preg_match('/\A[a-z_]{1,32}\z/', $entry['reason']) !== 1) {
                 return null;
             }
+            $seen[$entry['name']] = true;
         }
         return $reply;
     }
@@ -3270,7 +3283,8 @@ final class BrokerClient
                 || !self::fleetJobTime($job['created'] ?? null)
                 || !self::fleetJobTime($job['updated'] ?? null)
                 || $job['updated'] < $job['created']
-                || !self::fleetJobCounts($job['counts'] ?? null)) {
+                || !self::fleetJobCounts($job['counts'] ?? null)
+                || ($job['state'] === 'complete' && !self::fleetJobCoverageComplete($job['counts']))) {
                 return null;
             }
             $seen[$job['job_id']] = true;

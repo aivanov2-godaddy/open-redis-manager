@@ -86,6 +86,7 @@ $fleetPageUrl = static function (int $offset) use ($fleetSearchMode, $fleetQuery
 };
 $fleetJobCapabilities = null;
 $fleetJobHistory = null;
+$fleetJobBlocker = null;
 $fleetJobStatus = null;
 $fleetJobSubmit = null;
 $fleetJobMessage = null;
@@ -112,6 +113,26 @@ if ($fleetJobPost) {
         } else {
             $fleetJobCapabilities = $fleetClient->fleetBackupJobCapabilities();
             $fleetJobHistory = $fleetClient->fleetBackupJobHistory();
+            // Mirror the store's new-request checks for the displayed history only.
+            // Submission must still allow an exact replay of an uncertain request.
+            if (($fleetJobHistory['success'] ?? false) !== true) {
+                $fleetJobBlocker = 'Refresh job history before starting a new backup.';
+            } else {
+                foreach ($fleetJobHistory['jobs'] as $receipt) {
+                    if (!in_array($receipt['state'], ['complete', 'partial', 'unknown'], true)) {
+                        $fleetJobBlocker = 'A fleet backup job is active. Check its status before starting another job.';
+                        break;
+                    }
+                    if ($receipt['state'] === 'unknown' || $receipt['counts']['unknown'] > 0
+                        || $receipt['counts']['cap_exceeded'] > 0 || $receipt['counts']['pending'] > 0) {
+                        $fleetJobBlocker = 'Unresolved backup coverage blocks new jobs. Review the affected receipts before proceeding.';
+                        break;
+                    }
+                }
+                if ($fleetJobBlocker === null && $fleetJobHistory['total_jobs'] >= 16) {
+                    $fleetJobBlocker = 'Backup history is full. Preserve the 16 retained receipts for operator review. New jobs are blocked.';
+                }
+            }
             if (($fleetJobCapabilities['success'] ?? false) !== true) {
                 $fleetJobMessage = ['type' => 'error', 'text' => 'The backup worker readiness could not be verified. Submitting a job is unavailable.'];
             } elseif (($fleetJobHistory['success'] ?? false) !== true) {
@@ -167,7 +188,7 @@ if ($fleetJobPost) {
 }
 if (($fleetJobCapabilities['success'] ?? false) === true
     && ($fleetJobCapabilities['submit_ready'] ?? false) === true
-    && $fleetJobSubmit === null && $fleetJobRequestId === null) {
+    && $fleetJobBlocker === null && $fleetJobSubmit === null && $fleetJobRequestId === null) {
     try {
         $fleetJobRequestId = bin2hex(random_bytes(16));
         $fleetJobIssuedAt = time();
@@ -2207,6 +2228,9 @@ WHM::header('Open Redis Manager', 0, 0);
         </div>
         <?php if (($fleetJobHistory['success'] ?? false) === true): ?>
           <h4>Recent job receipts</h4>
+          <?php if ($fleetJobBlocker !== null): ?>
+            <p class="orm-job-warning" role="status"><?= htmlspecialchars($fleetJobBlocker, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></p>
+          <?php endif; ?>
           <?php if ($fleetJobHistory['jobs'] === []): ?><p>No retained jobs were found in this initialized queue. This does not cover earlier releases or another host.</p><?php else: ?>
             <div class="orm-job-table-wrap"><table><thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Coverage</th><th scope="col">Updated (UTC)</th><th scope="col">Details</th></tr></thead><tbody>
               <?php foreach ($fleetJobHistory['jobs'] as $job): ?>
@@ -2244,7 +2268,9 @@ WHM::header('Open Redis Manager', 0, 0);
               <div><dt><?= $countLabel ?></dt><dd><?= (int) $jobCounts[$countKey] ?></dd></div>
             <?php endforeach; ?>
           </dl>
-          <?php if ($fleetJobStatus['state'] !== 'complete' || $jobCounts['skipped'] > 0
+          <?php if ($fleetJobStatus['state'] === 'complete' && $jobCounts['discovered'] === 0): ?>
+            <p role="status">The sealed inventory was empty. This job produced no account backups.</p>
+          <?php elseif ($fleetJobStatus['state'] !== 'complete' || $jobCounts['skipped'] > 0
               || $jobCounts['failed'] > 0 || $jobCounts['unknown'] > 0
               || $jobCounts['pending'] > 0 || $jobCounts['in_progress'] > 0
               || $jobCounts['malformed'] > 0 || $jobCounts['cap_exceeded'] > 0
@@ -2255,10 +2281,39 @@ WHM::header('Open Redis Manager', 0, 0);
               <?php foreach ($fleetJobStatus['entries'] as $jobEntry): ?><tr><th scope="row"><code><?= htmlspecialchars($jobEntry['name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></code></th><td><?= htmlspecialchars(ucfirst(str_replace('_', ' ', $jobEntry['state'])), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td><td><?= htmlspecialchars($jobReasonLabels[$jobEntry['reason']] ?? 'Reason unavailable', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td></tr><?php endforeach; ?>
             </tbody></table></div>
           <?php endif; ?>
-          <?php if ($fleetJobStatus['next_offset'] !== null): ?>
-            <form method="post" class="orm-job-actions"><input type="hidden" name="orm_action" value="fleet.backup.jobs.status"><input type="hidden" name="job_id" value="<?= htmlspecialchars($fleetJobStatus['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"><input type="hidden" name="job_offset" value="<?= (int) $fleetJobStatus['next_offset'] ?>"><button type="submit">Next account outcomes</button></form>
+          <?php
+            $outcomeOffset = $fleetJobStatus['offset'];
+            $outcomeTotal = $fleetJobStatus['total_rows'];
+            $outcomeCount = count($fleetJobStatus['entries']);
+            $outcomePages = [];
+            if ($outcomeOffset > 16 || ($outcomeOffset > 0 && $outcomeCount === 0)) {
+                $outcomePages['First account outcomes'] = 0;
+            }
+            if ($outcomeOffset > 0 && $outcomeCount > 0) {
+                $outcomePages['Previous account outcomes'] = max(0, $outcomeOffset - 16);
+            }
+            $outcomePages['Refresh job status'] = $outcomeOffset;
+            if ($fleetJobStatus['next_offset'] !== null) {
+                $outcomePages['Next account outcomes'] = $fleetJobStatus['next_offset'];
+            }
+          ?>
+          <?php if ($outcomeCount > 0): ?>
+            <p>Showing account outcomes <?= $outcomeOffset + 1 ?>–<?= $outcomeOffset + $outcomeCount ?> of <?= $outcomeTotal ?>.</p>
+          <?php elseif ($outcomeTotal > 0): ?>
+            <p role="status">This page is past the last account. Return to the first page to review the job.</p>
+          <?php else: ?>
+            <p role="status">No sealed account outcomes are available for this job.</p>
           <?php endif; ?>
-          <p>Showing <?= count($fleetJobStatus['entries']) ?> of <?= (int) $fleetJobStatus['total_rows'] ?> sealed account outcomes on this page.</p>
+          <nav class="orm-job-actions" aria-label="Fleet backup account outcomes">
+            <?php foreach ($outcomePages as $label => $pageOffset): ?>
+              <form method="post">
+                <input type="hidden" name="orm_action" value="fleet.backup.jobs.status">
+                <input type="hidden" name="job_id" value="<?= htmlspecialchars($fleetJobStatus['job_id'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+                <input type="hidden" name="job_offset" value="<?= (int) $pageOffset ?>">
+                <button type="submit"><?= htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></button>
+              </form>
+            <?php endforeach; ?>
+          </nav>
         <?php endif; ?>
       </section>
       <?php endif; ?>
