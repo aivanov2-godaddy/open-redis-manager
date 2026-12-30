@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "directTransport": "unix",
+  "directTcpEnabled": false,
+  "podmanTransport": "socket-template-only",
+  "podmanAuth": "unknown",
+  "integrations": [
+    {"id": "php", "helper": "php_example", "guide": "php.md"},
+    {"id": "wordpress", "helper": "wordpress_example", "guide": "wordpress.md"},
+    {"id": "litespeed-cache", "helper": "litespeed_example", "guide": "litespeed-cache.md"},
+    {"id": "joomla", "helper": "joomla_example", "guide": "joomla.md"},
+    {"id": "laravel", "helper": "laravel_example", "guide": "laravel.md"},
+    {"id": "drupal", "helper": "drupal_example", "guide": "drupal.md"},
+    {"id": "symfony", "helper": "symfony_example", "guide": "symfony.md"},
+    {"id": "magento", "helper": "magento_values", "guide": "magento.md"},
+    {"id": "nodejs", "helper": "node_example", "guide": "nodejs.md"},
+    {"id": "python", "helper": "python_example", "guide": "python.md"}
+  ],
+  "evidence": [
+    {
+      "integration": "php",
+      "scope": "client-cli-only",
+      "backend": "redis",
+      "backendMode": "ea-podman",
+      "runtime": "EasyApache PHP 8.5 CLI with PhpRedis",
+      "record": "2026-11-17-ea-podman-phpredis-smoke.md"
+    },
+    {
+      "integration": "joomla",
+      "scope": "isolated-handler-fixture",
+      "backend": "redis-and-valkey",
+      "backendMode": "temporary-unix-socket",
+      "runtime": "Joomla 5.4 development handler at recorded commit, PHP 8.5 CLI with PhpRedis",
+      "record": "2026-12-01-joomla-cache-fixture.md"
+    },
+    {
+      "integration": "symfony",
+      "scope": "isolated-cache-fixture",
+      "backend": "redis",
+      "backendMode": "temporary-unix-socket",
+      "runtime": "Symfony FrameworkBundle 6.4.51, Cache 6.4.52, PHP 8.5 with PhpRedis",
+      "record": "2026-12-01-symfony-cache-socket.md"
+    }
+  ]
+}
