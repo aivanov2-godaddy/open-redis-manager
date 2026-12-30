@@ -130,14 +130,56 @@ PHP;
             '__SOCKET_PATH__' => var_export($socketPath, true),
             '__AUTH_MODE__' => var_export($authConfigured === null ? 'unknown' : ($authConfigured ? 'required' : 'off'), true),
         ]);
-        $nodeExample = ($authConfigured === null ? "// Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n" : '')
-            . "import { createClient } from 'redis';\n"
-            . 'const client = createClient({ socket: { path: '
-            . json_encode($socketPath, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)
-            . ' }' . ($authConfigured === true ? ', password: process.env.ORM_REDIS_PASSWORD'
-                : ($authConfigured === null ? ', password: process.env.ORM_REDIS_PASSWORD || undefined' : ''))
-            . " });\n"
-            . "await client.connect();\n";
+        $nodeExample = <<<'JS'
+// ES module for redis@5.10.0
+import { createClient } from 'redis';
+
+try {
+__GUARD__  const client = createClient({
+    socket: {
+      path: __SOCKET_PATH__,
+      connectTimeout: 1500,
+      socketTimeout: 1500,
+      reconnectStrategy: false,
+    },
+    database: 0,
+__PASSWORD__    disableOfflineQueue: true,
+    commandOptions: { timeout: 1500 },
+  });
+  // Handle error events without logging client details. Check the actual reply.
+  client.on('error', () => {});
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(reject, 3000);
+    });
+    const check = async () => {
+      await client.connect();
+      return client.ping();
+    };
+    if (await Promise.race([check(), deadline]) !== 'PONG') throw new Error();
+  } finally {
+    clearTimeout(timer);
+    if (client.isOpen) client.destroy();
+  }
+} catch {
+  console.error('Cache connection or authentication failed.');
+  process.exitCode = 1;
+}
+JS;
+        $nodeExample = strtr($nodeExample, [
+            '__SOCKET_PATH__' => json_encode($socketPath, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            '__GUARD__' => match ($authConfigured) {
+                true => "  if (!process.env.ORM_REDIS_PASSWORD) throw new Error();\n",
+                null => "  // Verify container AUTH first. Supply a protected password only if required.\n",
+                false => '',
+            },
+            '__PASSWORD__' => match ($authConfigured) {
+                true => "    password: process.env.ORM_REDIS_PASSWORD,\n",
+                null => "    password: process.env.ORM_REDIS_PASSWORD || undefined,\n",
+                false => '',
+            },
+        ]);
         $pythonExample = ($authConfigured === null ? "# Verify container AUTH first. Set ORM_REDIS_PASSWORD only if required.\n" : '')
             . ($authConfigured !== false ? "import os\n" : '') . "import redis\nfrom redis.backoff import NoBackoff\nfrom redis.retry import Retry\n\n"
             . ($authConfigured === true ? "if not os.environ.get(\"ORM_REDIS_PASSWORD\"):\n"

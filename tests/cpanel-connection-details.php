@@ -120,8 +120,46 @@ $assert(str_contains($details['php_example'], "->connect('/var/lib/orm-instances
 $assert(str_contains($details['php_example'], '$redis->select(0);'), 'PhpRedis snippet selects database zero');
 $assert(!str_contains($details['php_example'], 'password') && !str_contains($details['php_example'], 'tcp://'),
     'snippet contains no password or TCP endpoint');
-$assert(str_contains($details['node_example'], 'socket: { path: "/var/lib/orm-instances/demo/redis.sock" }'),
-    'node-redis snippet uses a Unix socket');
+$assert(str_contains($details['node_example'], 'path: "/var/lib/orm-instances/demo/redis.sock"'),
+    'node-redis snippet uses the selected Unix socket');
+$guide = file_get_contents(dirname(__DIR__) . '/docs/guides/applications/nodejs.md');
+$assert(is_string($guide) && preg_match('/\x60{3}js\R(.*?)\R\x60{3}/s', $guide, $match) === 1,
+    'provide a standalone Node.js module in the application guide');
+$nodeExamples = [$match[1]];
+foreach ([false, true, null] as $auth) {
+    $example = ConnectionDetails::forSocket('demo', $details['socket_path'], $auth)['node_example'];
+    $guard = strpos($example, 'if (!process.env.ORM_REDIS_PASSWORD)');
+    $assert(($guard !== false) === ($auth === true)
+        && ($guard === false || $guard < strpos($example, 'createClient({')),
+        'check known required AUTH before constructing the Node client');
+    $assert(str_contains($example, 'process.env.ORM_REDIS_PASSWORD || undefined') === ($auth === null),
+        'permit optional credentials only for unknown container AUTH');
+    $nodeExamples[] = $example;
+}
+$assert(str_contains($match[1], "path?.startsWith('/')")
+    && str_contains($match[1], "auth === 'off' ? undefined")
+    && str_contains($match[1], "auth === 'required' && !password"),
+    'the standalone guide requires a Unix path and respects explicit AUTH settings');
+foreach ($nodeExamples as $example) {
+    $assert(str_contains($example, "import { createClient } from 'redis';")
+        && str_contains($example, 'socket: {') && str_contains($example, 'database: 0')
+        && !str_contains($example, 'host:') && !str_contains($example, 'port:') && !str_contains($example, 'url:'),
+        'use named ES module import and database zero without a TCP fallback');
+    $assert(str_contains($example, 'connectTimeout: 1500') && str_contains($example, 'socketTimeout: 1500')
+        && str_contains($example, 'commandOptions: { timeout: 1500 }')
+        && str_contains($example, 'reconnectStrategy: false') && str_contains($example, 'disableOfflineQueue: true')
+        && str_contains($example, 'setTimeout(reject, 3000)') && str_contains($example, 'clearTimeout(timer)'),
+        'limit connection, idle and command waits and disable retries and offline queuing');
+    $listener = strpos($example, "client.on('error', () => {})");
+    $assert($listener !== false && $listener < strpos($example, 'await client.connect()')
+        && str_contains($example, 'return client.ping()')
+        && str_contains($example, "Promise.race([check(), deadline]) !== 'PONG'")
+        && str_contains($example, 'if (client.isOpen) client.destroy()'),
+        'handle client events before connecting, require PONG and close the one-shot probe');
+    $assert(str_contains($example, "console.error('Cache connection or authentication failed.');")
+        && substr_count($example, 'console.') === 1 && str_contains($example, 'process.exitCode = 1;')
+        && str_contains($example, '} catch {'), 'emit a single static failure without client error details');
+}
 $assert(str_contains($details['python_example'], "unix_socket_path='/var/lib/orm-instances/demo/redis.sock'"),
     'redis-py snippet uses a Unix socket');
 foreach ([false, true, null] as $auth) {
