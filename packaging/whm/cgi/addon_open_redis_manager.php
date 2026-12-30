@@ -2670,8 +2670,8 @@ WHM::header('Open Redis Manager', 0, 0);
             <tr>
               <th scope="row"><?= htmlspecialchars($backend['label'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></th>
               <td><?= htmlspecialchars($backend['server_binary'] !== null
-                ? (string)$backend['server_binary'] . ($backend['client_binary'] === null ? ' · matching CLI missing' : '')
-                : ($backend['client_binary'] !== null ? 'CLI found · server missing' : 'Not detected in known paths'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
+                ? (string)$backend['server_binary'] . ($backend['client_binary'] === null ? ' · matching CLI unavailable' : '')
+                : ($backend['client_binary'] !== null ? 'CLI found · server unavailable' : 'No verified executable found'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
               <td><?= htmlspecialchars($backend['version'] ?? 'Unknown', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
               <td><?= htmlspecialchars($backend['service']['status'] . ($backend['service']['unit'] ? ' · ' . $backend['service']['unit'] : ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></td>
               <td><?php if (!$rootAuthorized): ?>Root-only aggregate<?php elseif ($fleetSummary === null): ?>Load root fleet summary<?php elseif (!is_array($fleetSummary['backend_counts'] ?? null)): ?>Not reported by this broker<?php else: ?><?= number_format($fleetSummary['backend_counts'][$backend['id']] ?? 0) ?><?php endif; ?></td>
@@ -2679,7 +2679,7 @@ WHM::header('Open Redis Manager', 0, 0);
           <?php endforeach; ?>
         </tbody>
       </table>
-      <p>Discovery checks common fixed paths and systemd units. A missing match does not prove that a backend is absent.</p>
+      <p>ORM checks fixed paths for a server and matching CLI. Both files and their parent directories must be root-owned, free of symlinks, and protected against group and public writes. Check the package installation and permissions if either file is unavailable.</p>
       <?php if ($rootAuthorized): ?>
       <section aria-labelledby="orm-native-install-title">
         <h3 id="orm-native-install-title">Install the native Valkey package</h3>

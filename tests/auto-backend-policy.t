@@ -43,7 +43,8 @@ is_deeply(Orm::Broker::AutoBackendResolver->new(rows => [$row], evidence_probe =
     { status => 'unknown', reason => 'discovery_unavailable' },
     'a matrix row without trusted live evidence cannot select a backend');
 is_deeply($resolve->([$row], $evidence),
-    { status => 'ready', reason => 'reviewed_host_package_pair', row_id => 'synthetic-redis-1', backend => 'redis' },
+    { status => 'ready', reason => 'reviewed_host_package_pair', row_id => 'synthetic-redis-1', backend => 'redis',
+        server_binary => $row->{server_binary}, client_binary => $row->{client_binary} },
     'one exact synthetic host, package, server and CLI pair resolves');
 is($resolve->([$row], { %{$evidence}, observed_at => $now - 6 })->{status}, 'unknown',
     'stale discovery is unknown');
@@ -130,6 +131,21 @@ my $manager = Orm::Broker::InstanceManager->new(
 is_deeply($manager->provider_backend_status(),
     { mode => 'redis', state => 'binaries_available', success => JSON::PP::true, version => 1 },
     'explicit backend requires both fixed binaries');
+{
+    local $manager->{binary_paths} = { redis => ['/usr/sbin/redis-server'] };
+    local $manager->{client_paths} = { redis => ['/usr/bin/redis-cli'] };
+    local $manager->{binary_probe} = sub { 1 };
+    is($manager->provider_backend_status()->{state}, 'binaries_available',
+        'explicit selection allows separate reviewed server and CLI directories');
+    for my $bad (qw(/usr/bin/valkey-cli /usr/bin/redis-server /usr/bin/redis-cli-extra /opt/bin/redis-cli)) {
+        local $manager->{client_paths} = { redis => [$bad] };
+        is($manager->provider_backend_status()->{state}, 'binaries_missing',
+            'another engine, role or unapproved path cannot fill the CLI slot');
+    }
+    local $manager->{binary_paths} = { redis => ['/usr/bin/valkey-server'] };
+    is($manager->provider_backend_status()->{state}, 'binaries_missing',
+        'another engine cannot fill the server slot');
+}
 $policy_fixture->{mode} = 'valkey';
 is($manager->provider_backend_status()->{state}, 'binaries_missing', 'missing selected binaries are reported');
 $policy_fixture->{mode} = 'auto';
