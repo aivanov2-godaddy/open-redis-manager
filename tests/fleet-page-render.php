@@ -567,6 +567,13 @@ namespace {
         $plan = \Orm\Backend\PersistenceChangePreview::databaseCount($sample, (string) $target, $now);
         $assert(($plan['direction'] ?? null) === $direction, 'classify database-count impact');
     }
+    foreach ([[-1, 'none_observed'], [3, 'none_observed'], [4, 'populated'], [7, 'populated'], [8, 'unknown']] as [$highest, $expected]) {
+        $withOccupancy = $sample + ['highest_populated_database' => $highest];
+        $assert((\Orm\Backend\PersistenceChangePreview::databaseCount($withOccupancy, '4', $now)['occupancy'] ?? null) === $expected,
+            'Classify sampled occupancy without authorizing a decrease.');
+    }
+    $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($sample, '4', $now)['occupancy'] === 'unknown',
+        'Missing occupancy remains unknown.');
     $limited = $sample + ['policy_max_databases' => 4, 'policy_mode' => 'enforce'];
     $assert(\Orm\Backend\PersistenceChangePreview::databaseCount($limited, '8', $now)['policy']['exceeds'] === true
         && \Orm\Backend\PersistenceChangePreview::databaseCount($limited, '4', $now)['policy']['exceeds'] === false

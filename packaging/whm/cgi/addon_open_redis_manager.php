@@ -1898,6 +1898,15 @@ WHM::header('Open Redis Manager', 0, 0);
                 <?= htmlspecialchars($persistencePlan['consequence'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
                 This preview makes no changes. Database-count and persistence editing remain disabled.
               </p>
+              <?php if ($persistencePlan['occupancy'] !== null): ?>
+                <p role="status"><?php
+                  echo htmlspecialchars(match ($persistencePlan['occupancy']) {
+                      'populated' => 'At least one index that would be removed contained keys when sampled.',
+                      'none_observed' => 'No keys were observed in the indexes that would be removed.',
+                      default => 'The contents of the indexes that would be removed could not be established.',
+                  }, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                ?> Writers can change this immediately. A safe decrease still requires paused writers and a verified snapshot.</p>
+              <?php endif; ?>
               <?php if ($persistencePlan['policy'] !== null): ?>
                 <p role="status">Current package ceiling for new provisioning: <?= (int) $persistencePlan['policy']['ceiling'] ?> databases
                   (<?= htmlspecialchars($persistencePlan['policy']['mode'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?> mode).

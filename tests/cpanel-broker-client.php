@@ -1471,6 +1471,14 @@ $persistenceReply['policy_max_databases'] = 8;
 $persistenceReply['policy_mode'] = 'enforce';
 $assert(($persistenceClient->requestFleetPersistenceStatus('demo')['policy_max_databases'] ?? null) === 8,
     'Accept bounded provider ceiling evidence.');
+$persistenceReply['highest_populated_database'] = 7;
+$assert(($persistenceClient->requestFleetPersistenceStatus('demo')['highest_populated_database'] ?? null) === 7,
+    'Accept a bounded keyspace summary.');
+foreach ([-2, 16, '7', null, []] as $invalidHighest) {
+    $persistenceReply['highest_populated_database'] = $invalidHighest;
+    $assert($persistenceClient->requestFleetPersistenceStatus('demo') === null, 'Reject an invalid keyspace summary.');
+}
+unset($persistenceReply['highest_populated_database']);
 $persistenceReply['policy_max_databases'] = 17;
 $assert($persistenceClient->requestFleetPersistenceStatus('demo') === null, 'Reject invalid provider ceilings.');
 unset($persistenceReply['policy_max_databases'], $persistenceReply['policy_mode']);

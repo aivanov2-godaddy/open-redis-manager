@@ -1009,6 +1009,16 @@ final class BrokerClient
             }
             $keys = array_values(array_diff($keys, ['policy_max_databases', 'policy_mode']));
         }
+        if (array_key_exists('highest_populated_database', $decoded)) {
+            $highest = $decoded['highest_populated_database'];
+            if (!is_int($highest) || $highest < -1 || $highest > 15
+                || !is_int($decoded['saved_databases'] ?? null) || $highest >= $decoded['saved_databases']
+                || ($decoded['live_databases'] ?? null) !== 'matched'
+                || ($decoded['service_state'] ?? null) !== 'running') {
+                return null;
+            }
+            $keys = array_values(array_diff($keys, ['highest_populated_database']));
+        }
         if ($keys !== [
             'backend', 'live_aof', 'live_databases', 'live_scheduled_rdb', 'sampled_at',
             'saved_databases', 'service_state', 'success', 'username', 'version',
